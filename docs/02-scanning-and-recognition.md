@@ -101,7 +101,7 @@ The Apple model engine ships as primary if, on the golden photo set, it:
 
 If it misses, the Vision text engine becomes primary and the model handles only items the text engine can't resolve. Both engines feed the same `/identify` endpoint, so nothing else changes.
 
-The decision was made (ADR-032): the fallback was adopted for shelves, and the model stays primary on single covers. The eval gate now measures the combined row, which is what the app shows, against the same bars.
+The decision was made (ADR-032): the fallback was adopted for shelves, and the model stays primary on single covers. The eval gate now measures the combined row, which is what the app shows, against the same bars. When a shelf reader is set up (ADR-033) the app shows the server-first row on a shelf, so the gate reads its shelf measures from that row and its single-cover measures from the combined row (ADR-034); speed and thermals stay on the phone's rows.
 
 ### Not used, and why
 
