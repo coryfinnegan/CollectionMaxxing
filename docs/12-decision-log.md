@@ -626,4 +626,4 @@ Short Architecture Decision Records. Status is **Proposed** until you approve th
   - Gate results before and after this change aren't comparable. The baseline of 2026-11-28 (#855) already carries the server rows.
   - On the build-175 run the verdict is still `fail`: book spine top-3 is 93.47% against 95%, and one of two loose cartridges is wrong.
   - A host with no reader is judged on the phone's rows alone, which on iOS 27.3 are well under the book spine bar.
-  - The whole-shelf speed bar (8 s) now describes the phone's rows only. The server's read arrives later (about 12 s when the reader is awake, longer after it has slept), and nothing in the gate judges that.
+  - The whole-shelf speed bar (8 s) now describes the phone's rows only. The server's read arrives later (ADR-033 measured 6 to 11 seconds on average on the PC and up to 23 on the fullest shelf, longer after the reader has slept), and nothing in the gate judges that.
