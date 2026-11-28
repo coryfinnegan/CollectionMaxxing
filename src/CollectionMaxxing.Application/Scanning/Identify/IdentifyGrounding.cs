@@ -290,7 +290,7 @@ public sealed class IdentifyGrounding(TextSearchResolver search, IOptionsMonitor
         {
             // An author's name whose best release is titled with that name is asked once more with its creator as the title (a
             // fragment otherwise: FragmentReads); what that finds is offered, and nothing found leaves the answer as it was.
-            if (spine && facts.Kind is null && NamesItsOwnCreator(facts, answer, local))
+            if (spine && (facts.Kind is null || facts.ServerRead) && NamesItsOwnCreator(facts, answer, local))
             {
                 if (CreatorSwap.For(facts) is { } swappedName)
                 {
