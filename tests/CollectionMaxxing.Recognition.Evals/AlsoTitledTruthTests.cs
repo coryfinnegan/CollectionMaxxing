@@ -132,6 +132,18 @@ public sealed class AlsoTitledTruthTests : IDisposable
     }
 
     [Fact]
+    public void The_scorer_counts_a_release_with_a_series_tag_for_the_title_alone()
+    {
+        _golden.AddShelf("s1", [BookTruth()]);
+
+        var shelf = EvalScorer.Score([Photo("s1", Apple, [MatchedBook("The Example Cookbook: A Mythical Desires Universe Series")])], TruthsOf(_golden)).ShelfOf();
+
+        shelf.Top1Pct.ShouldBe(100);
+        shelf.PrecisionPct.ShouldBe(100);
+        shelf.InventedTitles.ShouldBe(0);
+    }
+
+    [Fact]
     public void A_listed_title_matches_however_it_is_cased_or_punctuated()
     {
         _golden.AddShelf("s1", [BookTruth(Full)]);
