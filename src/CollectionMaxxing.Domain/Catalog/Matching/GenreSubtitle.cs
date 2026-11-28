@@ -51,7 +51,7 @@ public static class GenreSubtitle
         }
 
         var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        return Labels.Contains(string.Join(' ', words).TrimEnd('.'));
+        return Labels.Contains(string.Join(' ', words).TrimEnd('.')) || IsSeriesLabel(words);
     }
 
     /// <summary>
@@ -90,6 +90,22 @@ public static class GenreSubtitle
         }
 
         return title;
+    }
+
+    /// <summary>
+    /// A catalogue's series tag ("A Mythical Desires Universe Series") is no part of the title, and a fixed set cannot hold it:
+    /// "a" or "an", at least one word, then "series". "The Series", "Book 1 of the X Series", "A Series of Unfortunate Events" and a
+    /// bare "A Series" are not tags.
+    /// </summary>
+    private static bool IsSeriesLabel(string[] words)
+    {
+        if (words.Length < 3)
+        {
+            return false;
+        }
+
+        return (words[0].Equals("a", StringComparison.OrdinalIgnoreCase) || words[0].Equals("an", StringComparison.OrdinalIgnoreCase))
+            && words[^1].TrimEnd('.').Equals("series", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? Kept(string head) => head.Trim() is { Length: > 0 } kept ? kept : null;
