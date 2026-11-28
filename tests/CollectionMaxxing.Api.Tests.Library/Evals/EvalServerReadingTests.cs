@@ -89,7 +89,7 @@ public class EvalServerReadingTests(ApiFixture api) : RegroundTest(api)
         rescored.GetProperty("scoredPhotos").GetInt32().ShouldBe(original.GetProperty("scoredPhotos").GetInt32());
         rescored.GetProperty("regression").GetProperty("status").GetString().ShouldBe(original.GetProperty("regression").GetProperty("status").GetString());
         reader.Calls.ShouldBe(1);
-        (await File.ReadAllTextAsync(Path.Combine(Golden.Results, "report.md"))).ShouldContain("Outside the gate");
+        (await File.ReadAllTextAsync(Path.Combine(Golden.Results, "report.md"))).ShouldContain("The server read the golden photos itself");
     }
 
     [Fact]

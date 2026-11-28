@@ -8,7 +8,8 @@ namespace CollectionMaxxing.Application.Evals;
 /// <summary>
 /// The two engine rows the server makes by itself (ADR-033), outside the gate. <see cref="Model"/> is what the server's own shelf reader read in a golden
 /// photo, grounded as the phone's model items are; <see cref="Vision"/> is <see cref="EvalCombination"/>'s rule applied to that row and the
-/// <c>vision_pipeline</c> row. Neither is judged by the regression check, counted in the scored photos, or used for a draft truth file.
+/// <c>vision_pipeline</c> row. Neither is counted in the scored photos or used for a draft truth file. The regression check judges <see cref="Vision"/> (the
+/// row the app shows on a shelf) and not <see cref="Model"/> (a diagnosis row), and the M3 gate measures <see cref="Vision"/>'s shelf slice when it covers every shelf photo (<see cref="M3Gate"/>).
 /// </summary>
 public static class ServerEngines
 {

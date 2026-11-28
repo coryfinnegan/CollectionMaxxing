@@ -29,6 +29,12 @@ public static class M3Gate
     /// <summary>The row the gate measures: the combined row, which is what the app shows (ADR-032).</summary>
     public const string MeasuredEngine = EvalCombination.Engine;
 
+    /// <summary>
+    /// What <see cref="GateTable.Engine"/> says when the shelf measures came from the server-first row (<see cref="ServerEngines.Vision"/>) and the single-cover
+    /// measures from the phone's combined row: the two rows the app shows when the PC's shelf reader answers (ADR-033).
+    /// </summary>
+    public const string ServerFirstMeasuredEngine = ServerEngines.Vision + "+" + MeasuredEngine;
+
     public const string Pass = "pass";
     public const string Fail = "fail";
     public const string NoData = "no_data";
@@ -61,18 +67,19 @@ public static class M3Gate
         engines.TryGetValue(MeasuredEngine, out var shown);
         engines.TryGetValue(Engine, out var model);
         engines.TryGetValue(VisionEngine, out var vision);
+        var shelf = ShelfOfWhatTheAppShows(engines, shown, out var measuredEngine);
         var measures = new List<GateMeasure>();
 
         foreach (var (kind, target) in EvalKinds.Targets)
         {
-            var (items, hits, _) = KindTops(shown, kind);
+            var (items, hits, _) = KindTops(shelf, shown?.Single, kind);
             var actual = EvalScorer.Pct(hits, items);
             measures.Add(Measure($"top1.{kind}", $">= {target.Top1:0.#}%", actual is null ? null : $"{actual:0.##}%", actual is { } a ? a >= target.Top1 : null));
         }
 
         foreach (var (kind, target) in EvalKinds.Targets)
         {
-            var (items, _, hits) = KindTops(shown, kind);
+            var (items, _, hits) = KindTops(shelf, shown?.Single, kind);
             var actual = EvalScorer.Pct(hits, items);
             measures.Add(Measure($"top3.{kind}", $">= {target.Top3:0.#}%", actual is null ? null : $"{actual:0.##}%", actual is { } a ? a >= target.Top3 : null));
         }
@@ -94,13 +101,13 @@ public static class M3Gate
         measures.Add(Latency("speed.shelf_first_item_p50", ShelfFirstItemMs, shown?.Shelf?.FirstItemP50Ms));
         measures.Add(Latency("speed.shelf_total_p50", ShelfTotalMs, shown?.Shelf?.LatencyP50Ms));
 
-        var predicted = (shown?.Shelf?.PredictedItems ?? 0) + (shown?.Single?.PredictedItems ?? 0);
-        var invented = (shown?.Shelf?.InventedTitles ?? 0) + (shown?.Single?.InventedTitles ?? 0);
+        var predicted = (shelf?.PredictedItems ?? 0) + (shown?.Single?.PredictedItems ?? 0);
+        var invented = (shelf?.InventedTitles ?? 0) + (shown?.Single?.InventedTitles ?? 0);
         var inventedPct = EvalScorer.Pct(invented, predicted);
         measures.Add(Measure("invented_titles", $"< {MaxInventedPct:0.#}% of items", inventedPct is null ? null : $"{inventedPct:0.##}%", inventedPct is { } ip ? ip < MaxInventedPct : null));
 
-        var autoAdds = (shown?.Shelf?.AutoAdds ?? 0) + (shown?.Single?.AutoAdds ?? 0);
-        var correctAutoAdds = (shown?.Shelf?.CorrectAutoAdds ?? 0) + (shown?.Single?.CorrectAutoAdds ?? 0);
+        var autoAdds = (shelf?.AutoAdds ?? 0) + (shown?.Single?.AutoAdds ?? 0);
+        var correctAutoAdds = (shelf?.CorrectAutoAdds ?? 0) + (shown?.Single?.CorrectAutoAdds ?? 0);
         var autoAddPct = EvalScorer.Pct(correctAutoAdds, autoAdds);
         measures.Add(Measure(
             "auto_add_precision",
@@ -108,8 +115,8 @@ public static class M3Gate
             autoAddPct is null ? null : $"{autoAddPct:0.##}%",
             autoAddPct is { } ap ? ap >= MinAutoAddPrecisionPct : null));
 
-        var photos = (shown?.Shelf?.Photos ?? 0) + (shown?.Single?.Photos ?? 0);
-        var refusals = (shown?.Shelf?.Refusals ?? 0) + (shown?.Single?.Refusals ?? 0);
+        var photos = (shelf?.Photos ?? 0) + (shown?.Single?.Photos ?? 0);
+        var refusals = (shelf?.Refusals ?? 0) + (shown?.Single?.Refusals ?? 0);
         var refusalPct = EvalScorer.Pct(refusals, photos);
         measures.Add(Measure("guardrail_refusals", $"< {MaxRefusalPct:0.#}% of photos", refusalPct is null ? null : $"{refusalPct:0.##}%", refusalPct is { } rp ? rp < MaxRefusalPct : null));
 
@@ -119,7 +126,7 @@ public static class M3Gate
 
         var verdict = partial ? Incomplete : measures.Any(m => m.Status == Fail) ? Fail : measures.Any(m => m.Status == NoData) ? Incomplete : Pass;
         return new GateTable(
-            MeasuredEngine,
+            measuredEngine,
             verdict,
             measures,
             new VisionComparison(
@@ -129,6 +136,31 @@ public static class M3Gate
                 beats,
                 model?.Single?.LatencyP50Ms,
                 vision?.Single?.LatencyP50Ms));
+    }
+
+    /// <summary>
+    /// The shelf slice the gate measures. When the app has the server-first row (<see cref="ServerEngines.Vision"/>) it shows that on a shelf, so its shelf slice
+    /// is measured, but only when it covers every shelf photo the combined row covers: a photo the reader has no row for (no reading kept, so no
+    /// <c>server_vision</c> row) would otherwise leave the shelf measures over fewer photos than the phone's. A photo the reader failed on has a row, the
+    /// phone's own (<see cref="EvalCombination.OfServerRead"/>), so it counts as covered. Otherwise, or with no server rows, the combined row's shelf slice stands.
+    /// </summary>
+    private static SliceMetrics? ShelfOfWhatTheAppShows(IReadOnlyDictionary<string, EngineSummary> engines, EngineSummary? shown, out string measuredEngine)
+    {
+        measuredEngine = MeasuredEngine;
+        var phoneShelf = shown?.Shelf;
+
+        // Coverage compares photo counts, not photo sets. That is enough here: both rows are built from the same golden shelf photos, a failed read still
+        // yields a server_vision row (the phone's own), and the gate only sees aggregates, so an equal or larger count means every shelf photo is covered.
+        if (phoneShelf is { Photos: > 0 }
+            && engines.TryGetValue(ServerEngines.Vision, out var server)
+            && server.Shelf is { } serverShelf
+            && serverShelf.Photos >= phoneShelf.Photos)
+        {
+            measuredEngine = ServerFirstMeasuredEngine;
+            return serverShelf;
+        }
+
+        return phoneShelf;
     }
 
     private static GateMeasure Measure(string name, string bar, string? actual, bool? met) =>
@@ -171,7 +203,7 @@ public static class M3Gate
         return Measure("thermals", bar, actual, cool && lateOk);
     }
 
-    private static (int Items, int Top1Hits, int Top3Hits) KindTops(EngineSummary? engine, string kind)
+    private static (int Items, int Top1Hits, int Top3Hits) KindTops(SliceMetrics? shelf, SliceMetrics? single, string kind)
     {
         var items = 0;
         var hits = 0;
@@ -186,10 +218,10 @@ public static class M3Gate
             }
         }
 
-        Add(engine?.Single, kind);
+        Add(single, kind);
         if (kind == EvalKinds.BookSpine)
         {
-            Add(engine?.Shelf, "book"); // books on a shelf are spines
+            Add(shelf, "book"); // books on a shelf are spines
         }
 
         return (items, hits, top3);
