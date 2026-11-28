@@ -70,4 +70,54 @@ public class GenreSubtitleTests
     {
         TitleNormalizer.TitleSimilarity("METROID PRIME 2", "Metroid Prime 2: Echoes").ShouldBe(TitleNormalizer.MainTitleCredit);
     }
+
+    [Theory]
+    [InlineData("Prince's Tide: A Mythical Desires Universe Series", "Prince's Tide")]
+    [InlineData("Prince's Tide (A Mythical Desires Universe Series)", "Prince's Tide")]
+    [InlineData("Prince's Tide - An Example Series", "Prince's Tide")]
+    public void A_series_tag_subtitle_is_a_label(string title, string expected)
+    {
+        GenreSubtitle.WithoutLabel(title).ShouldBe(expected);
+        GenreSubtitle.Join("Prince's Tide", "A Mythical Desires Universe Series").ShouldBe(expected);
+    }
+
+    [Fact]
+    public void The_series_is_a_real_subtitle()
+    {
+        GenreSubtitle.WithoutLabel("Highlander: The Series").ShouldBe("Highlander: The Series");
+        GenreSubtitle.WithoutLabel("Example Tales: Book 1 of the Example Series").ShouldBe("Example Tales: Book 1 of the Example Series");
+    }
+
+    [Fact]
+    public void A_subtitle_that_only_starts_with_a_series_is_kept()
+    {
+        GenreSubtitle.WithoutLabel("Lemony Snicket: A Series of Unfortunate Events").ShouldBe("Lemony Snicket: A Series of Unfortunate Events");
+    }
+
+    [Fact]
+    public void A_bare_a_series_is_not_a_label()
+    {
+        GenreSubtitle.IsOnlyALabel("A Series").ShouldBeFalse();
+        GenreSubtitle.WithoutLabel("Example: A Series").ShouldBe("Example: A Series");
+    }
+
+    [Fact]
+    public void A_title_that_is_only_the_tag_is_kept()
+    {
+        GenreSubtitle.WithoutLabel("A Mythical Desires Universe Series").ShouldBe("A Mythical Desires Universe Series");
+    }
+
+    [Fact]
+    public void A_the_series_subtitle_of_three_words_or_more_is_kept()
+    {
+        GenreSubtitle.WithoutLabel("Star Trek: The Original Series").ShouldBe("Star Trek: The Original Series");
+        TitleNormalizer.Normalize("Star Trek: The Original Series").ShouldBe(TitleNormalizer.Normalize("Star Trek The Original Series"));
+        TitleNormalizer.Normalize("Star Trek: The Original Series").ShouldNotBe(TitleNormalizer.Normalize("Star Trek"));
+    }
+
+    [Fact]
+    public void A_series_tag_with_a_trailing_period_is_a_label()
+    {
+        GenreSubtitle.WithoutLabel("Prince's Tide: A Mythical Desires Universe Series.").ShouldBe("Prince's Tide");
+    }
 }
