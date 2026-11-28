@@ -9,6 +9,8 @@
 // The code comes back in one spelling: upper case, groups joined by hyphens, a disc's digits without their dot. The server normalises
 // too, so this only keeps the request tidy.
 
+import { MAX_PRODUCT_CODES } from './defaults';
+
 /** Cartridge systems: the letters before the first hyphen (Super NES, N64, Game Boy, GBA, DS, 3DS, GameCube, Wii, Switch). */
 const CARTRIDGE_PREFIXES = ['SNS', 'SHVC', 'NUS', 'NES', 'HVC', 'DMG', 'CGB', 'AGB', 'NTR', 'TWL', 'CTR', 'KTR', 'DOL', 'RVL', 'HAC', 'BEE'];
 
@@ -82,7 +84,23 @@ function codesIn(text: string): string[] {
  * the wrong game.
  */
 export function productCodeOf(lines: readonly { text: string }[]): string | undefined {
-  const found = [...new Set(lines.flatMap((line) => codesIn(line.text)))];
-  const whole = found.filter((code) => !found.some((other) => other.startsWith(`${code}-`)));
+  const whole = wholeCodes(lines);
   return whole.length === 1 ? whole[0] : undefined;
+}
+
+/**
+ * Every whole code the lines print, in the order printed, at most three, when there are two or more: the codes `productCodeOf` refuses to
+ * choose between. The server's table can tell which one names a game (a misread rarely does), so the phone sends them all. Fewer than two
+ * give an empty list, so a read with one code is sent exactly as before; and a list is never beside a single code (`productCodeOf` has
+ * one only when the lines print exactly one).
+ */
+export function productCodesOf(lines: readonly { text: string }[]): string[] {
+  const whole = wholeCodes(lines);
+  return whole.length >= 2 ? whole.slice(0, MAX_PRODUCT_CODES) : [];
+}
+
+// A code and the same code with its region (SNS-8C, SNS-8C-USA) are the longer one; the same code printed twice is one.
+function wholeCodes(lines: readonly { text: string }[]): string[] {
+  const found = [...new Set(lines.flatMap((line) => codesIn(line.text)))];
+  return found.filter((code) => !found.some((other) => other.startsWith(`${code}-`)));
 }

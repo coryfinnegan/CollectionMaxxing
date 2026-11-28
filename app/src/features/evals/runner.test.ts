@@ -29,6 +29,7 @@ interface Result {
     kind?: string;
     box?: { x: number; y: number; width: number; height: number };
     productCode?: string;
+    productCodes?: string[];
     lines?: string[];
     unconfirmed?: boolean;
   }[];
@@ -1923,6 +1924,16 @@ describe('the eval runner', () => {
       for (const engine of ['apple_model', 'vision_pipeline']) {
         const [, single] = rows(engine);
         expect([engine, single.photoId, single.items.map((i) => [i.kind, i.productCode])]).toEqual([engine, 'photo-002', [['game', 'SNS-8C-USA']]]);
+      }
+    });
+
+    it('records a single cover\'s alternative codes from both engines, and no single code', async () => {
+      const twoCodes: Partial<Scene> = { ...cartridge, text: [line('SUPER MARIO WORLD', 0.2, 0.2, 0.5, 0.1), line('SNS-8C-USA', 0.1, 0.85, 0.3, 0.04), line('SNS-BC-USA', 0.1, 0.9, 0.3, 0.04)] };
+      const kit = makeKit({ photos: 2, scenes: { 'photo-002': twoCodes } });
+      await kit.runner.start();
+      for (const engine of ['apple_model', 'vision_pipeline']) {
+        const [, single] = rows(engine);
+        expect([engine, single.items.map((i) => [i.kind, i.productCode, i.productCodes])]).toEqual([engine, [['game', undefined, ['SNS-8C-USA', 'SNS-BC-USA']]]]);
       }
     });
 

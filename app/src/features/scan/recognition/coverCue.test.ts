@@ -37,6 +37,12 @@ describe('coverCue', () => {
     expect(coverCue({ still: STILL, rectangles: [], lines: said('SNS-8C-USA') })).toEqual({ productCode: 'SNS-8C-USA' });
   });
 
+  it('has both codes, and no single code, when the text prints two different ones', () => {
+    const cue = coverCue({ still: STILL, rectangles: [], lines: said('SNS-8C-USA', 'SNS-BC-USA') });
+    expect(cue).toEqual({ productCodes: ['SNS-8C-USA', 'SNS-BC-USA'] });
+    expect(cue).not.toHaveProperty('productCode');
+  });
+
   it('has the kind and the code together on a cartridge', () => {
     expect(coverCue({ still: STILL, rectangles: [], lines: said('SUPER NINTENDO', 'SNS ADNE-USA') })).toEqual({
       kind: 'game',
@@ -251,6 +257,17 @@ describe('correctRead', () => {
 
   describe('a product code', () => {
     const code: CoverCue = { productCode: 'SNS-8C-USA' };
+
+    it("gives a game the cover check's alternative codes, and no single code", () => {
+      const corrected = correctRead(read('game', undefined, { platform: 'Super Nintendo' }), { productCodes: ['SNS-8C-USA', 'SNS-BC-USA'] });
+      expect(corrected).toMatchObject({ kind: 'game', productCodes: ['SNS-8C-USA', 'SNS-BC-USA'] });
+      expect(corrected).not.toHaveProperty('productCode');
+    });
+
+    it('makes an "other" a game when the cover prints alternative codes, but leaves a book alone', () => {
+      expect(correctRead(read('other'), { productCodes: ['SNS-8C-USA', 'SNS-BC-USA'] })).toMatchObject({ kind: 'game', productCodes: ['SNS-8C-USA', 'SNS-BC-USA'] });
+      expect(correctRead(read('book'), { productCodes: ['SNS-8C-USA', 'SNS-BC-USA'] })).not.toHaveProperty('productCodes');
+    });
 
     it('makes an "other" a game that carries the code, with no film format', () => {
       expect(correctRead(read('other'), code)).toMatchObject({ kind: 'game', productCode: 'SNS-8C-USA' });

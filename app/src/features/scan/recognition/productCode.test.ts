@@ -1,7 +1,7 @@
 // A game's product code, read from Vision's text lines (ADR-031). Strict patterns, whole tokens only: a wrong code costs a wrong title,
 // and a missed one costs nothing the server cannot find another way.
 import coverReads from './coverReads.json';
-import { productCodeOf } from './productCode';
+import { productCodeOf, productCodesOf } from './productCode';
 
 const said = (...texts: string[]) => texts.map((text) => ({ text }));
 const codeIn = (...texts: string[]) => productCodeOf(said(...texts));
@@ -202,5 +202,29 @@ describe('productCodeOf: what the server takes', () => {
   it('spells every separator with a hyphen and every letter in upper case', () => {
     expect(codeIn('SLUS_005.94')).toMatch(/^[A-Z0-9-]+$/);
     expect(codeIn('SNS ADNE-USA')).toMatch(/^[A-Z0-9-]+$/);
+  });
+});
+
+describe('productCodesOf: the codes to send when the phone cannot tell which is misread', () => {
+  const codesIn = (...texts: string[]) => productCodesOf(said(...texts));
+
+  it('gives both codes, in the order printed, when the lines print two different ones', () => {
+    expect(codesIn('SNS-8C-USA', 'SNS-BC-USA')).toEqual(['SNS-8C-USA', 'SNS-BC-USA']);
+    expect(codesIn('SNS-BC-USA', 'SNS-8C-USA')).toEqual(['SNS-BC-USA', 'SNS-8C-USA']);
+  });
+
+  it('gives none when the lines print one code, or the same code with and without its region', () => {
+    expect(codesIn('SNS-8C-USA')).toEqual([]);
+    expect(codesIn('SNS-8C-USA', 'SNS 8C USA')).toEqual([]);
+    expect(codesIn('SNS-8C', 'SNS-8C-USA')).toEqual([]);
+    expect(codesIn('THE LANTERN ROAD')).toEqual([]);
+  });
+
+  it('gives the first three when more than three are printed', () => {
+    expect(codesIn('SNS-AA1-USA', 'SNS-BB2-USA', 'SNS-CC3-USA', 'SNS-DD4-USA')).toEqual(['SNS-AA1-USA', 'SNS-BB2-USA', 'SNS-CC3-USA']);
+  });
+
+  it('gives a code and its region once, beside a different code', () => {
+    expect(codesIn('SNS-8C', 'SNS-8C-USA', 'SNS-BC-USA')).toEqual(['SNS-8C-USA', 'SNS-BC-USA']);
   });
 });

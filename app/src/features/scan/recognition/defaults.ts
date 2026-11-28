@@ -286,6 +286,9 @@ export interface RecognitionSettings extends RecognitionConfig {
 /** The most lines of one spine sent to the server, which caps them at the same number (#724). */
 export const MAX_SPINE_LINES = 12;
 
+/** The most alternative product codes a read sends, which the server caps at the same number (#861). */
+export const MAX_PRODUCT_CODES = 3;
+
 export const DEFAULT_RECOGNITION_CONFIG: RecognitionConfig = {
   version: 'built-in',
   prompt: {
