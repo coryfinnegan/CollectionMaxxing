@@ -130,4 +130,76 @@ public class ProductCodeReadsTests
         read.ReadAs.ShouldBeNull();
         read.ShownText.ShouldBe("Clay Fighter");
     }
+
+    // ---- alternatives: a cover that prints two codes, one of them a misread --------------------------------------------
+
+    private sealed class ByCodeSerials(params (string Code, GameSerialMatch[] Games)[] table) : IGameSerialLookup
+    {
+        public IReadOnlyList<GameSerialMatch> Find(string? code, string? platform = null) =>
+            table.Where(t => t.Code == code).SelectMany(t => t.Games).ToList();
+    }
+
+    private static readonly GameSerialMatch Other = new("SNS-XX", "Another Game", "SNES");
+
+    [Fact]
+    public void Two_codes_of_which_one_names_a_game_make_the_read_that_game()
+    {
+        var serials = new ByCodeSerials(("SNS-8C-USA", [ClayFighter]), ("SNS-BC-USA", []));
+
+        var read = ProductCodeReads.Resolve(GarbledRead(), "SNS-BC-USA", serials, ["SNS-8C-USA"]);
+
+        read.Title.ShouldBe("Clay Fighter");
+        read.ProductCode.ShouldBe("SNS-8C-USA");
+    }
+
+    [Fact]
+    public void Two_codes_that_name_two_different_games_leave_the_read_untouched()
+    {
+        var serials = new ByCodeSerials(("SNS-8C-USA", [ClayFighter]), ("SNS-XX-USA", [Other]));
+        var read = GarbledRead();
+
+        ProductCodeReads.Resolve(read, null, serials, ["SNS-8C-USA", "SNS-XX-USA"]).ShouldBe(read);
+    }
+
+    [Fact]
+    public void Two_codes_that_name_no_game_leave_the_read_untouched()
+    {
+        var read = GarbledRead();
+
+        ProductCodeReads.Resolve(read, null, new ByCodeSerials(), ["SNS-BC-USA", "SNS-8C-USA"]).ShouldBe(read);
+    }
+
+    [Fact]
+    public void Two_codes_that_name_the_same_game_make_the_read_that_game()
+    {
+        var serials = new ByCodeSerials(("SNS-8C-USA", [ClayFighter]), ("SNS-8C", [ClayFighter]));
+
+        ProductCodeReads.Resolve(GarbledRead(), null, serials, ["SNS-8C-USA", "SNS-8C"]).Title.ShouldBe("Clay Fighter");
+    }
+
+    [Fact]
+    public void One_of_several_codes_that_names_several_games_leaves_the_read_untouched()
+    {
+        var serials = new ByCodeSerials(("SNS-8C-USA", [ClayFighter]), ("SNS-XX-USA", [Other, ClayFighter with { Title = "Clay Fighter 2" }]));
+        var read = GarbledRead();
+
+        ProductCodeReads.Resolve(read, null, serials, ["SNS-8C-USA", "SNS-XX-USA"]).ShouldBe(read);
+    }
+
+    [Fact]
+    public void A_code_with_its_alternatives_and_the_same_code_alone_give_the_same_game()
+    {
+        var serials = new ByCodeSerials(("SNS-8C-USA", [ClayFighter]));
+
+        var alone = ProductCodeReads.Resolve(GarbledRead(), "SNS-8C-USA", serials);
+        var withAlternatives = ProductCodeReads.Resolve(GarbledRead(), "SNS-8C-USA", serials, ["sns 8c usa", "SNS-8C-USA"]);
+
+        withAlternatives.ShouldBe(alone);
+    }
+
+    [Fact]
+    public void Alternatives_that_are_not_codes_are_ignored_and_at_most_four_codes_are_looked_at()
+    {
+        ProductCodeReads.CodesOf("SNS-AA", ["junk!", "SNS-BB", "SNS-CC", "SNS-DD", "SNS-EE"]).ShouldBe(["SNS-AA", "SNS-BB", "SNS-CC", "SNS-DD"]);
+    }
 }

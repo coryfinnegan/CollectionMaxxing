@@ -122,6 +122,20 @@ public class EvalPhotoChecksTests
     }
 
     [Fact]
+    public void Alternative_product_codes_that_are_not_codes_or_past_the_third_are_dropped_and_the_item_stays()
+    {
+        var item = new EvalReadItemInput(
+            new IdentifyItemInput(null, null, "Clay Fighter", "Clay Fighter", null, null, null, null, null, null, null, null,
+                ProductCodes: ["SNS-BC-USA", "!!! no", "SNS-8C-USA", "SNS-AA-USA", "SNS-BB-USA"]),
+            null);
+
+        var check = EvalPhotoChecks.Check(Photo(items: [item]), 0);
+
+        check.Problem.ShouldBeNull();
+        check.Photo!.Items!.Single().Read.ProductCodes.ShouldBe(["SNS-BC-USA", "SNS-8C-USA", "SNS-AA-USA"]);
+    }
+
+    [Fact]
     public void Items_past_the_limit_are_cut_to_the_first_ones_and_the_cut_is_the_note()
     {
         var items = Enumerable.Range(0, 150).Select(i => Item($"Book {i}")).ToList();

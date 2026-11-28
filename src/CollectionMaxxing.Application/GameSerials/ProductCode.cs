@@ -19,6 +19,9 @@ public static class ProductCode
     /// <summary>The longest a code may be as the phone sends it, spaces and all.</summary>
     public const int MaxInputLength = 32;
 
+    /// <summary>The most other codes a read may carry beside its own: the ones a cover printed when the phone could not tell which was misread.</summary>
+    public const int MaxAlternatives = 3;
+
     /// <summary>The longest a code may be once normalised.</summary>
     public const int MaxLength = 24;
 

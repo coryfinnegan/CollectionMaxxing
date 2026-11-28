@@ -48,6 +48,8 @@ public sealed record ItemBox(double? X = null, double? Y = null, double? Width =
 /// Every field is a claim to check against the catalogue, never a verdict: the server decides the match.
 /// <c>ProductCode</c> is the code printed on a game cartridge or disc (<c>SNS-ADNE-USA</c>, <c>SLUS-00594</c>), at most 32
 /// characters: when the server's table says it belongs to one game, the read is identified as that game (ADR-031).
+/// <c>ProductCodes</c> (optional, at most 3) are the other codes the cover printed when the phone could not tell which was misread:
+/// with several codes, the read is that game only when every code that names a game names the same one.
 /// <c>Box</c> is where the read sits in the picture (optional): two reads of one release in one place are one item read twice,
 /// in two places they are two items. Without a box (an older phone) two reads of one release are one item.
 /// <c>Unconfirmed</c> (optional, false when left out) marks a read only the picture model made, at a place the Vision text engine found
@@ -72,7 +74,8 @@ public sealed record IdentifyItem(
     string? ProductCode = null,
     ItemBox? Box = null,
     bool? Unconfirmed = null,
-    IReadOnlyList<string>? Lines = null);
+    IReadOnlyList<string>? Lines = null,
+    IReadOnlyList<string>? ProductCodes = null);
 
 /// <summary>
 /// Body of <c>POST …/identify</c>: what the phone read from one photo (at most 120 items, 256 KB). <c>FellBackFrom</c> says why

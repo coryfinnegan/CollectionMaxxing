@@ -38,7 +38,8 @@ public sealed record IdentifyItemInput(
     ReadBoxInput? Box = null,
     bool Unconfirmed = false,
     IReadOnlyList<string>? Lines = null,
-    bool ServerRead = false);
+    bool ServerRead = false,
+    IReadOnlyList<string>? ProductCodes = null);
 
 /// <summary>
 /// What the phone read from one photo. <c>Kind</c> is a shelf read unless the phone says cover; <c>BoundCandidateId</c> ties
@@ -176,6 +177,15 @@ internal static class IdentifyCleaning
                     $"A product code is at most {ProductCode.MaxInputLength} characters, shaped like SNS-ADNE-USA or SLUS-00594.",
                     $"items[{i}].productCode");
             }
+
+            if (item.ProductCodes is { } alternatives
+                && (alternatives.Count > ProductCode.MaxAlternatives || alternatives.Any(code => !ProductCode.IsAcceptable(code))))
+            {
+                return ScanningErrors.Invalid(
+                    "scan.product_code_invalid",
+                    $"At most {ProductCode.MaxAlternatives} other product codes, each at most {ProductCode.MaxInputLength} characters, shaped like SNS-ADNE-USA or SLUS-00594.",
+                    $"items[{i}].productCodes");
+            }
         }
 
         return null;
@@ -184,7 +194,8 @@ internal static class IdentifyCleaning
     private static int SizeOf(IdentifyItemInput item) =>
         new[] { item.LocalId, item.SegmentId, item.Text, item.Title, item.Creator, item.Edition, item.Platform, item.ProductCode }
             .Sum(value => value is null ? 0 : Encoding.UTF8.GetByteCount(value))
-        + (item.Lines?.Sum(line => line is null ? 0 : Encoding.UTF8.GetByteCount(line)) ?? 0);
+        + (item.Lines?.Sum(line => line is null ? 0 : Encoding.UTF8.GetByteCount(line)) ?? 0)
+        + (item.ProductCodes?.Sum(code => code is null ? 0 : Encoding.UTF8.GetByteCount(code)) ?? 0);
 
     /// <summary>
     /// Cleans the items of one snap, and tells each read that names no kind what kind the snap is of (<see cref="KindContext"/>): what
@@ -297,7 +308,7 @@ internal static class IdentifyCleaning
             // table's, so they go in before the sanitiser, which then treats the read as the game it now is.
             if (serials is not null)
             {
-                read = ProductCodeReads.Resolve(read, item.ProductCode, serials);
+                read = ProductCodeReads.Resolve(read, item.ProductCode, serials, item.ProductCodes);
             }
 
             // What the model put in a field that cannot hold it is dropped before anything scores or stores it.

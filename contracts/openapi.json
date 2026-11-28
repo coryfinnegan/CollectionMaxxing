@@ -8876,6 +8876,15 @@
             "items": {
               "type": "string"
             }
+          },
+          "productCodes": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -9392,6 +9401,15 @@
             ]
           },
           "lines": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "productCodes": {
             "type": [
               "null",
               "array"
