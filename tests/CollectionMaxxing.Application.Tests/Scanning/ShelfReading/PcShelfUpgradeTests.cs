@@ -333,6 +333,67 @@ public class PcShelfUpgradeTests
         Decide(Server(Read("Next of Kin", "Next of Kin")), [Read("nextotKin", "Next of Kin")]).VisionKept.ShouldBe([false]);
     }
 
+    [Fact]
+    public void A_release_the_server_never_read_gets_no_copies_from_two_fragments_apart()
+    {
+        var server = Server(Found("Quill Harbor Tides"));
+
+        Decide(server, [At(Read("GID", "Kennedy"), 0.1), At(Read("GID", "Kennedy"), 0.6)]).VisionKept.ShouldBe([false, false]);
+        Decide(server, [At(Read("Copper", "Copper Meadow Song"), 0.1), At(Read("Copper", "Copper Meadow Song"), 0.6)]).VisionKept.ShouldBe([false, false]);
+        Decide(server, [At(Read("HIGHLANDER", "Highlander"), 0.1), At(Read("HIGHLANDER", "Highlander"), 0.6)]).VisionKept
+            .ShouldBe([false, false], "even whole-title reads: with no server read of the release, the per-read test alone decides");
+    }
+
+    [Fact]
+    public void A_fragment_apart_from_a_full_read_of_a_release_the_server_read_once_is_not_a_copy()
+    {
+        var server = Server(Found(Flames));
+
+        Decide(server, [At(Read("ACourt of Silver Flames", Flames), 0.1), At(Read("FLAMES", Flames), 0.6)]).VisionKept.ShouldBe([false, false]);
+        Decide(server, [At(Read("FLAMES", Flames), 0.1), At(Read("ACourt of Silver Flames", Flames), 0.6), At(Read("Y COURT OF ILVER FLAMES", Flames), 0.8)]).VisionKept
+            .ShouldBe([false, true, false], "two full reads and one server read: one copy, and not the fragment");
+    }
+
+    [Fact]
+    public void Two_one_word_reads_of_a_one_word_title_apart_keep_one_copy_when_the_server_read_it_once()
+    {
+        var server = Server(Found("Highlander", WorkKind.Film));
+
+        Decide(server, [At(Read("HIGHLANDER", "Highlander", kind: WorkKind.Film), 0.1), At(Read("HIGHLANDER", "Highlander", kind: WorkKind.Film), 0.6)]).VisionKept
+            .ShouldBe([true, false]);
+    }
+
+    [Fact]
+    public void A_sequel_number_does_not_make_a_one_word_read_a_title_run_together()
+    {
+        var server = Server(Found("Quill Harbor Tides"));
+
+        Decide(server, [Read("HALLOWEEN", "Halloween II")]).VisionKept.ShouldBe([false]);
+        Decide(server, [Read("HALLOWEEN", "Halloween 2")]).VisionKept.ShouldBe([false]);
+        Decide(server, [Read("nextotKin", "Next of Kin")]).VisionKept.ShouldBe([true]);
+    }
+
+    [Fact]
+    public void A_one_word_read_one_edit_over_the_budget_is_dropped()
+    {
+        var server = Server(Found("Quill Harbor Tides"));
+
+        Decide(server, [Read("nextotkin", "Next of Kin")]).VisionKept.ShouldBe([true], "1 edit in 9 letters: allowed");
+        Decide(server, [Read("nextotkon", "Next of Kin")]).VisionKept.ShouldBe([false], "2 edits in 9 letters: one allowed");
+    }
+
+    [Fact]
+    public void Three_reads_of_one_release_where_two_overlap_and_one_is_apart_add_no_copy()
+    {
+        var server = Server(Found(Flames));
+        var overlapping = new[]
+        {
+            At(Read("ACourt of Silver Flames", Flames), 0.10), At(Read("ACourt of Silver Flames", Flames), 0.15), At(Read("ACourt of Silver Flames", Flames), 0.60),
+        };
+
+        Decide(server, overlapping).VisionKept.ShouldBe([false, false, false]);
+    }
+
     [Theory]
     [InlineData(ShelfReadStatus.Ok, true)]
     [InlineData(ShelfReadStatus.CutShort, true)]

@@ -30,7 +30,7 @@ public sealed class ServerFirstCopiesTests : IDisposable
     {
         var row = ServerVision(
             [Book(Flames, Flames)],
-            [Book(Flames, "Silver Flames Court").At(0.1), Book(Flames, "Y SILVER ILVER COURT").At(0.6)]);
+            [Book(Flames, "Silver Flames Court").At(0.1), Book(Flames, "SILVER FLAMS COURT").At(0.6)]);
 
         row.Items.Count.ShouldBe(2, "the server's read, and the second copy Vision read apart");
         row.Items.Select(i => i.Best!.Title).ShouldBe([Flames, Flames]);
@@ -42,7 +42,7 @@ public sealed class ServerFirstCopiesTests : IDisposable
     [Fact]
     public void Vision_reads_of_one_release_with_no_box_add_no_copy()
     {
-        var row = ServerVision([Book(Flames, Flames)], [Book(Flames, "Silver Flames Court"), Book(Flames, "Y SILVER ILVER COURT")]);
+        var row = ServerVision([Book(Flames, Flames)], [Book(Flames, "Silver Flames Court"), Book(Flames, "SILVER FLAMS COURT")]);
 
         row.Items.Count.ShouldBe(1);
     }
