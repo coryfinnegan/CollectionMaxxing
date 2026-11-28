@@ -603,3 +603,27 @@ Short Architecture Decision Records. Status is **Proposed** until you approve th
   - Hosting the app for other people (ADR-027) without a graphics card means they get today's Apple-only reading.
   - The matching figures above understate. The real ones come from the server-side eval row, which uses the PC's provider keys. The gate's bars (docs/02) are unchanged; the combined row is re-baselined when the reader ships in it (docs/09).
   - Newer models (Qwen3.5-9B, GLM-4.6V-Flash) can be tried against the same photos by changing configuration, once the owner approves each download; whether llama.cpp reads pictures with Qwen3.5 is not verified.
+
+## ADR-034: With a shelf reader set up, the gate reads its shelf measures from the server-first row (applies ADR-032 to ADR-033)
+
+- **Status:** **Accepted** (2026-11-28; written by the lead). No new owner decision: it applies the owner's rule in ADR-032, "the gate measures what ships", to what ADR-033 shipped. Built in #856.
+- **Context:**
+  - Since TestFlight build 168 the app sends each shelf snap to the server that hosts the library when a shelf reader is set up, and shows the server-first row once the read arrives (ADR-033). Single covers stay on the phone's combined row.
+  - The gate kept judging the phone's combined row on shelves. On the build-175 run (run 01a223c0, iOS 27.3) it reported book spine top-1 77.55% while the shelf rows the app shows scored 93.47%.
+  - The regression check left both server rows out, so a server change that broke the shelf rows the app shows would have passed.
+  - iOS 27.3 changed what Apple's text reader returns for the same photos (#841, #842). The phone's own shelf rows fell for a reason no setting undoes, which makes judging them as "what ships" more misleading still.
+- **Decision:**
+  - When a run has a `server_vision` row that covers every shelf photo, the gate takes its accuracy, invented-title, automatic-add and refusal measures from that row's shelf slice and from the combined row's single slice. The table names the pair.
+  - Speed and thermals stay on the phone's combined row: the phone's rows show first, and the eval does not time the server's read.
+  - With no `server_vision` row (no reader set up), the gate is the combined row's, as ADR-032 left it.
+  - The regression check judges `server_vision`. `server_model` stays a diagnosis row.
+  - The bars in docs/02 are unchanged.
+- **Alternatives:**
+  - Keep judging the phone's combined row: rejected. It is not what the owner sees on a shelf when the reader answers.
+  - Judge both and fail on either: rejected for the verdict, because the phone's shelf rows are a fallback now. They stay in the report, and the regression check still judges them, so a change that makes the fallback worse is still caught.
+  - Add a bar for the server's read time: not now. The eval reuses kept readings and has no timing for it; the scanner's own log has (#832).
+- **Consequences:**
+  - Gate results before and after this change aren't comparable. The baseline of 2026-11-28 (#855) already carries the server rows.
+  - On the build-175 run the verdict is still `fail`: book spine top-3 is 93.47% against 95%, and one of two loose cartridges is wrong.
+  - A host with no reader is judged on the phone's rows alone, which on iOS 27.3 are well under the book spine bar.
+  - The whole-shelf speed bar (8 s) now describes the phone's rows only. The server's read arrives later (ADR-033 measured 6 to 11 seconds on average on the PC and up to 23 on the fullest shelf, longer after the reader has slept), and nothing in the gate judges that.
