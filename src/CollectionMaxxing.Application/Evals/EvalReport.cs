@@ -96,13 +96,17 @@ public static class EvalReport
 
 
         text.Append("## M3 gate: ").AppendLine(summary.Gate.Verdict.ToUpperInvariant()).AppendLine();
-        text.Append("The gate measures what the app shows, the combined row (`").Append(summary.Gate.Engine)
-            .AppendLine("`): on a shelf Vision's items plus the model's unconfirmed additions, on a single cover the model's read with the cover checks. The model-only and Vision-only sections below are for diagnosis.").AppendLine();
-        text.AppendLine(GateRowNote).AppendLine();
         if (summary.Gate.Engine == M3Gate.ServerFirstMeasuredEngine)
         {
-            text.AppendLine("The shelf measures read the server-first row (`server_vision`), which is what the app shows on a shelf when the PC's reader answers; the single-cover, speed and thermal measures read the phone's combined row (`apple_vision`).").AppendLine();
+            text.AppendLine("The gate measures what the app shows when the PC's reader is on (`server_vision+apple_vision`): on a shelf the server-first row (`server_vision`), the server's items plus the Vision items the rule keeps; on a single cover the phone's combined row (`apple_vision`), the model's read with the cover checks. Speed and thermals read the phone's combined row. The model-only and Vision-only sections below are for diagnosis.").AppendLine();
         }
+        else
+        {
+            text.Append("The gate measures what the app shows, the combined row (`").Append(summary.Gate.Engine)
+                .AppendLine("`): on a shelf Vision's items plus the model's unconfirmed additions, on a single cover the model's read with the cover checks. The model-only and Vision-only sections below are for diagnosis.").AppendLine();
+        }
+
+        text.AppendLine(GateRowNote).AppendLine();
         text.AppendLine("| Measure | Bar | Measured | Result |").AppendLine("|---|---|---|---|");
         foreach (var measure in summary.Gate.Measures)
         {
@@ -143,11 +147,11 @@ public static class EvalReport
 
             if (ServerEngines.Is(engine))
             {
-                text.Append("Outside the gate: the server read the golden photos itself with its own shelf reader")
+                text.Append("The server read the golden photos itself with its own shelf reader")
                     .Append(serverReader is null ? string.Empty : " (" + serverReader + ")")
                     .AppendLine(engine == ServerEngines.Vision
-                        ? ". Built with the combination rule above from the `server_model` row and the `vision_pipeline` row. The regression check judges it, and the M3 gate measures its shelf slice when it covers every shelf photo."
-                        : ". Its items are grounded as the phone model's are. The regression check never judges it.").AppendLine();
+                        ? ". Built with the combination rule above from the `server_model` row and the `vision_pipeline` row. The M3 gate measures its shelf slice when it covers every shelf photo (see the gate section), and the regression check judges it."
+                        : ". Its items are grounded as the phone model's are. This row is for diagnosis only: outside the gate, and the regression check never judges it.").AppendLine();
             }
 
             AppendSlice(text, "Shelf", numbers.Shelf);

@@ -148,6 +148,9 @@ public static class M3Gate
     {
         measuredEngine = MeasuredEngine;
         var phoneShelf = shown?.Shelf;
+
+        // Coverage compares photo counts, not photo sets. That is enough here: both rows are built from the same golden shelf photos, a failed read still
+        // yields a server_vision row (the phone's own), and the gate only sees aggregates, so an equal or larger count means every shelf photo is covered.
         if (phoneShelf is { Photos: > 0 }
             && engines.TryGetValue(ServerEngines.Vision, out var server)
             && server.Shelf is { } serverShelf

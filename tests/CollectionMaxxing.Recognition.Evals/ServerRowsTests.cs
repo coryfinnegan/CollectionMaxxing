@@ -130,7 +130,8 @@ public sealed class ServerRowsTests : IDisposable
 
         report.ShouldContain("## server_model");
         report.ShouldContain("## server_vision");
-        report.ShouldContain("Outside the gate");
+        report.ShouldContain("This row is for diagnosis only");
+        report.ShouldContain("The M3 gate measures its shelf slice when it covers every shelf photo");
         report.ShouldContain("model example-vl, prompt hash 0123456789ab");
     }
 
@@ -142,7 +143,6 @@ public sealed class ServerRowsTests : IDisposable
         var report = EvalReport.Evaluate(RunOf(PhoneModel(T1(Matched("Quiet Harbor"))), PhoneVision()), truths, null, "abc1234", []).ReportMarkdown;
 
         report.ShouldNotContain("server_");
-        report.ShouldNotContain("Outside the gate");
     }
 
     [Fact]

@@ -80,21 +80,40 @@ public sealed class ServerFirstGateTests : IDisposable
     [Fact]
     public void Invented_titles_and_auto_add_precision_add_the_server_first_shelf_slice_to_the_combined_single_slice()
     {
-        // The server invents nothing and one of its two auto-adds on s1 is wrong; the phone's own shelf read has one right auto-add per shelf.
-        var wrong = Photo("s1", ServerModel, [Book(ShelfOne[0]), T1(NotFound("Nonsense Words"))], latencyMs: 12000, firstItemMs: null);
-        var with = Evaluate([.. Phone(), wrong, Server("s2", ShelfTwo)]);
-        var without = Evaluate(Phone());
+        // Vision names each shelf's books at tier 2 (a review), so the phone's own shelf slice has no auto-add. The server read them at tier 1 and Vision
+        // confirms them, so they are auto-adds: s1 adds a confidently wrong match (a real title that is not on the shelf). The server shelf slice has 4
+        // auto-adds, 3 right; the single cover has 1 of 1: 4 of 5, where the phone's shelf slice would read 100% (the single cover alone).
+        var phone = Phone();
+        phone[3] = Photo("s1", Vision, [T2(Book(ShelfOne[0])), T2(Book("Unrelated Garden Almanac"))], latencyMs: 700, firstItemMs: null);
+        phone[5] = Photo("s2", Vision, [T2(Book(ShelfTwo[0])), T2(Book(ShelfTwo[1]))], latencyMs: 700, firstItemMs: null);
+        var wrong = Photo("s1", ServerModel, [Book(ShelfOne[0]), Book("Unrelated Garden Almanac")], latencyMs: 12000, firstItemMs: null);
+        var with = Evaluate([.. phone, wrong, Server("s2", ShelfTwo)]);
+        var without = Evaluate(phone);
 
-        without.Summary.Gate.Measures.Single(m => m.Name == "auto_add_precision").Actual.ShouldBe("100%");
+        Actual(without, "auto_add_precision").ShouldBe("100%");
         var serverShelf = with.Summary.Engines[ServerEngines.Vision].Shelf!;
         var phoneSingle = with.Summary.Engines[Combined].Single!;
-        var expected = EvalScorer.Pct(serverShelf.CorrectAutoAdds + phoneSingle.CorrectAutoAdds, serverShelf.AutoAdds + phoneSingle.AutoAdds);
-        expected.ShouldNotBeNull();
-        Actual(with, "auto_add_precision").ShouldBe($"{expected:0.##}%");
+        serverShelf.AutoAdds.ShouldBe(4);
+        serverShelf.CorrectAutoAdds.ShouldBe(3);
+        Actual(with, "auto_add_precision").ShouldBe("80%");
 
         var predicted = serverShelf.PredictedItems + phoneSingle.PredictedItems;
         var invented = EvalScorer.Pct(serverShelf.InventedTitles + phoneSingle.InventedTitles, predicted);
         Actual(with, "invented_titles").ShouldBe($"{invented:0.##}%");
+    }
+
+    [Fact]
+    public void Guardrail_refusals_read_the_server_first_shelf_slice()
+    {
+        // The phone's model refused s1 and Vision read nothing, so the phone's combined row for s1 is the refusal. The server answered: its row is not one.
+        var phone = Phone();
+        phone[2] = Photo("s1", Apple, [], latencyMs: 4000, firstItemMs: null, outcome: "refused");
+
+        var without = Evaluate(phone);
+        var with = Evaluate([.. phone, Server("s1", ShelfOne), Server("s2", ShelfTwo)]);
+
+        Actual(without, "guardrail_refusals").ShouldBe("33.33%");
+        Actual(with, "guardrail_refusals").ShouldBe("0%");
     }
 
     [Fact]
@@ -106,6 +125,7 @@ public sealed class ServerFirstGateTests : IDisposable
         gate.Engine.ShouldBe(Combined);
         gate.Measures.Single(m => m.Name == "top1.book_spine").Actual.ShouldBe("60%");
         EvalReportText(run).ShouldNotContain("server-first row");
+        EvalReportText(run).ShouldContain("on a shelf Vision's items plus the model's unconfirmed additions");
     }
 
     [Fact]
@@ -149,7 +169,8 @@ public sealed class ServerFirstGateTests : IDisposable
         var run = WithServerForBothShelves();
 
         run.Summary.Gate.Engine.ShouldBe("server_vision+apple_vision");
-        EvalReportText(run).ShouldContain("The shelf measures read the server-first row (`server_vision`)");
+        EvalReportText(run).ShouldContain("on a shelf the server-first row (`server_vision`)");
+        EvalReportText(run).ShouldNotContain("plus the model's unconfirmed additions");
     }
 
     [Fact]
