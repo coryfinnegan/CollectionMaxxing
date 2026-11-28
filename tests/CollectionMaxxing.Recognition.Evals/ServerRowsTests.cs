@@ -73,7 +73,7 @@ public sealed class ServerRowsTests : IDisposable
     }
 
     [Fact]
-    public void The_gate_the_regression_result_the_metrics_and_the_scored_photos_are_identical_with_and_without_the_server_rows()
+    public void The_regression_result_the_metrics_and_the_scored_photos_are_identical_with_and_without_the_server_rows()
     {
         var truths = ArrangeShelf("Quiet Harbor", "Lantern Row", "Paper Moon");
         GroundedPhoto[] phone = [PhoneModel(T1(Matched("Quiet Harbor"))), PhoneVision(VisionGuess("Lantern Row"))];
@@ -82,7 +82,7 @@ public sealed class ServerRowsTests : IDisposable
         var without = EvalReport.Evaluate(RunOf(phone), truths, baseline, "abc1234", []);
         var with = EvalReport.Evaluate(RunOf([.. phone, ServerRead(T1(Matched("Paper Moon")))]), truths, baseline, "abc1234", [], serverReader: "model m, prompt hash h");
 
-        Json(with.Summary.Gate).ShouldBe(Json(without.Summary.Gate));
+        // The gate is not in this list: with a server-first row for every shelf photo it measures that row's shelf slice (ServerFirstGateTests).
         Json(with.Summary.Regression).ShouldBe(Json(without.Summary.Regression));
         with.Summary.ScoredPhotos.ShouldBe(without.Summary.ScoredPhotos);
         with.Summary.PhotosRun.ShouldBe(without.Summary.PhotosRun);
@@ -94,11 +94,10 @@ public sealed class ServerRowsTests : IDisposable
         with.Summary.Metrics.Keys.ShouldContain(k => k.StartsWith("server_model.", StringComparison.Ordinal));
     }
 
-    [Theory]
-    [InlineData(ServerModel)]
-    [InlineData(ServerVision)]
-    public void The_regression_check_never_judges_a_server_row(string engine)
+    [Fact]
+    public void The_regression_check_never_judges_the_servers_own_reading_row()
     {
+        const string engine = ServerModel;
         var baseline = new Dictionary<string, double> { [$"{engine}.shelf.top1"] = 90, [$"{engine}.shelf.recall"] = 90, [$"{engine}.shelf.invented_pct"] = 1, ["apple_model.shelf.top1"] = 80 };
         var actual = new Dictionary<string, double> { [$"{engine}.shelf.top1"] = 10, [$"{engine}.shelf.recall"] = 10, [$"{engine}.shelf.invented_pct"] = 60, ["apple_model.shelf.top1"] = 80 };
 
@@ -131,7 +130,8 @@ public sealed class ServerRowsTests : IDisposable
 
         report.ShouldContain("## server_model");
         report.ShouldContain("## server_vision");
-        report.ShouldContain("Outside the gate");
+        report.ShouldContain("This row is for diagnosis only");
+        report.ShouldContain("The M3 gate measures its shelf slice when it covers every shelf photo");
         report.ShouldContain("model example-vl, prompt hash 0123456789ab");
     }
 
@@ -143,7 +143,6 @@ public sealed class ServerRowsTests : IDisposable
         var report = EvalReport.Evaluate(RunOf(PhoneModel(T1(Matched("Quiet Harbor"))), PhoneVision()), truths, null, "abc1234", []).ReportMarkdown;
 
         report.ShouldNotContain("server_");
-        report.ShouldNotContain("Outside the gate");
     }
 
     [Fact]
