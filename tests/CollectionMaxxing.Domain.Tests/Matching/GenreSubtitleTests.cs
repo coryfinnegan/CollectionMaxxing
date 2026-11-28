@@ -106,4 +106,18 @@ public class GenreSubtitleTests
     {
         GenreSubtitle.WithoutLabel("A Mythical Desires Universe Series").ShouldBe("A Mythical Desires Universe Series");
     }
+
+    [Fact]
+    public void A_the_series_subtitle_of_three_words_or_more_is_kept()
+    {
+        GenreSubtitle.WithoutLabel("Star Trek: The Original Series").ShouldBe("Star Trek: The Original Series");
+        TitleNormalizer.Normalize("Star Trek: The Original Series").ShouldBe(TitleNormalizer.Normalize("Star Trek The Original Series"));
+        TitleNormalizer.Normalize("Star Trek: The Original Series").ShouldNotBe(TitleNormalizer.Normalize("Star Trek"));
+    }
+
+    [Fact]
+    public void A_series_tag_with_a_trailing_period_is_a_label()
+    {
+        GenreSubtitle.WithoutLabel("Prince's Tide: A Mythical Desires Universe Series.").ShouldBe("Prince's Tide");
+    }
 }

@@ -64,4 +64,18 @@ public class IdentifyGroundingServerSwapTests
         answer.Options[0].LocalReleaseId.ShouldBe(real.Release.Id);
         answer.Steps.ShouldContain(s => s.Provider == "swapped");
     }
+
+    [Fact]
+    public async Task A_server_read_that_matched_is_not_asked_again()
+    {
+        var first = BookBy("Tess Harrowgate", "Tess Harrowgate");
+        var catalogue = new Catalogue(first, BookBy("Copper Lantern", "Tess Harrowgate"));
+
+        var answer = await GroundAsync(Grounding(catalogue), NameRead(WorkKind.Book, serverRead: true));
+
+        answer.Verdict.ShouldBe(ResolutionVerdict.Matched);
+        catalogue.Lookups.ShouldBe(["tess harrowgate"]);
+        answer.Options[0].LocalReleaseId.ShouldBe(first.Release.Id);
+        answer.Steps.ShouldNotContain(s => s.Provider == "swapped");
+    }
 }
