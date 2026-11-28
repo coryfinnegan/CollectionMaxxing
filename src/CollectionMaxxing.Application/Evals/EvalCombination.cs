@@ -208,7 +208,8 @@ public static class EvalCombination
         EnumText.ParseOrNull<WorkKind>(item.Read?.Kind),
         item.Best?.Title,
         item.Best?.Year,
-        EnumText.ParseOrNull<WorkKind>(item.Best?.Kind));
+        EnumText.ParseOrNull<WorkKind>(item.Best?.Kind),
+        item.Box);
 
     /// <summary>The scanner combines the two engines on a shelf shot only: a single cover or a loose item is read by the model alone.</summary>
     private static bool IsShelfShot(TruthEntry truth) =>

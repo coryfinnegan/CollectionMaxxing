@@ -1,4 +1,5 @@
 using CollectionMaxxing.Application.Evals;
+using CollectionMaxxing.Application.Scanning.Identify;
 using CollectionMaxxing.Application.ShelfReading;
 using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Domain.Catalog.Matching;
@@ -41,8 +42,9 @@ public static class PcShelfUpgrade
     /// <summary>
     /// One read of the shelf as the rule sees it: the title it was read as (the text it was searched with), the kind it was read as,
     /// and its best release (title, year and kind), each null when there is none. A read with no best release title found nothing.
+    /// <paramref name="Box"/> is where the read sits on the photo; null when the phone sent none.
     /// </summary>
-    public sealed record ShelfRead(string? ReadTitle, WorkKind? ReadKind, string? BestTitle, int? BestYear, WorkKind? BestKind)
+    public sealed record ShelfRead(string? ReadTitle, WorkKind? ReadKind, string? BestTitle, int? BestYear, WorkKind? BestKind, ReadBox? Box = null)
     {
         /// <summary>The release its best option names; null when it found none.</summary>
         public ReleaseKey? Release => ReleaseKey.Of(BestTitle, BestYear);
@@ -70,13 +72,95 @@ public static class PcShelfUpgrade
 
         var families = server.Select(read => FamilyOf(read.BestKind ?? read.ReadKind)).OfType<KindFamily>().ToHashSet();
         var confirmed = server.Select(read => read.Release is { } key && vision.Any(other => other.Release == key)).ToList();
+        bool InServerFamily(ShelfRead read) => FamilyOf(read.BestKind) is { } family && families.Contains(family);
         var kept = vision.Select(read =>
                 read.BestTitle is not null
-                && DistinctWords(read.ReadTitle).Count >= MinVisionWords
-                && FamilyOf(read.BestKind) is { } family && families.Contains(family)
+                && (DistinctWords(read.ReadTitle).Count >= MinVisionWords || IsTitleRunTogether(read))
+                && InServerFamily(read)
                 && !server.Any(serverRead => SameItem(serverRead, read)))
             .ToList();
+        KeepCopies(server, vision, kept, InServerFamily);
         return new Decision(confirmed, kept);
+    }
+
+    /// <summary>The fewest letters a one-word read needs to be taken for a title run together: a short word is a name or a logo.</summary>
+    public const int MinRunTogetherLetters = 6;
+
+    /// <summary>One edit (a letter changed, added or dropped) is allowed per this many letters of the read, and always at least one.</summary>
+    public const int RunTogetherLettersPerEdit = 5;
+
+    /// <summary>
+    /// Whether a Vision read of one title word is a title of two or more words run together ("nextotKin" for "Next of Kin"): its best
+    /// release's title has at least two title words; the read, folded (<see cref="TitleNormalizer.Normalize"/>, spaces dropped), has at least
+    /// <see cref="MinRunTogetherLetters"/> letters; and it is within one edit per <see cref="RunTogetherLettersPerEdit"/> letters of the best title folded the same way.
+    /// </summary>
+    private static bool IsTitleRunTogether(ShelfRead read)
+    {
+        if (read.BestTitle is not { } best || PrintSupport.TitleWords(best).Count < MinVisionWords || read.ReadTitle is null)
+        {
+            return false;
+        }
+
+        var folded = Fold(read.ReadTitle);
+        return folded.Length >= MinRunTogetherLetters
+            && EditDistance(folded, Fold(best)) <= Math.Max(1, folded.Length / RunTogetherLettersPerEdit);
+    }
+
+    private static string Fold(string title) => TitleNormalizer.Normalize(title).Replace(" ", string.Empty, StringComparison.Ordinal);
+
+    /// <summary>The fewest letters changed, added or dropped to make <paramref name="a"/> into <paramref name="b"/>.</summary>
+    private static int EditDistance(string a, string b)
+    {
+        var previous = Enumerable.Range(0, b.Length + 1).ToArray();
+        for (var i = 1; i <= a.Length; i++)
+        {
+            var current = new int[b.Length + 1];
+            current[0] = i;
+            for (var j = 1; j <= b.Length; j++)
+            {
+                current[j] = Math.Min(Math.Min(current[j - 1], previous[j]) + 1, previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1));
+            }
+
+            previous = current;
+        }
+
+        return previous[b.Length];
+    }
+
+    /// <summary>
+    /// The copies test, named for what it is: two Vision reads of one release are separate copies only when their boxes share nothing
+    /// (<see cref="ReadBox.OverlapShare"/> is 0), not when they are apart by <see cref="ReadBox.SamePlaceAs"/> (half of the smaller box).
+    /// One spine's two lines overlap partly (the Staub cookbook's title and its subtitle share 0.40 of the smaller box) and must not become a wrong extra copy.
+    /// </summary>
+    private static bool CopiesShareNothing(ReadBox first, ReadBox second) => first.OverlapShare(second) == 0;
+
+    /// <summary>
+    /// For each release that two or more Vision reads name, with every pair of their boxes sharing nothing (<see cref="CopiesShareNothing"/>),
+    /// the copies to keep are those Vision saw, less the server's reads of it and less the Vision reads already kept; they are taken from the
+    /// reads not kept, in Vision's order, each still passing the family test. A read with no box is never a copy. Only adds to <paramref name="kept"/>.
+    /// </summary>
+    private static void KeepCopies(IReadOnlyList<ShelfRead> server, IReadOnlyList<ShelfRead> vision, List<bool> kept, Func<ShelfRead, bool> inServerFamily)
+    {
+        foreach (var key in vision.Select(read => read.Release).OfType<ReleaseKey>().Distinct())
+        {
+            var named = Enumerable.Range(0, vision.Count).Where(i => vision[i].Release == key).ToList();
+            if (named.Count < 2 || named.Any(i => vision[i].Box is null))
+            {
+                continue;
+            }
+
+            var apart = named.All(i => named.All(j => i == j || CopiesShareNothing(vision[i].Box!.Value, vision[j].Box!.Value)));
+            if (!apart)
+            {
+                continue;
+            }
+
+            var toKeep = named.Count - server.Count(read => read.Release == key) - named.Count(i => kept[i]);
+            foreach (var i in named.Where(i => !kept[i] && vision[i].BestTitle is not null && inServerFamily(vision[i])).Take(Math.Max(0, toKeep)))
+            {
+                kept[i] = true;
+            }
+        }
     }
 
     /// <summary>
