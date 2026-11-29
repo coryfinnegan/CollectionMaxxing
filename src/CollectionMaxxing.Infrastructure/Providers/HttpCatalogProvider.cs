@@ -101,6 +101,11 @@ public abstract class HttpCatalogProvider(HttpClient http, ProviderRuntime runti
             FetchUncoalescedAsync(cacheKey, buildRequest, admit, refreshAuth, cacheNotFound, isEmpty, noRetry, token), ct);
 
         // One place for every way a fetch fails. A 404, an empty answer and a spent quota are answers, not failures.
+        if (result.Status is FetchStatus.Failed or FetchStatus.Denied)
+        {
+            EvalAnswerRecording.Current?.NoteUnanswered(); // an eval re-score counts what no recording can hold
+        }
+
         if (result.Status == FetchStatus.Failed && reportFailure)
         {
             ProviderCalls.ReportFailure();

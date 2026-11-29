@@ -22,10 +22,17 @@ public sealed record EvalReplayStats(
     int Held,
     int Replayed,
     int NotInRecording,
-    int AskedLive)
+    int AskedLive,
+    int Unanswered = 0)
 {
     /// <summary>The line the report carries. Counts only: no title, no key.</summary>
-    public string Describe() => Origin switch
+    public string Describe() => Detail() + (Unanswered == 0
+        ? string.Empty
+        : string.Create(
+            CultureInfo.InvariantCulture,
+            $" {Unanswered} asks got no answer (a failure, a spent quota or a timeout), so they are not in the recording and are asked again on every re-score."));
+
+    private string Detail() => Origin switch
     {
         EvalRecordingOrigin.PhoneRun => string.Create(
             CultureInfo.InvariantCulture,
@@ -61,6 +68,7 @@ public sealed class EvalAnswerRecording
     private int _replayed;
     private int _notInRecording;
     private int _askedLive;
+    private int _unanswered;
 
     public EvalAnswerRecording(string runId, DateTimeOffset readAt, EvalRecordingOrigin origin, IEnumerable<EvalRecordedAnswer>? held = null)
     {
@@ -96,7 +104,7 @@ public sealed class EvalAnswerRecording
     public int Count => _answers.Count;
 
     /// <summary>What this scoring did with the recording so far.</summary>
-    public EvalReplayStats Stats => new(Origin, Volatile.Read(ref _held), Volatile.Read(ref _replayed), Volatile.Read(ref _notInRecording), Volatile.Read(ref _askedLive));
+    public EvalReplayStats Stats => new(Origin, Volatile.Read(ref _held), Volatile.Read(ref _replayed), Volatile.Read(ref _notInRecording), Volatile.Read(ref _askedLive), Volatile.Read(ref _unanswered));
 
     /// <summary>Every answer, in a fixed order, so the same recording is always written as the same bytes.</summary>
     public IReadOnlyList<EvalRecordedAnswer> Answers() =>
@@ -122,6 +130,9 @@ public sealed class EvalAnswerRecording
 
         return false;
     }
+
+    /// <summary>An ask no one answered (failed, denied by a spent quota, timed out): nothing is kept for it, so it is asked again next time, and it is counted so the report says so.</summary>
+    public void NoteUnanswered() => Interlocked.Increment(ref _unanswered);
 
     /// <summary>Keeps what the provider answered (null: it did not know) unless it is held already. <paramref name="live"/> is true when it came over the network and not out of the cache.</summary>
     public void Record(string provider, string key, string? payload, bool live)

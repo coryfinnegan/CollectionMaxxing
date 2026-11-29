@@ -80,6 +80,46 @@ public sealed class FileEvalAnswerRecordingsTests : IDisposable
         text.ShouldStartWith("{\"version\":1,\"runId\":\"run1\",\"readAt\":\"2026-11-29T12:00:00+00:00\",\"answers\":[{\"provider\":\"openlibrary\",\"key\":\"search:abc\",\"payload\":");
     }
 
+    private static string Expand(string path)
+    {
+        using var zip = new GZipStream(File.OpenRead(path), CompressionMode.Decompress);
+        using var reader = new StreamReader(zip, Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
+    [Fact]
+    public async Task A_re_score_that_added_an_answer_rewrites_the_latest_file_and_the_dated_copy()
+    {
+        var store = Store();
+        await store.SaveAsync(Recording(("a", "1", "{\"old\":1}")), TestContext.Current.CancellationToken);
+        var replay = store.Load("run1")!;
+        replay.Record("b", "2", "{\"new\":2}", live: true);
+
+        await store.SaveAsync(replay, TestContext.Current.CancellationToken);
+
+        Expand(LatestPath).ShouldContain("new");
+        var dated = Directory.GetFiles(_golden.Results, "????-??-??-*-answers.json.gz");
+        dated.Length.ShouldBe(1, "the same run keeps one dated copy");
+        Expand(dated[0]).ShouldContain("new");
+        store.Load("run1")!.Answers().Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task A_second_phone_run_replaces_the_first_runs_recording_and_keeps_its_own_dated_copy()
+    {
+        var store = Store();
+        await store.SaveAsync(Recording(("a", "1", "{\"first\":1}")), TestContext.Current.CancellationToken);
+        var second = new EvalAnswerRecording("run2", ReadAt.AddDays(1), EvalRecordingOrigin.PhoneRun);
+        second.Record("a", "9", "{\"second\":2}", live: true);
+
+        await store.SaveAsync(second, TestContext.Current.CancellationToken);
+
+        store.Load("run1").ShouldBeNull("the latest file is the second run's");
+        store.Load("run2")!.Answers().ShouldBe([new EvalRecordedAnswer("a", "9", "{\"second\":2}")]);
+        Expand(LatestPath).ShouldNotContain("first");
+        Directory.GetFiles(_golden.Results, "????-??-??-*-answers.json.gz").Length.ShouldBe(2, "each run keeps its own dated copy");
+    }
+
     [Fact]
     public async Task A_file_that_is_not_a_recording_is_ignored_not_thrown()
     {

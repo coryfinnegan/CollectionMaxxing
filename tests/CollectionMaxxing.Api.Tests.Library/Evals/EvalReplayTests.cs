@@ -28,6 +28,7 @@ public class EvalReplayTests : RegroundTest
 
     private readonly DateTimeOffset _started = DateTimeOffset.UtcNow.AddSeconds(-1);
     private readonly WireMockServer _books = LoopbackWireMock.Start();
+    private readonly WireMockServer _others = LoopbackWireMock.Start();
     private readonly string _title = $"Harbor Lanterns {Guid.NewGuid():N}"[..28];
 
     public EvalReplayTests(ApiFixture api)
@@ -36,7 +37,7 @@ public class EvalReplayTests : RegroundTest
         UseRealProviders = true;
         foreach (var provider in new[] { "UpcItemDb", "Tmdb", "Igdb" })
         {
-            Settings[$"Providers:{provider}:BaseUrl"] = "http://127.0.0.1:9/"; // never asked for a book; never the real one
+            Settings[$"Providers:{provider}:BaseUrl"] = _others.Url + "/"; // asked for no book, and watched: a request to any of them is counted
         }
 
         foreach (var provider in new[] { "OpenLibrary", "GoogleBooks" })
@@ -67,7 +68,8 @@ public class EvalReplayTests : RegroundTest
         _books.Given(Request.Create().WithPath(GoogleBooksSearch).UsingGet())
             .RespondWith(Response.Create().WithStatusCode(200).WithHeader("Content-Type", "application/json").WithBody("""{"kind":"books#volumes","totalItems":0}"""));
 
-    private int Asked() => _books.LogEntries.Count;
+    /// <summary>Every request any provider's server saw: the books' and the barcode, film and game providers'.</summary>
+    private int Asked() => _books.LogEntries.Count + _others.LogEntries.Count;
 
     private async Task<string> FirstScoreAsync()
     {
@@ -90,6 +92,7 @@ public class EvalReplayTests : RegroundTest
     private async Task ProvidersChangeAsync()
     {
         _books.Reset();
+        _others.Reset();
         OpenLibraryAnswers("Something Else Entirely");
         GoogleBooksAnswersNothing();
         await using var scope = Factory.Services.CreateAsyncScope();
@@ -212,6 +215,31 @@ public class EvalReplayTests : RegroundTest
     }
 
     [Fact]
+    public async Task A_second_phone_run_replaces_the_first_runs_recording()
+    {
+        var firstRun = await FirstScoreAsync();
+        var firstRecording = Sha(RecordingFile);
+        _books.Reset();
+        OpenLibraryAnswers("Second Run Book");
+        GoogleBooksAnswersNothing();
+        string secondRun;
+        using (var phone = AdminClient())
+        {
+            secondRun = await PhoneRunAsync(phone, ["b1"], read: () => ReadItem("Second Run Book", "book", "hardcover", completeness: "n_a", resolvedBy: "model"));
+        }
+
+        secondRun.ShouldNotBe(firstRun);
+        Sha(RecordingFile).ShouldNotBe(firstRecording);
+        await using var zip = new GZipStream(File.OpenRead(RecordingFile), CompressionMode.Decompress);
+        using var reader = new StreamReader(zip, Encoding.UTF8);
+        var text = await reader.ReadToEndAsync(TestContext.Current.CancellationToken);
+        using var document = JsonDocument.Parse(text);
+        document.RootElement.GetProperty("runId").GetString().ShouldBe(secondRun);
+        text.ShouldContain("Second Run Book");
+        text.ShouldNotContain(_title, Case.Sensitive);
+    }
+
+    [Fact]
     public async Task A_live_scan_neither_reads_nor_writes_the_recording()
     {
         await FirstScoreAsync();
@@ -237,6 +265,8 @@ public class EvalReplayTests : RegroundTest
     {
         _books.Stop();
         _books.Dispose();
+        _others.Stop();
+        _others.Dispose();
         GC.SuppressFinalize(this);
         await base.DisposeAsync();
     }

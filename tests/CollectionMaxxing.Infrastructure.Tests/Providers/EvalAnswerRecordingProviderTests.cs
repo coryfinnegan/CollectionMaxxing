@@ -2,6 +2,7 @@ using CollectionMaxxing.Application.Catalog.Providers;
 using CollectionMaxxing.Application.Evals;
 using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Infrastructure.Providers.OpenLibrary;
+using CollectionMaxxing.Infrastructure.Providers.UpcItemDb;
 using CollectionMaxxing.TestSupport;
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
@@ -106,5 +107,129 @@ public class EvalAnswerRecordingProviderTests(PostgresFixture db) : DatabaseTest
         }
 
         EvalAnswerRecording.Current.ShouldBeNull();
+    }
+
+    private async Task<List<(string Key, string Payload, DateTimeOffset FetchedAt, DateTimeOffset ExpiresAt)>> CacheRowsAsync()
+    {
+        await using var context = Db.CreateContext();
+        return [.. (await context.ProviderCache.AsNoTracking().Where(c => c.Provider == "openlibrary").OrderBy(c => c.Key).ToListAsync(TestContext.Current.CancellationToken))
+            .Select(c => (c.Key, c.PayloadJson, c.FetchedAt, c.ExpiresAt))];
+    }
+
+    [Fact]
+    public async Task A_replayed_answer_is_not_created_refreshed_or_rewritten_in_the_provider_cache()
+    {
+        using var host = ProviderHost.Create(Db);
+        Answer(host, "Harbor Light");
+        var first = new EvalAnswerRecording("run1", ReadAt, EvalRecordingOrigin.PhoneRun);
+        using (first.Begin())
+        {
+            await TitlesAsync(host, "Harbor Light");
+        }
+
+        await using (var context = Db.CreateContext())
+        {
+            var old = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            await context.ProviderCache.ExecuteUpdateAsync(s => s.SetProperty(c => c.FetchedAt, old), TestContext.Current.CancellationToken);
+        }
+
+        var before = await CacheRowsAsync();
+        before.ShouldNotBeEmpty();
+        var replay = new EvalAnswerRecording("run1", ReadAt, EvalRecordingOrigin.Replay, first.Answers());
+        using (replay.Begin())
+        {
+            await TitlesAsync(host, "Harbor Light");
+        }
+
+        (await CacheRowsAsync()).ShouldBe(before, "not refreshed, not rewritten");
+        await ForgetCacheAsync();
+        using (replay.Begin())
+        {
+            await TitlesAsync(host, "Harbor Light");
+        }
+
+        (await CacheRowsAsync()).ShouldBeEmpty("not created");
+    }
+
+    [Fact]
+    public async Task A_replayed_barcode_answer_spends_no_quota_and_asks_nothing()
+    {
+        using var host = ProviderHost.Create(Db);
+        host.Server.Given(Request.Create().WithPath("/prod/trial/lookup").UsingGet())
+            .RespondWith(Response.Create().WithHeader("Content-Type", "application/json").WithBody(ProviderHost.Fixture("upcitemdb-game.json")));
+        var first = new EvalAnswerRecording("run1", ReadAt, EvalRecordingOrigin.PhoneRun);
+        using (first.Begin())
+        {
+            (await host.Get<UpcItemDbProvider>().LookupAsync(ProviderCase.Upc, TestContext.Current.CancellationToken)).ShouldNotBeNull();
+        }
+
+        await ForgetCacheAsync();
+        var asked = host.Server.LogEntries.Count;
+        var replay = new EvalAnswerRecording("run1", ReadAt, EvalRecordingOrigin.Replay, first.Answers());
+        using (replay.Begin())
+        {
+            (await host.Get<UpcItemDbProvider>().LookupAsync(ProviderCase.Upc, TestContext.Current.CancellationToken)).ShouldNotBeNull();
+        }
+
+        await using var context = Db.CreateContext();
+        (await context.ProviderQuotas.SingleAsync(TestContext.Current.CancellationToken)).Used.ShouldBe(1, "only the first, live ask spent quota");
+        host.Server.LogEntries.Count.ShouldBe(asked);
+        replay.Stats.Replayed.ShouldBeGreaterThan(0);
+    }
+
+    [Fact]
+    public async Task A_live_search_on_another_flow_is_neither_served_from_an_open_recording_nor_added_to_it()
+    {
+        using var host = ProviderHost.Create(Db);
+        Answer(host, "Harbor Light");
+        var first = new EvalAnswerRecording("run1", ReadAt, EvalRecordingOrigin.PhoneRun);
+        using (first.Begin())
+        {
+            await TitlesAsync(host, "Harbor Light");
+        }
+
+        host.Server.Reset();
+        Answer(host, "A Live Answer");
+        await ForgetCacheAsync();
+        var replay = new EvalAnswerRecording("run1", ReadAt, EvalRecordingOrigin.Replay, first.Answers());
+        var held = replay.Count;
+        var gate = new TaskCompletionSource();
+        var other = Task.Run(
+            async () =>
+            {
+                await gate.Task;
+                return await TitlesAsync(host, "Harbor Light");
+            },
+            TestContext.Current.CancellationToken);
+
+        List<string> live;
+        using (replay.Begin())
+        {
+            gate.SetResult(); // the other flow runs while this one has the recording open
+            live = await other;
+        }
+
+        live.ShouldBe(["A Live Answer"], "asked the provider, as every live scan does");
+        replay.Count.ShouldBe(held);
+        replay.Stats.Replayed.ShouldBe(0);
+        replay.Changed.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task An_ask_that_gets_no_answer_is_counted_and_not_recorded_and_the_report_line_says_so()
+    {
+        using var host = ProviderHost.Create(Db);
+        host.Server.Given(Request.Create().WithPath("/search.json").UsingGet()).RespondWith(Response.Create().WithStatusCode(500));
+        var recording = new EvalAnswerRecording("run1", ReadAt, EvalRecordingOrigin.PhoneRun);
+
+        using (recording.Begin())
+        {
+            (await TitlesAsync(host, "Harbor Light")).ShouldBeEmpty();
+        }
+
+        recording.Count.ShouldBe(0);
+        recording.Stats.Unanswered.ShouldBeGreaterThan(0);
+        recording.Stats.Describe().ShouldContain("asks got no answer");
+        new EvalReplayStats(EvalRecordingOrigin.Replay, 3, 3, 0, 0).Describe().ShouldNotContain("no answer");
     }
 }
