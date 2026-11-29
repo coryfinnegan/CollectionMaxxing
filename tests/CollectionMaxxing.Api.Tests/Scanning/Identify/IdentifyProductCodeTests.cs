@@ -39,6 +39,82 @@ public class IdentifyProductCodeTests(ApiFixture api) : IdentifyTest(api)
         return row.TraceJson;
     }
 
+    private static Dictionary<string, object?> GarbledReadWithAlternatives(string? productCode, params string[] alternatives)
+    {
+        var read = GarbledRead(productCode);
+        read["productCodes"] = alternatives;
+        return read;
+    }
+
+    [Fact]
+    public async Task A_misread_code_beside_the_real_one_still_finds_the_game()
+    {
+        var (client, sessionId) = await StartAsync();
+
+        var candidate = (await IdentifyOkAsync(client, sessionId, GarbledReadWithAlternatives(null, "SNS-BC-USA", "SNS-8C-USA"))).Single();
+
+        Resolution(candidate).ShouldBe("matched");
+        candidate.GetProperty("release").GetProperty("title").GetString().ShouldBe("Clay Fighter");
+    }
+
+    [Fact]
+    public async Task A_code_with_its_alternatives_and_the_same_code_alone_give_the_same_game()
+    {
+        var (client, sessionId) = await StartAsync();
+
+        var alone = (await IdentifyOkAsync(client, sessionId, GarbledRead("SNS-8C-USA"))).Single();
+        var with = (await IdentifyOkAsync(client, sessionId, GarbledReadWithAlternatives("SNS-8C-USA", "SNS-BC-USA"))).Single();
+
+        with.GetProperty("release").GetProperty("title").GetString().ShouldBe(alone.GetProperty("release").GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task Two_codes_that_name_no_game_leave_the_read_unmatched()
+    {
+        var (client, sessionId) = await StartAsync();
+
+        var candidate = (await IdentifyOkAsync(client, sessionId, GarbledReadWithAlternatives(null, "SNS-BC-USA", "SNS-ZZZZ-USA"))).Single();
+
+        Resolution(candidate).ShouldNotBe("matched");
+    }
+
+    [Fact]
+    public async Task A_fourth_alternative_is_refused_like_a_bad_product_code()
+    {
+        var (client, sessionId) = await StartAsync();
+
+        var response = await IdentifyAsync(client, sessionId, null, GarbledReadWithAlternatives(null, "SNS-AA-USA", "SNS-BB-USA", "SNS-CC-USA", "SNS-DD-USA"));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await ReadJsonAsync(response)).GetProperty("code").GetString().ShouldBe("scan.product_code_invalid");
+        (await CountCandidatesAsync(sessionId)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task An_alternative_that_is_not_shaped_like_a_code_is_refused_like_a_bad_product_code()
+    {
+        var (client, sessionId) = await StartAsync();
+
+        var response = await IdentifyAsync(client, sessionId, null, GarbledReadWithAlternatives(null, "SNS-8C-USA", "not a code!"));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await ReadJsonAsync(response)).GetProperty("code").GetString().ShouldBe("scan.product_code_invalid");
+    }
+
+    [Fact]
+    public async Task An_eval_runs_read_carries_its_alternative_codes_to_grounding()
+    {
+        Games.Results.Add(ScanData.Game("Clay Fighter", "Super Nintendo Entertainment System", 1993, "g-clay-fighter"));
+        using var scope = Factory.Services.CreateScope();
+        var grounder = scope.ServiceProvider.GetRequiredService<EvalGrounder>();
+        var read = new IdentifyItemInput(null, null, "WRANGLER'S 2", "Wrangler's 2", null, null, null, null, null, null, SuperNintendo, null, ProductCodes: ["SNS-BC-USA", "SNS-8C-USA"]);
+
+        var items = await grounder.GroundAsync(
+            ScanEngine.VisionPipeline, [new EvalReadItemInput(read, null)], new EvalGroundingMemo(), printKind: null, CancellationToken.None);
+
+        items.ShouldHaveSingleItem().Best!.Title.ShouldBe("Clay Fighter");
+    }
+
     [Fact]
     public async Task A_garbled_title_with_its_product_code_finds_the_game_on_that_platform()
     {

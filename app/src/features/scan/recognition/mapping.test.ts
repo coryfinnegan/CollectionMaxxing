@@ -56,6 +56,14 @@ describe('mapping the model words to the server words', () => {
     });
   });
 
+  it('sends the alternative codes of a read that has no code of its own, and no field for a read with one or none', () => {
+    const game: ReadItem = { localId: 'a', text: 'x', title: 'Super Mario World', kind: 'game', order: 0, confidence: 'low' };
+    expect(toIdentifyItem({ ...game, productCodes: ['SNS-8C-USA', 'SNS-BC-USA'] })).toMatchObject({ productCodes: ['SNS-8C-USA', 'SNS-BC-USA'] });
+    expect(toIdentifyItem({ ...game, productCode: 'SNS-8C-USA', productCodes: ['SNS-BC-USA', 'SNS-XX-USA'] })).not.toHaveProperty('productCodes');
+    expect(toIdentifyItem({ ...game, productCodes: [] })).not.toHaveProperty('productCodes');
+    expect(toIdentifyItem(game)).not.toHaveProperty('productCodes');
+  });
+
   it('sends a game\'s product code when the read has one, and nothing when it has none', () => {
     const game: ReadItem = { localId: 'a', text: 'SNS-8C-USA', title: 'Super Mario World', kind: 'game', order: 0, confidence: 'low' };
     expect(toIdentifyItem({ ...game, productCode: 'SNS-8C-USA' })).toEqual({

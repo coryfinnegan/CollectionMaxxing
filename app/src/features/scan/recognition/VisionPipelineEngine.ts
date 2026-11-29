@@ -8,7 +8,7 @@ import { creatorOf } from './creators';
 import { type CoverFormatTuning, DEFAULT_COVER_FORMAT_TUNING, DEFAULT_MULTI_COVER_TUNING, MAX_SPINE_LINES, type RecognitionSettings } from './defaults';
 import { readLines, readTiles, tilesTouching, withTiles } from './lines';
 import { multipleCovers } from './multiCover';
-import { productCodeOf } from './productCode';
+import { productCodeOf, productCodesOf } from './productCode';
 import { shelfKind } from './shelfKind';
 import { namedElsewhere, shelfTitleOf } from './shelfTitle';
 import { splitIntoPieces, wholeFrame, type Piece, type Split } from './splitting';
@@ -138,6 +138,7 @@ export class VisionPipelineEngine implements RecognitionEngine {
       // A shelf piece is one spine, and a PlayStation spine prints its disc's code; the server settles which game the code names. A cover's code
       // is the cover cue's (coverCue.ts), which keeps it off a book or a film that the cover's own text shows the item to be.
       const productCode = cover ? undefined : productCodeOf(p.lines);
+      const productCodes = cover || productCode ? [] : productCodesOf(p.lines);
       // Every piece of a shelf shot sends its lines (a cover among the spines too, as the PC's eval rebuild does), so the server's line retry can
       // ask another one; a single-cover shot sends none, its leftover lines being noise.
       const spineLines = !shelfShot ? [] : [...new Set(p.lines.map((l) => l.text))].slice(0, MAX_SPINE_LINES);
@@ -148,6 +149,7 @@ export class VisionPipelineEngine implements RecognitionEngine {
         title: p.title ?? shelf?.text ?? titleLine.text,
         ...(creator ? { creator } : {}),
         ...(productCode ? { productCode } : {}),
+        ...(productCodes.length > 0 ? { productCodes } : {}),
         kind: cover?.kind ?? 'other',
         box: p.box,
         order,

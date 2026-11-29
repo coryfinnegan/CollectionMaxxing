@@ -299,10 +299,26 @@ public static class EvalPhotoChecks
 
     private static EvalPhotoCheck Failed(DomainError problem, string label) => new(null, problem, null, label);
 
-    private static EvalReadItemInput WithoutBadProductCode(EvalReadItemInput item) =>
-        !string.IsNullOrWhiteSpace(item.Read.ProductCode) && !ProductCode.IsAcceptable(item.Read.ProductCode)
-            ? item with { Read = item.Read with { ProductCode = null } }
-            : item;
+    // A code the run cannot use is dropped and the item stays; so is every alternative past the third or not shaped like a code.
+    private static EvalReadItemInput WithoutBadProductCode(EvalReadItemInput item)
+    {
+        var read = item.Read;
+        if (!string.IsNullOrWhiteSpace(read.ProductCode) && !ProductCode.IsAcceptable(read.ProductCode))
+        {
+            read = read with { ProductCode = null };
+        }
+
+        if (read.ProductCodes is { } alternatives)
+        {
+            var kept = alternatives.Where(ProductCode.IsAcceptable).Take(ProductCode.MaxAlternatives).ToList();
+            if (kept.Count != alternatives.Count)
+            {
+                read = read with { ProductCodes = kept.Count == 0 ? null : kept };
+            }
+        }
+
+        return ReferenceEquals(read, item.Read) ? item : item with { Read = read };
+    }
 
     private static DomainError? Problem(EvalPhotoInput? photo, string at)
     {
