@@ -19,7 +19,7 @@ export function toScanEngine(engine: EngineName): ScanEngine {
 export function identifyItemOf(item: ReadItem): IdentifyItem {
   const out = toIdentifyItem(item);
   if (item.format) out.format = item.format;
-  const box = toItemBox(item.box);
+  const box = item.boxless ? undefined : toItemBox(item.box);
   if (box) out.box = box;
   return out;
 }

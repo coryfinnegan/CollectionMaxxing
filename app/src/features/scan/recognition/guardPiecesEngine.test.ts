@@ -19,10 +19,11 @@ describe('a shelf photo read through the guard', () => {
   it('sends a wide leftover piece with no box, and still reads it as an item', async () => {
     const { items } = await read([...spines, ...strips]);
     expect(items).toHaveLength(7);
-    const wide = items.filter((i) => i.box === undefined);
+    const wide = items.filter((i) => i.boxless);
     expect(wide).toHaveLength(1);
     expect(wide[0].text).toBe('Hold Hold');
-    expect(items.filter((i) => i.box !== undefined)).toHaveLength(6);
+    expect(wide[0].box).toBeDefined(); // the geometry stays for the combine step; payload.ts leaves it out of the request
+    expect(items.filter((i) => !i.boxless)).toHaveLength(6);
   });
 
   it('records every piece for the eval run, boxed or not', async () => {
@@ -44,7 +45,7 @@ describe('real shelf photos through the guard (#884)', () => {
     const engine = new VisionPipelineEngine({ vision, settings: () => ({ ...DEFAULT_RECOGNITION_SETTINGS, local }), newId: testIds });
     const { items } = await engine.read(STILL, () => {}, { shotKind: 'shelf_segment' });
     const found = photo.truth.filter((t) => [t.title, ...(t.alsoTitled ?? [])].some((v) => items.some((i) => has(i.title, v)))).length;
-    return { items: items.length, found, boxless: items.filter((i) => !i.box).length };
+    return { items: items.length, found, boxless: items.filter((i) => i.boxless).length, read: items };
   }
 
   it.each(Object.keys(photos))('%s: finds no fewer truth titles, reads no more items, and loses no item', async (id) => {
@@ -52,6 +53,21 @@ describe('real shelf photos through the guard (#884)', () => {
     expect(on.found).toBeGreaterThanOrEqual(off.found);
     expect(on.items).toBeLessThanOrEqual(off.items);
     expect(off.boxless).toBe(0);
+  });
+
+  it('keeps two tapes apart whose pieces overlap only because stray lines widen them (An American Werewolf in London, Halloween II)', async () => {
+    const { read } = await readPhoto(photos['vhs-dvd-shelf-02'], true);
+    expect(read.some((i) => i.text.includes('HALLE') && i.text.includes('SNEOR'))).toBe(false);
+    expect(read.some((i) => i.text.includes('HALLE'))).toBe(true);
+    expect(read.some((i) => i.text.includes('SNEOR'))).toBe(true);
+  });
+
+  it.each([
+    ['accept-shelf-01', 'Staub', 'MODERN RECIPES'],
+    ['shelf-01', 'CARISSA', 'WINGS'],
+  ])('%s: still merges the title and its subtitle of one book (%s, %s) into one item', async (id, title, subtitle) => {
+    const { read } = await readPhoto(photos[id], true);
+    expect(read.some((i) => i.text.includes(title) && i.text.includes(subtitle))).toBe(true);
   });
 
   it('sends the wide pieces of a real shelf with no box (accept-shelf-04 has three)', async () => {

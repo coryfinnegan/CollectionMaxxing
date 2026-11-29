@@ -157,7 +157,8 @@ export class VisionPipelineEngine implements RecognitionEngine {
         ...(productCode ? { productCode } : {}),
         ...(productCodes.length > 0 ? { productCodes } : {}),
         kind: cover?.kind ?? 'other',
-        ...(p.boxless ? {} : { box: p.box }),
+        box: p.box,
+        ...(p.boxless ? { boxless: true as const } : {}),
         order,
         confidence: 'low',
       };

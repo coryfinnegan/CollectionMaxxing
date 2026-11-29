@@ -105,6 +105,35 @@ describe('guarding the shelf pieces', () => {
     out.forEach((p, i) => expect(p).toBe(pieces[i]));
   });
 
+  it('keeps two spines whose titles are apart though stray lines widen their pieces into each other (the Werewolf and Halloween II tapes)', () => {
+    const wide = Array.from({ length: 4 }, (_, i) => spine(`Book ${i}`, 0.55 + i * 0.1, 0.08));
+    const first = piece([line('An American Werewolf in London', 0.3, 0.1, 0.05, 0.6), line('J. Landis', 0.35, 0.72, 0.04, 0.08)]);
+    const second = spine('Halloween II', 0.36, 0.05);
+    expect(first.box.x + first.box.width).toBeGreaterThan(second.box.x + 0.02); // the pieces overlap, the titles do not
+    const out = guardPieces([first, second, ...wide], T);
+    expect(out).toHaveLength(6);
+  });
+
+  it('merges pieces whose titles overlap by 0.37 of the narrower, and keeps two whose titles overlap by 0.33 (the 0.35 threshold)', () => {
+    const logoAt = (share: number) => piece([line('Studio Logo', 0.45 - share * 0.03, 0.75, 0.03, 0.02)]);
+    const base = [...shelf().slice(0, 4), spine('Title', 0.4)];
+    expect(guardPieces([...base, logoAt(0.37)], T)).toHaveLength(5);
+    expect(guardPieces([...base, logoAt(0.33)], T)).toHaveLength(6);
+  });
+
+  it('does not merge a flat piece by the pitch rule, which is for two tall pieces', () => {
+    const flat = piece([line('Studio Logo', 0.452, 0.75, 0.02, 0.01)]);
+    const out = guardPieces([...shelf().slice(0, 4), spine('Title', 0.4), flat], T);
+    expect(out).toHaveLength(6);
+  });
+
+  it('comes out unchanged when the median tall width is over 0.15 even if tall pieces overlap and the width cap would allow a merge', () => {
+    const pieces = [spine('A', 0.05, 0.2), spine('B', 0.1, 0.2), spine('C', 0.6, 0.2)];
+    const out = guardPieces(pieces, T);
+    expect(out).toHaveLength(3);
+    out.forEach((p, i) => expect(p).toBe(pieces[i]));
+  });
+
   it('does nothing to spines laid out along y: a rotated photo has no tall pieces', () => {
     const pieces = Array.from({ length: 6 }, (_, i) => piece([line(`Row ${i}`, 0.1, 0.05 + i * 0.1, 0.6, 0.05)]));
     const out = guardPieces(pieces, T);

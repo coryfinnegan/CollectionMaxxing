@@ -6,6 +6,7 @@
 import type { Rect, TextLine } from '@/native/cm-vision';
 import type { LocalTuning } from './defaults';
 import { bottom, centerX, centerY, right, union } from './geometry';
+import { shelfTitleOf } from './shelfTitle';
 import { columnsOf, piece, type Piece } from './splitting';
 
 const isTallPiece = (p: Piece) => p.box.height > p.box.width;
@@ -62,12 +63,25 @@ function guardWide(p: Piece, shelf: Shelf, tuning: LocalTuning): Piece[] {
 /** The vertical gap between two boxes (0 when they overlap). */
 const gapBetween = (a: Rect, b: Rect) => Math.max(0, Math.max(a.y, b.y) - Math.min(bottom(a), bottom(b)));
 
-/** Whether two pieces are one spine's: in one band, and either overlapping across (rule 2) or two tall pieces closer than the pitch (rule 3). */
+/**
+ * Where a piece's title sits: the box of the line `shelfTitleOf` titles it by (the piece's own box when it has no title line). A piece's
+ * box is the union of all its lines, so a stray line (an author, a sticker, a read of the next spine) widens it into its neighbor; two
+ * pieces are one spine's only when their titles are in one place.
+ */
+function titleBoxOf(p: Piece, tuning: LocalTuning): Rect {
+  return shelfTitleOf(p.lines, tuning)?.line.box ?? p.box;
+}
+
+/**
+ * Whether two pieces are one spine's: in one band (piece boxes), and either their title boxes overlap across (rule 2) or both are tall
+ * pieces whose title centers are closer than the pitch (rule 3).
+ */
 function sameSpine(a: Piece, b: Piece, shelf: Shelf, tuning: LocalTuning): boolean {
   if (gapBetween(a.box, b.box) > Math.max(a.box.height, b.box.height) * tuning.guardBand) return false;
-  const across = Math.min(right(a.box), right(b.box)) - Math.max(a.box.x, b.box.x);
-  if (across >= Math.min(a.box.width, b.box.width) * tuning.guardOverlap) return true;
-  return isTallPiece(a) && isTallPiece(b) && Math.abs(centerX(a.box) - centerX(b.box)) < shelf.pitch * tuning.guardPitch;
+  const [at, bt] = [titleBoxOf(a, tuning), titleBoxOf(b, tuning)];
+  const across = Math.min(right(at), right(bt)) - Math.max(at.x, bt.x);
+  if (across >= Math.min(at.width, bt.width) * tuning.guardOverlap) return true;
+  return isTallPiece(a) && isTallPiece(b) && Math.abs(centerX(at) - centerX(bt)) < shelf.pitch * tuning.guardPitch;
 }
 
 /** Merges the closest pair of one spine's pieces, again and again, while the merged piece stays within `guardWidthCap` median widths. */
@@ -81,7 +95,7 @@ function mergeSpines(pieces: Piece[], shelf: Shelf, tuning: LocalTuning): Piece[
         const [a, b] = [out[i], out[j]];
         if (a.title !== undefined || b.title !== undefined || a.boxless || b.boxless) continue;
         if (union([a.box, b.box]).width > shelf.width * tuning.guardWidthCap || !sameSpine(a, b, shelf, tuning)) continue;
-        const distance = Math.abs(centerX(a.box) - centerX(b.box));
+        const distance = Math.abs(centerX(titleBoxOf(a, tuning)) - centerX(titleBoxOf(b, tuning)));
         if (distance < bestDistance) [best, bestDistance] = [[i, j], distance];
       }
     }
