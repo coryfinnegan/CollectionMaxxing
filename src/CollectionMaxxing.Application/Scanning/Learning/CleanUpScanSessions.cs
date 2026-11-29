@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging;
 namespace CollectionMaxxing.Application.Scanning.Learning;
 
 /// <summary>
-/// Recurring job (daily): removes scan sessions nobody committed once they are 7 days old, with their candidates, snaps and the photos
+/// Recurring job (daily): removes scan sessions nobody committed once nothing has happened in them for 7 days (the latest of the session's creation, its newest snap or server read, and its newest row), with their candidates, snaps and the photos
 /// uploaded for them ("Use my photo": the asset rows and the files). A committed session stays: its candidates say where the items came
 /// from, and its photos are the items' covers. A session whose photo file is stuck (a virus scanner has it open, say) stays too, and
 /// the next run tries again, so a file is never left on disk with nothing that remembers it.
@@ -30,6 +30,9 @@ public sealed class CleanUpScanSessions(IAppDbContext db, TimeProvider clock, IP
         // A background job has no signed-in caller, so the library filter is off on purpose.
         var expired = await db.ScanSessions.IgnoreQueryFilters().AsNoTracking()
             .Where(s => s.Status != ScanSessionStatus.Committed && s.CreatedAt < cutoff)
+            // A session stays open until the last Add, so it ages by its last activity, not its creation.
+            .Where(s => !db.ScanSnaps.IgnoreQueryFilters().Any(n => n.SessionId == s.Id && (n.CreatedAt >= cutoff || (n.ServerReadAt != null && n.ServerReadAt >= cutoff))))
+            .Where(s => !db.ScanCandidates.IgnoreQueryFilters().Any(c => c.SessionId == s.Id && c.CreatedAt >= cutoff))
             .Where(s => !db.ScanCandidates.IgnoreQueryFilters().Any(c => c.SessionId == s.Id && c.CreatedItemId != null)) // it made items: it was committed, whatever its status says
             .Select(s => s.Id)
             .ToListAsync(cancellationToken);
