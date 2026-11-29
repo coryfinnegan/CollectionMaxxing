@@ -52,6 +52,6 @@ public class LateShelfRowCopiesTests(ApiFixture api) : LateShelfRowTestBase(api)
 
         rows.ShouldAllBe(r => r.Resolution != CandidateResolution.Pending);
         Cards(rows).ShouldBe([0.2, 0.6], "two spines, two cards, one box each: the second copy is not lost");
-        AssertEveryServerReadIsStoodFor(rows);
+        AssertEveryServerReadIsStoodFor(rows, copies: 1);
     }
 }

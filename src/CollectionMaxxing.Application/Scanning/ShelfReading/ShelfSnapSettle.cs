@@ -21,13 +21,21 @@ internal static class ShelfSnapSettle
         List<ScanCandidate> LeftOut,
         IReadOnlyDictionary<ScanCandidate, Place>? Places = null,
         IReadOnlyList<(ScanCandidate Server, ScanCandidate Phone)>? StandsIn = null,
-        IReadOnlyDictionary<ScanCandidate, string>? Reasons = null);
+        IReadOnlyDictionary<ScanCandidate, string>? Reasons = null,
+        IReadOnlyList<ScanCandidate>? Unskip = null);
 
     /// <summary>Where an added server row sits on the photo (#835): the phone's segment id, and the phone row whose box it takes (null: none agrees).</summary>
     internal sealed record Place(string? SegmentId, ScanCandidate? BoxFrom);
 
     /// <summary>The trace step that says why a phone row the settle keeps stands (<see cref="Reasons"/>).</summary>
     internal const string StepName = "shelf_settle";
+
+    /// <summary>
+    /// The outcome of the <see cref="StepName"/> trace step a phone row carries when a late settle skipped it as the repeat of a server row (the
+    /// server row stands, with the row's box): such a row is the server's skip, told apart from a repeat the reading made (one book in one place),
+    /// and a later settle may stand it again when the rule keeps it as a copy.
+    /// </summary>
+    internal const string FoldedOutcome = "folded";
 
     /// <summary>The ways a kept phone row can stand, as the outcome of its <see cref="StepName"/> trace step.</summary>
     internal static class Reasons
@@ -57,15 +65,19 @@ internal static class ShelfSnapSettle
     /// a model row stays unconfirmed, as the server row would have been). A phone row the rule leaves out (a Vision row it does not
     /// keep, a model row) becomes a server skip, but only while it is the server's to change: still undecided or as the server
     /// decided it, not edited, not added, not kept as a provisional record, and answered (a row still Pending has no release to judge).
+    /// <paramref name="folded"/> (a late settle only) are the phone rows an earlier settle skipped as the repeat of a server row: they are
+    /// judged with the rest, as they would have been had they stood, and the ones the rule now keeps as a copy of a server read's release
+    /// are <see cref="Settled.Unskip"/>.
     /// </summary>
     internal static Settled Settle(
         List<ScanCandidate> server,
         List<ReadFacts> serverFacts,
         List<ScanCandidate> phone,
         IReadOnlyDictionary<Guid, WorkKind> kinds,
-        IReadOnlySet<Guid> picked)
+        IReadOnlySet<Guid> picked,
+        IReadOnlySet<ScanCandidate>? folded = null)
     {
-        var standing = phone.Where(row => !SkippedByTheReading(row)).ToList();
+        var standing = phone.Where(row => !SkippedByTheReading(row) || folded?.Contains(row) == true).ToList();
         var vision = standing.Where(row => !StoredRead.IsUnconfirmed(row.InferredJson)).ToList();
         var model = standing.Where(row => StoredRead.IsUnconfirmed(row.InferredJson)).ToList();
         var serverReads = server.Select((row, i) => ShelfReadOf(row, serverFacts[i], kinds)).ToList();
@@ -108,9 +120,11 @@ internal static class ShelfSnapSettle
             .Concat(model.Where(row => !standsIn.Contains(row) && TheServersToChange(row, picked)))
             .OrderBy(row => row.Seq)
             .ToList();
+        var unskip = vision.Where((row, j) => folded?.Contains(row) == true && decision.VisionKept[j] && visionReads[j].Release is { } key && serverReads.Any(read => read.Release == key))
+            .ToList();
         return new Settled(
-            added, leftOut, PlacesOf(added, server, serverReads, phone, leftOut, kinds, lend: true), pairs,
-            ReasonsOf(vision, visionReads, model, decision, standsIn, leftOut));
+            added, leftOut, PlacesOf(added, server, serverReads, phone, leftOut, kinds, lend: true, unskip), pairs,
+            ReasonsOf(vision, visionReads, model, decision, standsIn, leftOut), unskip);
     }
 
     /// <summary>Why each phone row the settle keeps stands (<see cref="Reasons"/>). A row already skipped, and a row the settle leaves out, has none.</summary>
@@ -173,15 +187,17 @@ internal static class ShelfSnapSettle
         List<ScanCandidate> phone,
         List<ScanCandidate> leftOut,
         IReadOnlyDictionary<Guid, WorkKind> kinds,
-        bool lend)
+        bool lend,
+        IReadOnlyList<ScanCandidate>? standAgain = null)
     {
         var snapSegment = phone.Select(row => row.SegmentId).FirstOrDefault(id => id is not null);
         var donors = new List<ScanCandidate>();
         if (lend)
         {
             var going = new HashSet<ScanCandidate>(leftOut, ReferenceEqualityComparer.Instance);
-            var standing = phone.Where(row => !going.Contains(row) && !SkippedByTheReading(row)).Select(BoxOf).OfType<ReadBox>().ToList();
-            donors = [.. phone.Where(row => (going.Contains(row) || SkippedByTheReading(row))
+            var again = new HashSet<ScanCandidate>(standAgain ?? [], ReferenceEqualityComparer.Instance); // skipped rows the rule stands again are standing rows
+            var standing = phone.Where(row => again.Contains(row) || (!going.Contains(row) && !SkippedByTheReading(row))).Select(BoxOf).OfType<ReadBox>().ToList();
+            donors = [.. phone.Where(row => !again.Contains(row) && (going.Contains(row) || SkippedByTheReading(row))
                 && BoxOf(row) is { } box && !HeldByAStandingRow(box, standing))];
         }
 
@@ -190,7 +206,7 @@ internal static class ShelfSnapSettle
             ShelfReadOf(row, StoredRead.From(row).Facts, kinds),
             [.. phone.Where(other => !ReferenceEquals(other, row) && BoxOf(other) is { } box && BoxOf(row) is { } mine && mine.SamePlaceAs(box))
                 .Select(other => ShelfReadOf(other, StoredRead.From(other).Facts, kinds))])).ToList();
-        var chosen = PcShelfUpgrade.PlacesOf([.. added.Select(row => serverReads[server.IndexOf(row)])], donorReads);
+        var chosen = PcShelfUpgrade.PlacesOf([.. added.Select(row => serverReads[server.IndexOf(row)])], donorReads, serverReads);
         var places = new Dictionary<ScanCandidate, Place>(ReferenceEqualityComparer.Instance);
         for (var i = 0; i < added.Count; i++)
         {
@@ -336,22 +352,26 @@ internal static class ShelfSnapSettle
         // The server's whole read, in its order: the rows that stand and the ones skipped as a repeat of the phone row that stands in for them.
         var server = rows.Where(c => c.Source == CandidateSource.PictureServerModel).ToList();
         var picked = await PickedAsync(db, phone, cancellationToken);
+        var folded = new HashSet<ScanCandidate>(phone.Where(FoldedByTheServer), ReferenceEqualityComparer.Instance);
         var settled = Settle(
-            server, [.. server.Select(row => StoredRead.From(row).Facts)], phone, await KindsAsync(db, [.. server, .. phone], cancellationToken), picked);
+            server, [.. server.Select(row => StoredRead.From(row).Facts)], phone, await KindsAsync(db, [.. server, .. phone], cancellationToken), picked, folded);
 
         var skips = new Dictionary<Guid, string>();
+        var viaServerRow = new HashSet<Guid>(); // the phone rows skipped here as the repeat of a server row: marked, so a later settle can stand them again
+        var lends = new List<(ScanCandidate Server, ScanCandidate Phone)>();
         foreach (var (serverRow, phoneRow) in settled.StandsIn ?? [])
         {
-            if (IsSkipped(serverRow))
+            if (IsSkipped(serverRow) || folded.Contains(phoneRow))
             {
-                continue; // the phone row already stands in for this read (or the person put it aside): it is never the repeat
+                continue; // the phone row already stands in for this read (or the person put it aside), or it is already the repeat: it is never the repeat again
             }
 
             if (TheServersToChange(phoneRow, picked))
             {
                 // The server's row is the row: the phone's is a repeat of it (and the person's own row, when they acted on one, is never the repeat).
                 skips[phoneRow.Id] = RepeatReads.StepName;
-                await LendAsync(db, serverRow, phoneRow, phone, cancellationToken);
+                viaServerRow.Add(phoneRow.Id);
+                lends.Add((serverRow, phoneRow));
             }
             else if (TheServersToChange(serverRow, picked))
             {
@@ -362,6 +382,33 @@ internal static class ShelfSnapSettle
         foreach (var row in settled.LeftOut)
         {
             skips.TryAdd(row.Id, ServerDidNotSee.StepName);
+        }
+
+        // A phone row the server folded away that the rule now keeps as a copy stands again, unless a row that stands holds its place.
+        foreach (var row in settled.Unskip ?? [])
+        {
+            if (StillTheServersSkip(row, picked) && BoxOf(row) is { } box)
+            {
+                var lentOut = rows.Where(other => other.Source == CandidateSource.PictureServerModel && !IsSkipped(other) && BoxOf(other) == box).ToList();
+                var standing = rows
+                    .Where(other => !ReferenceEquals(other, row) && !IsSkipped(other) && !skips.ContainsKey(other.Id) && !RejectedByAPerson(other)
+                        && !(lentOut.Contains(other) && TheServersToChange(other, picked)))
+                    .Select(BoxOf).OfType<ReadBox>().ToList();
+                if (!HeldByAStandingRow(box, standing))
+                {
+                    foreach (var lender in lentOut.Where(other => TheServersToChange(other, picked)))
+                    {
+                        TakeBoxBack(db, lender); // the server's row borrowed this box when the row was folded; it gets another place below
+                    }
+
+                    StandAgain(row);
+                }
+            }
+        }
+
+        foreach (var (serverRow, phoneRow) in lends)
+        {
+            await LendAsync(db, serverRow, phoneRow, phone, cancellationToken);
         }
 
         foreach (var (serverRow, place) in settled.Places ?? new Dictionary<ScanCandidate, Place>())
@@ -377,6 +424,10 @@ internal static class ShelfSnapSettle
             if (await FreshAsync(db, id, cancellationToken) is { } other && TheServersToChange(other, picked))
             {
                 CandidateSkip.Apply(other, step);
+                if (viaServerRow.Contains(id))
+                {
+                    MarkFolded(other);
+                }
             }
         }
 
@@ -386,7 +437,55 @@ internal static class ShelfSnapSettle
             Stamp(self, reason);
         }
 
-        return skips.TryGetValue(self.Id, out var own) && TheServersToChange(self, picked) ? own : null;
+        if (skips.TryGetValue(self.Id, out var own) && TheServersToChange(self, picked))
+        {
+            if (viaServerRow.Contains(self.Id))
+            {
+                MarkFolded(self);
+            }
+
+            return own;
+        }
+
+        return null;
+    }
+
+    /// <summary>A phone row a late settle skipped as the repeat of a server row (<see cref="FoldedOutcome"/>), still the server's skip: nothing a person did is on it.</summary>
+    internal static bool FoldedByTheServer(ScanCandidate row) =>
+        SkippedByTheReading(row) && CandidateJson.ReadTrace(row.TraceJson).Steps.Any(step => step.Provider == StepName && step.Outcome == FoldedOutcome);
+
+    /// <summary>Whether a skipped phone row is still as the server skipped it: not edited, not added, no copies changed, nothing picked.</summary>
+    private static bool StillTheServersSkip(ScanCandidate row, HashSet<Guid> picked) =>
+        SkipReasons.Of(row.Decision, row.AlreadyOwnedCount, CandidateJson.ReadTrace(row.TraceJson)) is not null
+        && !picked.Contains(row.Id) && !row.UserEdited && row.Copies == 1 && row.CreatedItemId is null && row.AutoCommittedItemIds is null && row.ProvisionalId is null;
+
+    private static void MarkFolded(ScanCandidate row)
+    {
+        var trace = CandidateJson.ReadTrace(row.TraceJson);
+        row.TraceJson = CandidateJson.Serialize(trace with { Steps = [.. trace.Steps.Where(step => step.Provider != StepName), new TraceStep(StepName, FoldedOutcome, 0)] });
+    }
+
+    /// <summary>Takes a skip of the server back: the row is undecided again, with the reason it stands. Saves nothing.</summary>
+    private static void StandAgain(ScanCandidate row)
+    {
+        var trace = CandidateJson.ReadTrace(row.TraceJson);
+        row.Decision = CandidateDecision.Undecided;
+        row.TraceJson = CandidateJson.Serialize(trace with
+        {
+            Steps = [.. trace.Steps.Where(step => !(step.Provider == RepeatReads.StepName && step.Outcome == SkippedOutcome) && step.Provider != StepName),
+                new TraceStep(StepName, Reasons.NamesNew, 0)],
+            AutoDecision = null,
+        });
+    }
+
+    /// <summary>A server row gives back the box it borrowed (written through the entry, as it was lent). Saves nothing.</summary>
+    private static void TakeBoxBack(IAppDbContext db, ScanCandidate serverRow)
+    {
+        var entry = db.ScanCandidates.Entry(serverRow);
+        entry.Property(c => c.BoxX).CurrentValue = null;
+        entry.Property(c => c.BoxY).CurrentValue = null;
+        entry.Property(c => c.BoxW).CurrentValue = null;
+        entry.Property(c => c.BoxH).CurrentValue = null;
     }
 
     /// <summary>
