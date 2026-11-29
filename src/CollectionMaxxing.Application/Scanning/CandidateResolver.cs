@@ -171,7 +171,6 @@ public sealed class CandidateResolver(
             var alternatives = new List<StoredAlternative>();
             var saved = ensured.Where(e => !e.IsNew).Select(e => e.Id).ToList();
             var known = await lookups.KnownAsync(saved, cancellationToken);
-            var savedCovers = await ProviderCoversAsync(known, cancellationToken);
             var owners = await lookups.OwnedAsync(saved, cancellationToken);
             var ownership = new List<OwnershipDto>(ensured.Count);
             foreach (var release in ensured)
@@ -237,7 +236,7 @@ public sealed class CandidateResolver(
                     candidate.Score = option.Score;
                 }
 
-                alternatives.Add(AlternativeOf(option, ensured[i].Id, known, savedCovers, owned.Count));
+                alternatives.Add(AlternativeOf(option, ensured[i].Id, known, owned.Count));
             }
 
             candidate.AlternativesJson = CandidateJson.Serialize(alternatives);
@@ -688,27 +687,8 @@ public sealed class CandidateResolver(
     public void SetVisibleText(ScanCandidate candidate, string text) =>
         db.ScanCandidates.Entry(candidate).Property(c => c.VisibleText).CurrentValue = text.Length > 2000 ? text[..2000] : text;
 
-    /// <summary>The provider's cover address saved on each known release that has no downloaded cover yet (#869), by release id.</summary>
-    private async Task<Dictionary<Guid, string>> ProviderCoversAsync(Dictionary<Guid, Catalog.ReleaseDto> known, CancellationToken cancellationToken)
-    {
-        var uncovered = known.Values.Where(r => r.CoverUrl is null).Select(r => r.Id).ToList();
-        if (uncovered.Count == 0)
-        {
-            return [];
-        }
-
-        var rows = await db.Releases.AsNoTracking()
-            .Where(r => uncovered.Contains(r.Id))
-            .Select(r => new { r.Id, r.ProviderPayloadsJson })
-            .ToListAsync(cancellationToken);
-        return rows
-            .Select(r => (r.Id, Url: CoverOutcome.CoverUrlOf(r.ProviderPayloadsJson)))
-            .Where(r => r.Url is not null)
-            .ToDictionary(r => r.Id, r => r.Url!);
-    }
-
     private static StoredAlternative AlternativeOf(
-        ResolutionOption option, Guid releaseId, Dictionary<Guid, Catalog.ReleaseDto> known, Dictionary<Guid, string> savedCovers, int ownedCount)
+        ResolutionOption option, Guid releaseId, Dictionary<Guid, Catalog.ReleaseDto> known, int ownedCount)
     {
         if (option.Provider is { } provider)
         {
@@ -717,12 +697,8 @@ public sealed class CandidateResolver(
                 provider.Platform, provider.Year, option.Score, provider.Creators, provider.CoverUrl, ownedCount);
         }
 
-        if (!known.TryGetValue(releaseId, out var release))
-        {
-            return new StoredAlternative(releaseId, string.Empty, "unknown", null, null, option.Score, [], null, ownedCount);
-        }
-
-        var stored = CandidateProjection.AlternativeOf(release, option.Score, ownedCount);
-        return stored.CoverUrl is null && savedCovers.TryGetValue(releaseId, out var savedCover) ? stored with { CoverUrl = savedCover } : stored;
+        return known.TryGetValue(releaseId, out var release)
+            ? CandidateProjection.AlternativeOf(release, option.Score, ownedCount)
+            : new StoredAlternative(releaseId, string.Empty, "unknown", null, null, option.Score, [], null, ownedCount);
     }
 }
