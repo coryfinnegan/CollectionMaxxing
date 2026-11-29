@@ -24,8 +24,9 @@ export function foundRows(snap: PicSnap, cards: readonly CandidateDto[], skipped
     const card = cards.find((c) => c.id === item.candidateId) ?? cards.find((c) => !!c.localId && c.localId === item.localId);
     if (card) claimed.add(card.id);
     if (card?.decision === 'rejected' || isSkipped(skipped, item.candidateId, item.localId)) continue;
-    const box = item.payload.box;
-    rows.push({ key: item.localId, ...(box ? { box: { x: box.x, y: box.y, width: box.width, height: box.height } } : {}) });
+    const b = item.payload.box;
+    const box = b && b.x != null && b.y != null && b.width != null && b.height != null ? { x: b.x, y: b.y, width: b.width, height: b.height } : undefined;
+    rows.push({ key: item.localId, ...(box ? { box } : {}) });
   }
   if (snap.segmentId) {
     for (const c of cards) {

@@ -24,39 +24,42 @@ export function useFoundShot({ deps, enabled }: { deps: PipelineDeps | undefined
   const snaps = useStore(store, (s) => s.snaps);
   const byId = useCardsStore((s) => s.byId);
   const skipped = useCardsStore((s) => s.skipped);
-  // Snaps already here when the screen opened (or already weighed) never freeze it: only a picture taken now does.
-  const seen = useRef<Set<string> | undefined>(undefined);
-  seen.current ??= new Set(snaps.map((s) => s.snapId));
   const [heldId, setHeldId] = useState<string | null>(null);
+  const held = useRef<string | null>(null);
+  const hold = (snapId: string | null) => {
+    held.current = snapId;
+    setHeldId(snapId);
+  };
 
+  // Only a picture taken while the screen is open freezes it: snaps already here (or already weighed) never do. Watching the store, not
+  // rendering, decides, so a snap that is read and gone between two renders is still weighed.
   useEffect(() => {
-    const known = seen.current!;
-    for (const snap of snaps) {
-      if (known.has(snap.snapId)) continue;
-      known.add(snap.snapId);
-      if (enabled && deps && snap.libraryId === deps.libraryId && snap.trigger === 'shutter' && isShelfSnap(snap)) setHeldId(snap.snapId);
-    }
-  }, [snaps, enabled, deps]);
+    if (!deps || !enabled) return;
+    const known = new Set(store.getState().snaps.map((s) => s.snapId));
+    return store.subscribe((state) => {
+      for (const snap of state.snaps) {
+        if (known.has(snap.snapId)) continue;
+        known.add(snap.snapId);
+        if (snap.libraryId === deps.libraryId && snap.trigger === 'shutter' && isShelfSnap(snap)) hold(snap.snapId);
+      }
+      const now = held.current ? state.snaps.find((s) => s.snapId === held.current) : undefined;
+      // A photo that held a single item (or nothing) is a single-item scan after all: the camera comes back as it always did.
+      if (held.current && (!now || (now.phase === 'read' && now.items.length <= 1))) hold(null);
+    });
+  }, [store, deps, enabled]);
 
   const snap = heldId ? snaps.find((s) => s.snapId === heldId) : undefined;
-  // A photo that held a single item (or nothing) is a single-item scan after all: the camera comes back as it always did.
-  const aloneAfterRead = !!snap && snap.phase === 'read' && snap.items.length <= 1;
-  useEffect(() => {
-    if (heldId && (!snap || aloneAfterRead)) setHeldId(null);
-  }, [heldId, snap, aloneAfterRead]);
-
-  const shelfReader = !!deps?.shelf?.enabled();
   const stored = snap ? deps?.snaps.get(snap.snapId) : undefined;
   const shot = useMemo<FoundShot | undefined>(() => {
-    if (!snap || aloneAfterRead) return undefined;
+    if (!snap) return undefined;
     return {
       snap,
       uri: snap.thumbUri,
       ...(stored ? { size: { width: stored.width, height: stored.height } } : {}),
       rows: foundRows(snap, Object.values(byId), Object.values(skipped)),
-      phase: foundPhase(snap, shelfReader),
+      phase: foundPhase(snap, !!deps?.shelf?.enabled()), // asked only while a photo is held: it reads the server's cached config
     };
-  }, [snap, aloneAfterRead, stored, byId, skipped, shelfReader]);
+  }, [snap, stored, byId, skipped, deps]);
 
-  return { shot, release: () => setHeldId(null) };
+  return { shot, release: () => hold(null) };
 }

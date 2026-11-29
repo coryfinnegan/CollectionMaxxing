@@ -338,7 +338,7 @@ export function ScannerScreen({
   );
 }
 
-const foundStyles = StyleSheet.create({ backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: fixed.black } });
+const foundStyles = StyleSheet.create({ backdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: fixed.black } });
 
 const sheetStyles =Unistyles.create((theme) => ({
   wrap: { paddingHorizontal: theme.spacing.lg, paddingBottom: theme.spacing.sm },
