@@ -1,5 +1,5 @@
 // Review one at a time (#833) on a phone-width screen, end to end against the mock API: the cards that need you, lit on your own
-// shelf photo with a large cover; Add this, Skip, Fix it and Undo; the move to the next card; the end with its one Add.
+// shelf photo with a large cover; Add to collection, Skip, Fix it and Undo; the move to the next card; the end with its one Add.
 import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
 import { HttpResponse, http } from 'msw';
 import { AccessibilityInfo, StyleSheet, useWindowDimensions } from 'react-native';
@@ -133,9 +133,9 @@ describe('Review one at a time', () => {
     await open();
     expect((await match()).props.accessibilityLabel).toBe('Emma, A. Writer, 1990, Paperback');
     expect(screen.getByText('1 of 2')).toBeTruthy();
-    await press('Add this: Emma');
+    await press('Add to collection: Emma');
     expect(await screen.findByText('2 of 2')).toBeTruthy();
-    await press('Add this: Alien');
+    await press('Add to collection: Alien');
     expect(await screen.findByText('2 matched by themselves.')).toBeTruthy();
     expect(screen.getByText('2 you picked.')).toBeTruthy();
     expect(screen.getByLabelText('Add 4 items')).toBeTruthy();
@@ -209,7 +209,7 @@ describe('the photo', () => {
     await open();
     expect(await screen.findByTestId('spine-strip-turned')).toBeTruthy();
     expect(screen.getByLabelText('Your photo of this spine')).toBeTruthy();
-    await press('Add this: Tall');
+    await press('Add to collection: Tall');
     expect(await screen.findByTestId('spine-strip-flat')).toBeTruthy();
   });
 
@@ -274,10 +274,10 @@ describe('the match', () => {
     expect((await match()).props.accessibilityLabel).toBe('Aliens, 1986, DVD');
     expect(onServer(row.id).decision).toBe('undecided');
     expect(onServer(row.id).resolution).toBe('ambiguous');
-    // Staged, not added: the same card is still on screen, the first match moved down, and Add this names the new one.
+    // Staged, not added: the same card is still on screen, the first match moved down, and Add to collection names the new one.
     expect(screen.getByLabelText('Show Alien')).toBeTruthy();
-    expect(screen.getByLabelText('Add this: Aliens')).toBeTruthy();
-    await press('Add this: Aliens');
+    expect(screen.getByLabelText('Add to collection: Aliens')).toBeTruthy();
+    await press('Add to collection: Aliens');
     await waitFor(() => expect(onServer(row.id).release?.title).toBe('Aliens'));
   });
 
@@ -334,7 +334,7 @@ describe('the match', () => {
     const a = serverRead('Emma', 2);
     seed([a, serverRead('Persuasion', 3)]);
     await open();
-    await press('Add this: Emma');
+    await press('Add to collection: Emma');
     await onCard(/^Persuasion/);
     expect(screen.getByText('2 of 2')).toBeTruthy();
     expect(screen.queryByText('·')).toBeNull();
@@ -343,22 +343,22 @@ describe('the match', () => {
 });
 
 describe('the answers', () => {
-  it('accepts on the server at once with Add this, and counts it in Add N', async () => {
+  it('accepts on the server at once with Add to collection, and counts it in Add N', async () => {
     const row = serverRead('Emma', 2);
     seed([row, confident()]);
     await open();
-    await press('Add this: Emma');
+    await press('Add to collection: Emma');
     await waitFor(() => expect(onServer(row.id).decision).toBe('accepted'));
     expect(await screen.findByLabelText('Add 2 items')).toBeTruthy();
   });
 
-  it('keeps an offline Add this in the draft, and Add still counts it', async () => {
+  it('keeps an offline Add to collection in the draft, and Add still counts it', async () => {
     const row = serverRead('Emma', 2);
     seed([row, confident()]);
     await open();
     await match();
     server.use(http.patch('*/api/v1/scan-sessions/:id/candidates/:cid', () => HttpResponse.error()));
-    await press('Add this: Emma');
+    await press('Add to collection: Emma');
     expect(await screen.findByLabelText('Add 2 items')).toBeTruthy();
     expect(onServer(row.id).decision).toBe('undecided');
   });
@@ -382,27 +382,27 @@ describe('the answers', () => {
     const b = serverRead('Persuasion', 3);
     seed([a, b]);
     await open();
-    await press('Add this: Emma');
+    await press('Add to collection: Emma');
     await onCard(/^Persuasion/);
     await press('Fix Persuasion');
     expect(await screen.findByRole('header', { name: 'Fix it' })).toBeTruthy();
-    expect(screen.queryByLabelText('Add this: Persuasion')).toBeNull();
+    expect(screen.queryByLabelText('Add to collection: Persuasion')).toBeNull();
     expect(screen.queryByLabelText('Skip: Persuasion')).toBeNull();
     // Undo goes back to Emma with Fix it still open on Persuasion; answering Emma again comes forward to Persuasion with it closed.
     await press('Undo the last answer');
     await onCard(/^Emma/);
     expect(screen.queryByRole('header', { name: 'Fix it' })).toBeNull();
-    await press('Add this: Emma');
+    await press('Add to collection: Emma');
     await onCard(/^Persuasion/);
     expect(screen.queryByRole('header', { name: 'Fix it' })).toBeNull();
-    expect(screen.getByLabelText('Add this: Persuasion')).toBeTruthy();
+    expect(screen.getByLabelText('Add to collection: Persuasion')).toBeTruthy();
   });
 
   it('skips an owned row without rejecting it on the server: it is left out of the add, as Leave it was', async () => {
     const heat = owned();
     seed([serverRead('Emma', 2), heat]);
     await open();
-    await press('Add this: Emma');
+    await press('Add to collection: Emma');
     expect(await screen.findByText('1 you own. Not added.')).toBeTruthy();
     await press('Check the 1 you own');
     expect(await screen.findByText('Skip')).toBeTruthy();
@@ -438,7 +438,7 @@ describe('the answers', () => {
     const b = serverRead('Persuasion', 3);
     seed([a, b, confident('Dune', 1)]);
     await open();
-    await press('Add this: Emma');
+    await press('Add to collection: Emma');
     await waitFor(() => expect(onServer(a.id).decision).toBe('accepted'));
     await onCard(/^Persuasion/);
     await press('Skip: Persuasion');
@@ -683,8 +683,8 @@ describe('late rows and server skips', () => {
     });
     expect(await screen.findByText('The server read this shelf differently')).toBeTruthy();
     expect((await match()).props.accessibilityLabel).toMatch(/^Emma/);
-    // Add this overrides the skip.
-    await press('Add this: Emma');
+    // Add to collection overrides the skip.
+    await press('Add to collection: Emma');
     await waitFor(() => expect(onServer(a.id).decision).toBe('accepted'));
     await onCard(/^Sanditon/);
   });
@@ -703,10 +703,10 @@ describe('an answer the server could not take', () => {
     });
     expect(await screen.findByText('The server read this shelf differently')).toBeTruthy();
     server.use(http.patch('*/api/v1/scan-sessions/:id/candidates/:cid', () => HttpResponse.error()));
-    await press('Add this: Emma');
+    await press('Add to collection: Emma');
     await onCard(/^Persuasion/);
     server.resetHandlers();
-    await press('Add this: Persuasion');
+    await press('Add to collection: Persuasion');
     expect(await screen.findByLabelText('Add 2 items')).toBeTruthy();
     await press('Add 2 items');
     expect(await screen.findByText('Added 2 items')).toBeTruthy();
@@ -718,11 +718,11 @@ describe('the end', () => {
   it('leaves out of Check them the rows you already added on the walk', async () => {
     seed([serverRead('Emma', 2), confident('Dune', 1)]);
     await open();
-    await press('Add this: Emma');
+    await press('Add to collection: Emma');
     expect(await screen.findByText('1 matched by itself.')).toBeTruthy();
     await press('Check the 1 matched by itself');
     expect((await match()).props.accessibilityLabel).toMatch(/^Dune/);
-    await press('Add this: Dune');
+    await press('Add to collection: Dune');
     expect(await screen.findByText('1 matched by itself.')).toBeTruthy();
     expect(screen.queryByTestId('match-reel')).toBeNull();
   });
@@ -730,7 +730,7 @@ describe('the end', () => {
   it('forgets the walk once its scan is added', async () => {
     seed([confident('Dune', 1), serverRead('Emma', 2)]);
     await open();
-    await press('Add this: Emma');
+    await press('Add to collection: Emma');
     await screen.findByLabelText('Add 2 items');
     expect(getWalkStore().getState().walks[SESSION]).toBeDefined();
     await press('Add 2 items');
@@ -754,7 +754,7 @@ describe('the end', () => {
     await press('Skip: Dune');
     expect(await screen.findByText('2 of 2')).toBeTruthy();
     await onCard(/^Heat/);
-    await press('Add this: Heat');
+    await press('Add to collection: Heat');
     expect(await screen.findByText('1 matched by itself.')).toBeTruthy();
     expect(screen.getByLabelText('Add 1 item')).toBeTruthy();
   });
@@ -796,13 +796,13 @@ describe('motion and access', () => {
     await open();
     await match();
     await act(async () => {
-      fireEvent.press(screen.getByLabelText('Add this: Emma'));
+      fireEvent.press(screen.getByLabelText('Add to collection: Emma'));
     });
     // No slide: the next card is there in the same frame.
     expect(screen.getByTestId('match-reel').props.accessibilityLabel).toMatch(/^Persuasion/);
   });
 
-  it('takes a double tap on Add this as one answer under Reduce Motion: the next card is never added unseen', async () => {
+  it('takes a double tap on Add to collection as one answer under Reduce Motion: the next card is never added unseen', async () => {
     jest.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
     const a = serverRead('Emma', 2);
     const b = serverRead('Persuasion', 3);
@@ -810,10 +810,10 @@ describe('motion and access', () => {
     await open();
     await match();
     await act(async () => {
-      fireEvent.press(screen.getByLabelText(/^Add this: /));
+      fireEvent.press(screen.getByLabelText(/^Add to collection: /));
     });
     await act(async () => {
-      fireEvent.press(screen.getByLabelText(/^Add this: /));
+      fireEvent.press(screen.getByLabelText(/^Add to collection: /));
     });
     await waitFor(() => expect(onServer(a.id).decision).toBe('accepted'));
     expect(screen.getByTestId('match-reel').props.accessibilityLabel).toMatch(/^Persuasion/);
@@ -822,7 +822,7 @@ describe('motion and access', () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 400));
     });
-    await press('Add this: Persuasion');
+    await press('Add to collection: Persuasion');
     await waitFor(() => expect(onServer(b.id).decision).toBe('accepted'));
   });
 
@@ -834,9 +834,9 @@ describe('motion and access', () => {
     await open();
     await match();
     await act(async () => {
-      fireEvent.press(screen.getByLabelText('Add this: Emma'));
+      fireEvent.press(screen.getByLabelText('Add to collection: Emma'));
     });
-    expect(screen.getByLabelText('Add this: Emma').props.accessibilityState).toEqual(expect.objectContaining({ disabled: true }));
+    expect(screen.getByLabelText('Add to collection: Emma').props.accessibilityState).toEqual(expect.objectContaining({ disabled: true }));
     expect(screen.getByLabelText('Skip: Emma').props.accessibilityState).toEqual(expect.objectContaining({ disabled: true }));
     await onCard(/^Persuasion/);
     expect(onServer(b.id).decision).toBe('undecided');
@@ -848,7 +848,7 @@ describe('motion and access', () => {
     await open();
     await match();
     await act(async () => {
-      fireEvent.press(screen.getByLabelText('Add this: Emma'));
+      fireEvent.press(screen.getByLabelText('Add to collection: Emma'));
     });
     expect(screen.getByTestId('match-reel').props.accessibilityLabel).toMatch(/^Emma/);
     await waitFor(() => expect(screen.getByTestId('match-reel').props.accessibilityLabel).toMatch(/^Persuasion/));
@@ -862,7 +862,7 @@ describe('motion and access', () => {
     expect(screen.getByText('1 of 2').props.accessibilityLiveRegion).toBe('polite');
     const before = focus.mock.calls.length;
     expect(before).toBeGreaterThan(0);
-    await press('Add this: Emma');
+    await press('Add to collection: Emma');
     await waitFor(() => expect(screen.getByTestId('match-reel').props.accessibilityLabel).toMatch(/^Persuasion/));
     await waitFor(() => expect(focus.mock.calls.length).toBeGreaterThan(before));
     expect(focus.mock.calls.at(-1)?.[1]).toBe('focus');
