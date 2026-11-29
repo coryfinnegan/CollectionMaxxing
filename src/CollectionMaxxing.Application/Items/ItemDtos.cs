@@ -50,7 +50,8 @@ public sealed record ItemDto(
     DateTimeOffset UpdatedAt,
     DateTimeOffset? DeletedAt,
     bool EditionVerified,
-    string? CreatedByName = null);
+    string? CreatedByName = null,
+    int? OtherCopiesOnRelease = null);
 
 /// <summary>Another copy of the same work that the library owns (maybe on a different format).</summary>
 public sealed record OtherCopyDto(Guid ItemId, Guid ReleaseId, ReleaseFormat Format, string? Platform, ItemStatus Status, Guid? LocationId);
