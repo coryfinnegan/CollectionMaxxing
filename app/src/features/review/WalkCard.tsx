@@ -1,5 +1,5 @@
-// One card of the walk (#833), top to bottom: progress, your photo with the item lit, the item itself, the match with a large cover,
-// and the answers pinned in the thumb zone. Buttons decide; a swipe only flips between matches. On each answer the card slides
+// One card of the walk (#833, #868), top to bottom: progress and Undo, your photo with the item lit, the item itself, the match with its
+// cover and facts (other matches listed under it), and the answers pinned in the thumb zone. Buttons decide; choosing another match only stages it. On each answer the card slides
 // away and the next comes in, while the photo glides to the next item. Reduce Motion swaps the card at once.
 // First: this module needs Unistyles configured before it runs (#305).
 import '@/theme/unistyles';
@@ -151,6 +151,12 @@ export function WalkCard({
   const [choice, setChoice] = useState<{ id: string; index: number } | null>(null);
   const index = choice?.id === showing.c.id ? choice.index : showing.initialIndex;
   const [fixFor, setFixFor] = useState<string | null>(null);
+  // Fix it closes whenever the card changes, Undo included: it never waits open on a card the walk comes back to.
+  const [seenCard, setSeenCard] = useState(cardId);
+  if (seenCard !== cardId) {
+    setSeenCard(cardId);
+    setFixFor(null);
+  }
   const [pickingFor, setPickingFor] = useState<string | null>(null);
   const scroll = useRef<ScrollView>(null);
 
@@ -172,6 +178,7 @@ export function WalkCard({
   const bare = !still && !showing.cropUri && options.length <= 1 && !option?.coverUri;
   const stripMax = { width: inner, height: noArt || notFound ? STRIP_MAX_NO_COVER : STRIP_MAX };
 
+  const banded = !!still;
   const onIndex = (next: number) => {
     setChoice({ id: c.id, index: next });
     void haptics.select();
@@ -198,21 +205,10 @@ export function WalkCard({
                 {progress}
               </Text>
             ) : null}
-            {canUndo ? (
-              <>
-                {progress ? (
-                  <Text variant="label" tone="muted" accessibilityElementsHidden importantForAccessibility="no">
-                    ·
-                  </Text>
-                ) : null}
-                <TextAction label="Undo" accessibilityLabel="Undo the last answer" disabled={moving} onPress={onUndo} />
-              </>
-            ) : null}
-            {onStop ? (
-              <View style={styles.push}>
-                <TextAction label="Stop checking" onPress={onStop} />
-              </View>
-            ) : null}
+            <View style={styles.push}>
+              {canUndo ? <TextAction label="Undo" accessibilityLabel="Undo the last answer" disabled={moving} onPress={onUndo} /> : null}
+              {onStop ? <TextAction label="Stop checking" onPress={onStop} /> : null}
+            </View>
           </View>
           {reading ? (
             <Text variant="caption" tone="muted" accessibilityLiveRegion="polite">
@@ -242,12 +238,14 @@ export function WalkCard({
           {place && !still ? <Text tone="muted">{PHOTO_GONE}</Text> : null}
           {place?.still && !place.box ? <Text tone="muted">{UNMARKED_LINE}</Text> : null}
           {showing.serverSkipped ? <Text tone="muted">{SERVER_SKIPPED_LINE}</Text> : null}
-          {still && box && !ownPicture ? <SpineStrip still={still} box={box} max={stripMax} /> : null}
-          {!still && showing.cropUri ? <CropStrip title={title} uri={showing.cropUri} /> : null}
+          {fixing && review.canAdd ? null : still && box && !ownPicture ? <SpineStrip still={still} box={box} max={stripMax} /> : null}
+          {fixing && review.canAdd ? null : !still && showing.cropUri ? <CropStrip title={title} uri={showing.cropUri} /> : null}
 
-          {option ? (
+          {fixing && review.canAdd ? null : option ? (
             <MatchReel ref={matchRef} options={options} index={index} onIndex={onIndex} ownPicture={ownPicture ? <OwnPicture>{ownPicture}</OwnPicture> : undefined}
               bare={bare ? { readAs: c.visibleText ? `Read as “${c.visibleText}”` : null, note: place ? null : NO_PHOTO_LINE } : undefined}
+              width={inner}
+              banded={banded}
               fontScale={fontScale}
             />
           ) : (
@@ -292,25 +290,25 @@ export function WalkCard({
         </Animated.View>
       </ScrollView>
 
-      {review.canAdd ? (
+      {review.canAdd && !fixing ? (
         <View style={styles.actions}>
           {owned ? (
             <>
               <Button label="Add another copy" accessibilityLabel={`Add another copy of ${title}`} haptic="commit" disabled={busy} style={styles.primary} onPress={() => onAdd(c, null)} />
               <View style={styles.secondaryRow}>
-                <Button label="Leave it" accessibilityLabel={`Leave ${title}`} variant="secondary" disabled={busy} style={styles.grow} onPress={() => onLeave(c)} />
+                <Button label="Skip" accessibilityLabel={`Skip: ${title}`} variant="secondary" disabled={busy} style={styles.grow} onPress={() => onLeave(c)} />
               </View>
             </>
           ) : (
             <>
               {notFound ? (
-                <Button label="Search" accessibilityLabel={`Search for ${title}`} disabled={busy} style={styles.primary} onPress={fixing ? () => setFixFor(null) : openFix} />
+                <Button label="Search" accessibilityLabel={`Search for ${title}`} disabled={busy} style={styles.primary} onPress={openFix} />
               ) : (
                 <Button label="Add this" accessibilityLabel={`Add this: ${option.release.title}`} haptic="commit" disabled={busy} style={styles.primary} onPress={() => onAdd(c, pick ? option.release : null)} />
               )}
               <View style={styles.secondaryRow}>
-                <Button label="Not this one" accessibilityLabel={`Not this one: ${title}`} variant="secondary" disabled={busy} style={styles.grow} onPress={() => onNotThis(c)} />
-                {notFound ? null : <TextAction label="Fix it" accessibilityLabel={`Fix ${title}`} disabled={moving} onPress={fixing ? () => setFixFor(null) : openFix} />}
+                <Button label="Skip" accessibilityLabel={`Skip: ${title}`} variant="secondary" disabled={busy} style={styles.grow} onPress={() => onNotThis(c)} />
+                {notFound ? null : <Button label="Fix it" accessibilityLabel={`Fix ${title}`} variant="secondary" disabled={moving} style={styles.grow} onPress={openFix} />}
               </View>
             </>
           )}
@@ -335,11 +333,12 @@ function OwnPicture({ children }: { children: ReactNode }) {
 const styles = StyleSheet.create((theme) => ({
   root: { flex: 1, backgroundColor: theme.colors.ground },
   scroll: { flex: 1 },
-  content: { paddingBottom: theme.spacing.lg, gap: theme.spacing.md },
+  content: { flexGrow: 1, paddingBottom: theme.spacing.lg, gap: theme.spacing.md },
   head: { paddingHorizontal: theme.spacing.lg, paddingTop: theme.spacing.md, gap: theme.spacing.xs },
-  progressRow: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xs, minHeight: 44 },
-  push: { marginLeft: 'auto' },
-  body: { paddingHorizontal: theme.spacing.lg, gap: theme.spacing.md },
+  progressRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 },
+  push: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xs },
+  // The body takes what the band and the bar leave and sets the match in the middle of it: no dead area under the facts.
+  body: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: theme.spacing.lg, gap: theme.spacing.md },
   notFound: { gap: theme.spacing.xs },
   bare: {
     gap: theme.spacing.sm,
@@ -360,9 +359,9 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing.sm,
     borderTopWidth: 1,
     borderTopColor: theme.colors.line,
-    backgroundColor: theme.colors.surface,
+    backgroundColor: theme.colors.ground,
   },
   primary: { minHeight: 52 },
-  secondaryRow: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md },
+  secondaryRow: { flexDirection: 'row', alignItems: 'stretch', gap: theme.spacing.md },
   grow: { flex: 1 },
 }));

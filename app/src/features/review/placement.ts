@@ -3,7 +3,6 @@
 import type { BoxDto, CandidateDto } from '@/api/generated/models';
 import type { Rect } from '@/native/cm-vision';
 import type { Placed, Size } from '@/features/scan/detail/overlay';
-import { fitImage } from '@/features/scan/detail/overlay';
 import type { PicSnap } from '@/features/scan/pipeline/pipelineStore';
 import type { StoredSnap } from '@/features/scan/pipeline/snapStore';
 
@@ -80,6 +79,14 @@ const usable = (size: Size): boolean => Number.isFinite(size.width) && Number.is
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const round = (n: number) => Math.round(n * 100) / 100;
 
+/** The photo scaled to cover the frame and centered: what overflows is cropped, so no bars show. */
+function coverImage(frame: Size, image: Size): Placed {
+  const scale = Math.max(frame.width / image.width, frame.height / image.height);
+  const width = image.width * scale;
+  const height = image.height * scale;
+  return { left: round((frame.width - width) / 2), top: round((frame.height - height) / 2), width: round(width), height: round(height) };
+}
+
 /** The band's height, in points. */
 export const BAND_HEIGHT = 220;
 /** The lit box is at least this wide in the band, so it is the first thing the eye lands on. */
@@ -103,13 +110,13 @@ export interface BandView {
  * neighbors each side), never past 60% of the band (a flat stack, a cover). The still always covers the whole band: no bars. The
  * window is centered on the box and kept on the photo; a box at the photo's own edge moves the window just enough that its whole
  * outline shows. A box taller (or wider) than the band is cropped, and its outline is drawn round the part that shows, 4 pt in
- * from the band's edges, so all four edges always show. With no box, the whole photo, contained.
+ * from the band's edges, so all four edges always show. With no box, the photo fills the band, center cropped (no bars).
  */
 export function bandView(still: Size, box: Rect | undefined, band: Size): BandView {
   // A still whose size is 0 or not a finite number (while the image loads) is the whole photo, filling the band: any
   // sum with it would be NaN or infinite.
   if (!usable(still) || !usable(band)) return { image: { left: 0, top: 0, width: usable(band) ? band.width : 0, height: usable(band) ? band.height : 0 } };
-  if (!box || ![box.x, box.y, box.width, box.height].every(Number.isFinite)) return { image: fitImage(band, still) };
+  if (!box || ![box.x, box.y, box.width, box.height].every(Number.isFinite)) return { image: coverImage(band, still) };
   // A box of no width or height (a line the model drew) counts as 1 px, so the zoom never runs away.
   box = { ...box, width: Math.max(box.width, 1 / still.width), height: Math.max(box.height, 1 / still.height) };
   const boxPx = box.width * still.width;
