@@ -340,7 +340,8 @@ public sealed class EvalGrounder(
         facts.Platform,
         facts.Edition,
         EnumText.ToText(profile),
-        creatorAsRead);
+        creatorAsRead,
+        facts.LineList is { Count: > 0 } lines ? lines : null);
 
     private static GroundedCandidate? Candidate(ResolutionOption option, Dictionary<Guid, GroundedCandidate> local)
     {
