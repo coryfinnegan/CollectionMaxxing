@@ -352,4 +352,31 @@ public class LateShelfRowFoldedTests(ApiFixture api) : LateShelfRowTestBase(api)
         ReadAs(rows, "ASHEN LANTRN ROW").Decision.ShouldBe(CandidateDecision.Rejected, "the person's rejection stays");
         SkippedBy(ReadAs(rows, "ASHEN LANTRN ROW")).ShouldBeNull("it is still the person's rejection, not the server's skip");
     }
+
+    [Fact]
+    public async Task A_folded_server_read_restored_by_a_late_row_does_not_take_a_box_a_standing_row_holds()
+    {
+        Catalog.Answer("EMBER COPPER LETTRS", EmberBook);
+        Catalog.Answer(Ember, EmberBook);
+        Catalog.Answer("Quartz Meridian Tales", Film("Quartz Meridian Tales", "f-quartz"), held: true);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        var model = Full("Quartz Meridian Tales", "film", "vhs", 1995, 0.3);
+        model["unconfirmed"] = true;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Boxed(Read(title: "EMBER COPPER LETTRS"), 0.3), model);
+        await ServerReadsAsync(editor, sessionId, snap, (Ember, ShelfItemKind.Book));
+        var pending = ReadAs(await RowsAsync(sessionId), "Quartz Meridian Tales");
+        (await DecideAsync(editor, sessionId, pending.Id, new { edition = "Collector's Edition" })).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(ReadAs(rows, "Quartz Meridian Tales")).ShouldBeNull("the person's edit keeps the model read, and it wins the place");
+        SkippedBy(ReadAs(rows, "EMBER COPPER LETTRS")).ShouldBe("place");
+        var server = rows.Single(r => r.Source == CandidateSource.PictureServerModel);
+        SkippedBy(server).ShouldBeNull("the server's read is still stood for");
+        server.BoxX.ShouldBeNull("the box is held by a row that stands: two cards never light one spine");
+        AssertEveryServerReadIsStoodFor(rows);
+    }
 }

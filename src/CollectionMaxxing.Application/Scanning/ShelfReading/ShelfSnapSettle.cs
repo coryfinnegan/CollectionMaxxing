@@ -182,7 +182,7 @@ internal static class ShelfSnapSettle
             var going = new HashSet<ScanCandidate>(leftOut, ReferenceEqualityComparer.Instance);
             var standing = phone.Where(row => !going.Contains(row) && !SkippedByTheReading(row)).Select(BoxOf).OfType<ReadBox>().ToList();
             donors = [.. phone.Where(row => (going.Contains(row) || SkippedByTheReading(row))
-                && BoxOf(row) is { } box && !standing.Any(other => other.SamePlaceAs(box)))];
+                && BoxOf(row) is { } box && !HeldByAStandingRow(box, standing))];
         }
 
         // Every other phone read at a donor's place, whatever became of it: a longer read there that names another book blocks the donor.
@@ -200,6 +200,9 @@ internal static class ShelfSnapSettle
 
         return places;
     }
+
+    /// <summary>Whether a row that stands shows its read in the same place as <paramref name="box"/>: that box is not for lending, or two cards would light one spine.</summary>
+    private static bool HeldByAStandingRow(ReadBox box, IEnumerable<ReadBox> standing) => standing.Any(other => other.SamePlaceAs(box));
 
     internal static ReadBox? BoxOf(ScanCandidate row) =>
         row.BoxX is { } x && row.BoxY is { } y && row.BoxW is { } w && row.BoxH is { } h ? new ReadBox(x, y, w, h) : null;
@@ -402,6 +405,7 @@ internal static class ShelfSnapSettle
         var phone = rows.Where(c => c.Source is CandidateSource.PictureText or CandidateSource.PictureAppleModel).ToList();
         var standing = phone.Where(row => !GoneFromTheShelf(row)).Select(ReleaseKeyOf).OfType<PcShelfUpgrade.ReleaseKey>().ToHashSet();
         var snapSegment = phone.Select(row => row.SegmentId).FirstOrDefault(id => id is not null);
+        var standingBoxes = phone.Where(row => !GoneFromTheShelf(row)).Select(BoxOf).OfType<ReadBox>().ToList();
         foreach (var folded in rows.Where(c => c.Source == CandidateSource.PictureServerModel
             && SkipReasons.Of(c.Decision, c.AlreadyOwnedCount, CandidateJson.ReadTrace(c.TraceJson)) == SkipReason.Repeat))
         {
@@ -421,7 +425,9 @@ internal static class ShelfSnapSettle
             });
             if (behind is not null)
             {
-                await TakePlaceAsync(db, folded, behind, behind.SegmentId ?? snapSegment, cancellationToken);
+                // The same rule as the in-time path: a box a standing row holds is not lent (the read is still a card, with no box).
+                var lend = BoxOf(behind) is not { } box || !HeldByAStandingRow(box, standingBoxes);
+                await TakePlaceAsync(db, folded, lend ? behind : null, lend ? behind.SegmentId ?? snapSegment : snapSegment, cancellationToken);
             }
         }
     }
