@@ -206,14 +206,23 @@ public static class ReadShelfSnap
                         && (c.Source == CandidateSource.PictureText || c.Source == CandidateSource.PictureAppleModel))
                     .OrderBy(c => c.Seq)
                     .ToListAsync(cancellationToken);
-                var phoneIds = phoneRows.Select(c => c.Id).ToList();
-                var picked = (await db.MatchFeedback.AsNoTracking().Where(f => phoneIds.Contains(f.CandidateId)).Select(f => f.CandidateId)
-                    .ToListAsync(cancellationToken)).ToHashSet();
-                var settled = Settle(made, madeFacts, phoneRows, await KindsAsync([.. made, .. phoneRows], cancellationToken), picked);
+                var picked = await ShelfSnapSettle.PickedAsync(db, phoneRows, cancellationToken);
+                var settled = ShelfSnapSettle.Settle(
+                    made, madeFacts, phoneRows, await ShelfSnapSettle.KindsAsync(db, [.. made, .. phoneRows], cancellationToken), picked);
 
                 var nextSeq = (await db.ScanCandidates.Where(c => c.SessionId == session.Id).MaxAsync(c => (int?)c.Seq, cancellationToken) ?? 0) + 1;
-                foreach (var candidate in settled.Added)
+                // Every read of the server is saved, in its order: one a phone row stands in for is saved already skipped as a repeat of that row
+                // (the skip a job-answered server row gets from ServerReadRepeat), so the whole read can be found again when a phone row answers
+                // later and the snap is settled again; the app shows it as skipped, never as a card.
+                var standingIn = new HashSet<ScanCandidate>((settled.StandsIn ?? []).Select(pair => pair.Server), ReferenceEqualityComparer.Instance);
+                foreach (var candidate in made.Where(c => settled.Added.Contains(c) || standingIn.Contains(c)))
                 {
+                    var folded = standingIn.Contains(candidate);
+                    if (folded)
+                    {
+                        CandidateSkip.Apply(candidate, RepeatReads.StepName);
+                    }
+
                     db.ScanCandidates.Add(candidate);
                     var entry = db.ScanCandidates.Entry(candidate);
                     entry.Property(c => c.Seq).CurrentValue = nextSeq++; // Seq is history, so it is written through EF
@@ -231,7 +240,10 @@ public static class ReadShelfSnap
                         }
                     }
 
-                    added.Add(candidate);
+                    if (!folded)
+                    {
+                        added.Add(candidate); // a folded read is not news to the phone: the row it stands in for is already its card
+                    }
                 }
 
                 foreach (var row in settled.LeftOut)
@@ -258,198 +270,6 @@ public static class ReadShelfSnap
             return new ShelfReadAnswer(new CandidatesDto(await CandidateProjection.ToDtosAsync(db, [.. added, .. skipped], cancellationToken)), found.Count);
         }
 
-        /// <summary>What the read does to the snap: the server's rows to add, and the phone's rows that become server skips.</summary>
-        private sealed record Settled(List<ScanCandidate> Added, List<ScanCandidate> LeftOut, IReadOnlyDictionary<ScanCandidate, Place>? Places = null);
-
-        /// <summary>Where an added server row sits on the photo (#835): the phone's segment id, and the phone row whose box it takes (null: none agrees).</summary>
-        private sealed record Place(string? SegmentId, ScanCandidate? BoxFrom);
-
-        /// <summary>
-        /// <see cref="PcShelfUpgrade"/> over the snap. The phone's rows are told apart by how identify stored them: a row whose read is
-        /// marked unconfirmed is one only the phone's model read (M: the phone marks a model read Vision has nothing at; identify clears
-        /// the mark where the two engines read the same release at one place); every other picture row is Vision's (V). A row identify
-        /// skipped (a repeat, a lost place, a fragment, an unfound spine) is a skipped read, which the rule never sees, as in the eval.
-        /// A server row whose release a phone row already has is not added again: that row is the row (a Vision row is confirmed already;
-        /// a model row stays unconfirmed, as the server row would have been). A phone row the rule leaves out (a Vision row it does not
-        /// keep, a model row) becomes a server skip, but only while it is the server's to change: still undecided or as the server
-        /// decided it, not edited, not added, not kept as a provisional record, and answered (a row still Pending has no release to judge).
-        /// </summary>
-        private static Settled Settle(
-            List<ScanCandidate> server,
-            List<ReadFacts> serverFacts,
-            List<ScanCandidate> phone,
-            IReadOnlyDictionary<Guid, WorkKind> kinds,
-            IReadOnlySet<Guid> picked)
-        {
-            var standing = phone.Where(row => !SkippedByTheReading(row)).ToList();
-            var vision = standing.Where(row => !StoredRead.IsUnconfirmed(row.InferredJson)).ToList();
-            var model = standing.Where(row => StoredRead.IsUnconfirmed(row.InferredJson)).ToList();
-            var serverReads = server.Select((row, i) => ShelfReadOf(row, serverFacts[i], kinds)).ToList();
-            var visionReads = vision.Select(row => ShelfReadOf(row, StoredRead.From(row).Facts, kinds)).ToList();
-            var modelReads = model.Select(row => ShelfReadOf(row, StoredRead.From(row).Facts, kinds)).ToList();
-            var decision = PcShelfUpgrade.Decide(serverReads, visionReads);
-
-            var added = new List<ScanCandidate>();
-            var standsIn = new HashSet<ScanCandidate>(ReferenceEqualityComparer.Instance);
-            for (var i = 0; i < server.Count; i++)
-            {
-                // The row the phone already has for this release, Vision's first: the server's row is not shown twice.
-                var key = serverReads[i].Release;
-                // A Vision row kept as another copy of this release (R2) is not the server's stand-in: the server's find is the copy it read.
-                var same = key is null ? null
-                    : vision.Where((_, j) => visionReads[j].Release == key && !decision.VisionKept[j]).FirstOrDefault()
-                        ?? vision.Where((_, j) => visionReads[j].Release == key).FirstOrDefault()
-                        ?? model.Where((_, j) => modelReads[j].Release == key).FirstOrDefault();
-                if (same is null)
-                {
-                    added.Add(server[i]); // unconfirmed: had a Vision row named its release, that row would be the row
-                }
-                else
-                {
-                    standsIn.Add(same);
-                }
-            }
-
-            if (decision.PhoneStands)
-            {
-                return new Settled(added, [], PlacesOf(added, server, serverReads, phone, [], kinds, lend: false)); // the server named no release: no evidence against the phone's rows
-            }
-
-            var leftOut = vision.Where((row, j) => !decision.VisionKept[j] && !standsIn.Contains(row) && TheServersToChange(row, picked))
-                .Concat(model.Where(row => !standsIn.Contains(row) && TheServersToChange(row, picked)))
-                .OrderBy(row => row.Seq)
-                .ToList();
-            return new Settled(added, leftOut, PlacesOf(added, server, serverReads, phone, leftOut, kinds, lend: true));
-        }
-
-        /// <summary>
-        /// The place of each server row that is added (<see cref="PcShelfUpgrade.PlacesOf"/>). A box may only be lent by a phone read that
-        /// will not keep showing after this read: a row this read leaves out (<paramref name="leftOut"/>) or one identify had already
-        /// skipped (a fragment, a repeat). Never by a row that stands (kept, standing in for a server release, or acted on by the person),
-        /// and never by a skipped row whose box is in the same place as a standing row's (<c>ReadBox.SamePlaceAs</c>: they share at
-        /// least the share of the smaller box the rest of the code base counts as one place), so two cards never light one spine. When
-        /// the phone's rows all stand (<paramref name="lend"/> false) no box is lent. A row with a donor carries the donor's segment id;
-        /// one without carries the snap's first phone segment id, boxed or not.
-        /// </summary>
-        private static Dictionary<ScanCandidate, Place> PlacesOf(
-            List<ScanCandidate> added,
-            List<ScanCandidate> server,
-            List<PcShelfUpgrade.ShelfRead> serverReads,
-            List<ScanCandidate> phone,
-            List<ScanCandidate> leftOut,
-            IReadOnlyDictionary<Guid, WorkKind> kinds,
-            bool lend)
-        {
-            var snapSegment = phone.Select(row => row.SegmentId).FirstOrDefault(id => id is not null);
-            var donors = new List<ScanCandidate>();
-            if (lend)
-            {
-                var going = new HashSet<ScanCandidate>(leftOut, ReferenceEqualityComparer.Instance);
-                var standing = phone.Where(row => !going.Contains(row) && !SkippedByTheReading(row)).Select(BoxOf).OfType<ReadBox>().ToList();
-                donors = [.. phone.Where(row => (going.Contains(row) || SkippedByTheReading(row))
-                    && BoxOf(row) is { } box && !standing.Any(other => other.SamePlaceAs(box)))];
-            }
-
-            // Every other phone read at a donor's place, whatever became of it: a longer read there that names another book blocks the donor.
-            var donorReads = donors.Select(row => new PcShelfUpgrade.PlaceDonor(
-                ShelfReadOf(row, StoredRead.From(row).Facts, kinds),
-                [.. phone.Where(other => !ReferenceEquals(other, row) && BoxOf(other) is { } box && BoxOf(row) is { } mine && mine.SamePlaceAs(box))
-                    .Select(other => ShelfReadOf(other, StoredRead.From(other).Facts, kinds))])).ToList();
-            var chosen = PcShelfUpgrade.PlacesOf([.. added.Select(row => serverReads[server.IndexOf(row)])], donorReads);
-            var places = new Dictionary<ScanCandidate, Place>(ReferenceEqualityComparer.Instance);
-            for (var i = 0; i < added.Count; i++)
-            {
-                var donor = chosen[i] is { } at ? donors[at] : null;
-                places[added[i]] = new Place(donor is null ? snapSegment : donor.SegmentId ?? snapSegment, donor);
-            }
-
-            return places;
-        }
-
-        private static ReadBox? BoxOf(ScanCandidate row) =>
-            row.BoxX is { } x && row.BoxY is { } y && row.BoxW is { } w && row.BoxH is { } h ? new ReadBox(x, y, w, h) : null;
-
-        /// <summary>The trace step a search again leaves (<c>SearchForCandidate</c>).</summary>
-        private const string SearchStep = "search";
-
-        /// <summary>The outcome of every server skip's trace step (<see cref="CandidateSkip"/>).</summary>
-        private const string SkippedOutcome = "skipped";
-
-        /// <summary>A row identify skipped as a read (a repeat, a lost place, a fragment, an unfound spine): no read of the shelf for the rule.</summary>
-        private static bool SkippedByTheReading(ScanCandidate row) =>
-            SkipReasons.Of(row.Decision, row.AlreadyOwnedCount, CandidateJson.ReadTrace(row.TraceJson))
-                is SkipReason.Repeat or SkipReason.Place or SkipReason.Fragment or SkipReason.UnfoundSpine;
-
-        /// <summary>
-        /// Whether the server may still skip a phone row: nothing the person did is on it, and nothing added it. Each way a person acts on a
-        /// row leaves one of these marks, and any one of them keeps the row as it is: accepting or rejecting it (a decision with no
-        /// <c>AutoDecision</c> beside it: deciding clears the server's own); picking a release (the matched release is no longer the first
-        /// alternative, and a pick of another option is kept as match feedback, <paramref name="picked"/>); searching again (a <c>search</c>
-        /// trace step); changing the format, platform, edition or copies (<see cref="ScanCandidate.UserEdited"/>, <see cref="ScanCandidate.Copies"/>);
-        /// putting a skipped row back (a <c>skipped</c> step on a row that is no longer the server's skip); adding it, or it being added by
-        /// itself (<see cref="ScanCandidate.CreatedItemId"/>, <see cref="ScanCandidate.AutoCommittedItemIds"/>); keeping it as a provisional
-        /// record (<see cref="ScanCandidate.ProvisionalId"/>); undoing its auto-add or setting it back to undecided (a matched read that is
-        /// not model-only, owned or wishlisted is ticked by the resolver, so only a person makes one undecided). A row still Pending has no
-        /// answer to judge. A row the server already skipped for another reason keeps that reason.
-        /// </summary>
-        private static bool TheServersToChange(ScanCandidate row, IReadOnlySet<Guid> picked)
-        {
-            var trace = CandidateJson.ReadTrace(row.TraceJson);
-            var first = CandidateJson.ReadAlternatives(row.AlternativesJson) is { Count: > 0 } alternatives ? alternatives[0].ReleaseId : (Guid?)null;
-            var asTheServerLeftIt = row.Decision switch
-            {
-                CandidateDecision.Undecided => !(row.Resolution == CandidateResolution.Matched
-                    && !StoredRead.IsUnconfirmed(row.InferredJson)
-                    && row.AlreadyOwnedCount == 0
-                    && trace.WishlistItemId is null),
-                CandidateDecision.Accepted => trace.AutoDecision == CandidateDecision.Accepted,
-                _ => false,
-            };
-            return asTheServerLeftIt
-                && (row.MatchedReleaseId is null || row.MatchedReleaseId == first)
-                && !picked.Contains(row.Id)
-                && !trace.Steps.Any(step => step.Provider == SearchStep || step.Outcome == SkippedOutcome)
-                && !row.UserEdited
-                && row.Copies == 1
-                && row.CreatedItemId is null
-                && row.AutoCommittedItemIds is null
-                && row.ProvisionalId is null
-                && row.Resolution != CandidateResolution.Pending;
-        }
-
-        /// <summary>A row as the rule reads it: the text it was searched with, the kind it was read as, and the release it shows first.</summary>
-        private static PcShelfUpgrade.ShelfRead ShelfReadOf(ScanCandidate row, ReadFacts facts, IReadOnlyDictionary<Guid, WorkKind> kinds)
-        {
-            var best = BestOf(row);
-            return new(
-                facts.SearchText,
-                facts.Kind,
-                best?.Title,
-                best?.Year,
-                best is not null && kinds.TryGetValue(best.ReleaseId, out var kind) ? kind : null,
-                BoxOf(row));
-        }
-
-        private static StoredAlternative? BestOf(ScanCandidate row) =>
-            CandidateJson.ReadAlternatives(row.AlternativesJson) is { Count: > 0 } alternatives ? alternatives[0] : null;
-
-        /// <summary>The kind of the release each row shows first: from the catalogue, or from a release this request is adding (not saved yet).</summary>
-        private async Task<IReadOnlyDictionary<Guid, WorkKind>> KindsAsync(IEnumerable<ScanCandidate> rows, CancellationToken cancellationToken)
-        {
-            var releaseIds = rows.Select(BestOf).OfType<StoredAlternative>().Select(best => best.ReleaseId).Distinct().ToList();
-            var kinds = new Dictionary<Guid, WorkKind>(await ShotKindRule.LocalKindsAsync(db, releaseIds, cancellationToken));
-            foreach (var releaseId in releaseIds.Where(id => !kinds.ContainsKey(id)))
-            {
-                if (db.Releases.Local.FirstOrDefault(r => r.Id == releaseId) is { } release
-                    && db.Works.Local.FirstOrDefault(w => w.Id == release.WorkId) is { } work)
-                {
-                    kinds[releaseId] = work.Kind;
-                }
-            }
-
-            return kinds;
-        }
-
         /// <summary>
         /// What a second request for the same snap answers: the rows the first read added, in order, then the phone's rows it skipped
         /// (each as it is now: one the person put back since is shown as they left it).
@@ -460,7 +280,8 @@ public static class ReadShelfSnap
                 .Where(c => c.SessionId == session.Id && c.SnapId == snap.Id)
                 .OrderBy(c => c.Seq)
                 .ToListAsync(cancellationToken);
-            var added = rows.Where(c => c.Source == CandidateSource.PictureServerModel);
+            var added = rows.Where(c => c.Source == CandidateSource.PictureServerModel
+                && SkipReasons.Of(c.Decision, c.AlreadyOwnedCount, CandidateJson.ReadTrace(c.TraceJson)) != SkipReason.Repeat);
             var skipped = rows.Where(c => c.Source != CandidateSource.PictureServerModel
                 && CandidateJson.ReadTrace(c.TraceJson).Steps.Any(step => step.Provider == ServerDidNotSee.StepName));
             return new ShelfReadAnswer(new CandidatesDto(await CandidateProjection.ToDtosAsync(db, [.. added, .. skipped], cancellationToken)), 0);
