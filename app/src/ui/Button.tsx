@@ -15,14 +15,20 @@ type ButtonProps = Omit<PressableProps, 'children'> & {
   busy?: boolean;
   /** Commits (save, add, delete) buzz with weight; the default is a light tap. */
   haptic?: PressHaptic;
+  /**
+   * An object style lands on the outer wrapper, so it is for layout only (flex, width, margin, a minimum height): `flex: 1` then sizes
+   * the whole button. Padding, background or anything painted must be passed as a function (`() => ({ ... })`): a function style
+   * stays on the pressable itself.
+   */
+  style?: PressableProps['style'];
 };
 
 export function Button({ label, variant = 'primary', busy = false, disabled, style, haptic = 'tap', onPress, onPressIn, onPressOut, ...rest }: ButtonProps) {
   const { theme } = useUnistyles();
   const press = usePressFeedback(haptic);
   const isDisabled = disabled || busy;
-  // The caller's layout style (flex, margin, a minimum height) goes on the outer wrapper, so `flex: 1` sizes the whole button. Only a
-  // style that depends on the press state stays on the pressable. The pressable fills the wrapper.
+  // An object style goes on the outer wrapper (layout: flex, width, margin); a function style stays on the pressable (paint: padding,
+  // background). The pressable fills the wrapper.
   const outerStyle = typeof style === 'function' ? null : style;
   const textColor =
     variant === 'primary'

@@ -65,4 +65,13 @@ describe('Button', () => {
     const style = button.props.style;
     expect(StyleSheet.flatten(typeof style === 'function' ? style({ pressed: false }) : style).flexGrow).toBe(1);
   });
+
+  it('keeps a function style on the pressable and off the wrapper', async () => {
+    await renderWithProviders(<Button label="Add" style={() => ({ paddingHorizontal: 7 })} onPress={() => undefined} />);
+
+    const button = screen.getByRole('button', { name: 'Add' });
+    const style = button.props.style;
+    expect(StyleSheet.flatten(typeof style === 'function' ? style({ pressed: false }) : style).paddingHorizontal).toBe(7);
+    expect(StyleSheet.flatten(button.parent!.props.style).paddingHorizontal).toBeUndefined();
+  });
 });
