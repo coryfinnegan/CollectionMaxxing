@@ -515,8 +515,10 @@ internal static class ShelfSnapSettle
             .ToListAsync(cancellationToken);
         var phone = rows.Where(c => c.Source is CandidateSource.PictureText or CandidateSource.PictureAppleModel).ToList();
         var standing = phone.Where(row => !GoneFromTheShelf(row)).Select(ReleaseKeyOf).OfType<PcShelfUpgrade.ReleaseKey>().ToHashSet();
-        // A row that stands and is the same item as a folded read stands for it too, whatever release it names (the stand-in pairing of the settle).
-        var standingReads = phone.Where(row => !GoneFromTheShelf(row) && BestOf(row) is not null)
+        // The stand-in pairing of the settle (D4): a row that stands and is the same item as a folded read stands for it too, whatever release it
+        // names, but only a row that is no other server read's own release (a row that stands for a different read of the server is not this one's).
+        var serverKeys = rows.Where(c => c.Source == CandidateSource.PictureServerModel).Select(ReleaseKeyOf).OfType<PcShelfUpgrade.ReleaseKey>().ToHashSet();
+        var standingReads = phone.Where(row => !GoneFromTheShelf(row) && BestOf(row) is not null && !(ReleaseKeyOf(row) is { } own && serverKeys.Contains(own)))
             .Select(row => ShelfReadOf(row, StoredRead.From(row).Facts, new Dictionary<Guid, WorkKind>())).ToList();
         var snapSegment = phone.Select(row => row.SegmentId).FirstOrDefault(id => id is not null);
         var standingBoxes = phone.Where(row => !GoneFromTheShelf(row)).Select(BoxOf).OfType<ReadBox>().ToList();
