@@ -152,7 +152,7 @@ public class ShelfReadPlaceTests(ApiFixture api) : ShelfReadTest(api)
 
         await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
 
-        var rows = await ServerRowsAsync(sessionId);
+        var rows = (await ServerRowsAsync(sessionId)).Where(r => r.Decision != CandidateDecision.Rejected).ToList(); // the read of the first title is saved too, skipped as a repeat of the phone's row
         rows.Count.ShouldBe(1, "the phone's row is the row for the first title");
         rows[0].BoxX.ShouldBeNull("the phone row still shows at that place");
         rows[0].SegmentId.ShouldBe(Segment);
