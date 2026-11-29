@@ -130,7 +130,7 @@ describe('ItemDetailScreen', () => {
     await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
     await screen.findByText('The Matrix');
 
-    await fireEvent.press(await screen.findByLabelText(/^Location/));
+    await fireEvent.press(await screen.findByRole('button', { name: /Location/ }));
     await fireEvent.press(await screen.findByLabelText('Shelf 1'));
 
     await waitFor(() => expect(entry().item.locationId).toBe('a0000000-0000-4000-8000-000000000002'));

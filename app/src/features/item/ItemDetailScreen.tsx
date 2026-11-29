@@ -228,10 +228,10 @@ function Detail({ libraryId, id }: { libraryId: string; id: string }) {
       {canEdit && !lending ? (
         <View style={styles.actions}>
           {moves.primary ? (
-            <Button label={STATUS_MOVES[moves.primary].label} haptic="commit" busy={update.isPending} onPress={() => runMove(moves.primary!)} />
+            <Button label={STATUS_MOVES[moves.primary].label} haptic="commit" style={styles.fill} busy={update.isPending} onPress={() => runMove(moves.primary!)} />
           ) : null}
-          <Button label="Edit" variant={moves.primary ? 'secondary' : 'primary'} onPress={() => router.push(`/item/${id}/edit`)} />
-          {item.status === 'owned' ? <Button label="Lend it" variant="secondary" onPress={() => setLending(true)} /> : null}
+          <Button label="Edit" variant={moves.primary ? 'secondary' : 'primary'} style={styles.fill} onPress={() => router.push(`/item/${id}/edit`)} />
+          {item.status === 'owned' ? <Button label="Lend it" variant="secondary" style={styles.fill} onPress={() => setLending(true)} /> : null}
         </View>
       ) : null}
 
@@ -326,6 +326,8 @@ const styles = StyleSheet.create((theme) => ({
   heroText: (color: string) => ({ color }),
   edition: { alignItems: 'center', gap: theme.spacing.sm },
   inline: { flexGrow: 0 },
+  // The buttons of the action row share its width equally; a lone one takes it all.
+  fill: { flex: 1 },
   actions: { flexDirection: 'row', gap: theme.spacing.sm },
   copies: { gap: theme.spacing.sm },
 }));

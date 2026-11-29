@@ -158,6 +158,40 @@ describe('Delete', () => {
     expect(entryOf('Dune').item.deletedAt).not.toBeNull();
     expect(useUndoStore.getState().deleted?.title).toBe('Dune');
   });
+
+  it('Undo brings the deleted item back', async () => {
+    mockRouter.canGoBack.mockReturnValue(false); // the screen stays up, so its Undo snackbar is on screen
+    await openItem('Dune');
+    await fireEvent.press(await screen.findByLabelText('More'));
+    await fireEvent.press(screen.getByLabelText('Delete'));
+    await fireEvent.press(screen.getByLabelText('Delete'));
+    await waitFor(() => expect(entryOf('Dune').item.deletedAt).not.toBeNull());
+
+    await fireEvent.press(await screen.findByLabelText('Undo'));
+
+    await waitFor(() => expect(entryOf('Dune').item.deletedAt).toBeNull());
+    expect(useUndoStore.getState().deleted).toBeNull();
+  });
+});
+
+describe('the header band', () => {
+  it('with no cover shows the placeholder band, the title and the facts line, and no creators line', async () => {
+    await openItem('The Matrix');
+
+    expect(screen.getByTestId('Detail header')).toBeTruthy();
+    expect(screen.getAllByText('The Matrix').length).toBeGreaterThan(0);
+    expect(screen.getByText('DVD · 1999')).toBeTruthy();
+    expect(screen.queryByText('The Wachowskis')).toBeNull();
+  });
+
+  it('shows the creators under the cover, with the title and the facts line', async () => {
+    entryOf('The Matrix').work.creators = ['The Wachowskis', 'Joel Silver'];
+    await openItem('The Matrix');
+
+    expect(screen.getByText('The Wachowskis, Joel Silver')).toBeTruthy();
+    expect(screen.getByText('DVD · 1999')).toBeTruthy();
+    expect(screen.getAllByText('The Matrix').length).toBeGreaterThan(0);
+  });
 });
 
 describe('Your copy', () => {
@@ -214,7 +248,7 @@ describe('Your copy', () => {
   it('opens the Move sheet from the Location row, and moving still works', async () => {
     await openItem('Dune');
 
-    await fireEvent.press(await screen.findByLabelText(/^Location/));
+    await fireEvent.press(await screen.findByRole('button', { name: /Location/ }));
     expect(screen.getByText('Move to')).toBeTruthy();
     await fireEvent.press(await screen.findByLabelText('Shelf 1'));
 

@@ -47,7 +47,7 @@ export function MoreSheet({ moves, canScan, disabled, onMove, onScan, onDelete, 
         <ListRow key={name} title={STATUS_MOVES[name].label} onPress={disabled ? undefined : () => onMove(name)} />
       ))}
       {canScan ? <ListRow title="Scan the barcode" onPress={onScan} /> : null}
-      <View style={styles.divider} />
+      {/* The last row's own bottom line is the divider above Delete; with no rows there is no line at all. */}
       <Button label="Delete" variant="danger" accessibilityHint="Asks you to confirm first" onPress={onDelete} />
     </Sheet>
   );
@@ -66,6 +66,5 @@ export function DeleteSheet({ title, busy, onDelete, onKeep }: { title: string; 
 }
 
 const styles = StyleSheet.create((theme) => ({
-  divider: { height: 1, backgroundColor: theme.colors.line },
   buttons: { flexDirection: 'row', gap: theme.spacing.sm },
 }));

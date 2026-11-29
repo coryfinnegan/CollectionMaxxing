@@ -63,21 +63,19 @@ function Row({ label, value, onPress }: { label: string; value: string; onPress?
       ) : null}
     </View>
   );
+  // No label of its own: the name is the visible words (label, then value), so it always contains what is on screen (WCAG 2.5.3).
   return onPress ? (
-    // The name starts with the visible label and carries the value, so a screen reader hears what is set and what the row does.
-    <Pressable accessibilityRole="button" accessibilityLabel={`${label}, ${value}`} accessibilityHint="Choose a new location" onPress={onPress} style={styles.pressable}>
+    <Pressable accessibilityRole="button" accessibilityHint="Choose a new location" onPress={onPress}>
       {body}
     </Pressable>
   ) : (
-    <View accessible accessibilityLabel={`${label}, ${value}`}>
-      {body}
-    </View>
+    body
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  row: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md },
-  pressable: { minHeight: 44, justifyContent: 'center' },
+  // One height rule for every row, so a row that opens something is no taller than one that does not.
+  row: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.md, minHeight: 44 },
   label: { width: 110 },
   value: { flex: 1 },
   tags: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm },
