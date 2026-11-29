@@ -11,6 +11,7 @@ public static class ShelfReadServices
         // The queue in front of the one card: ShelfReader:QueueWaitSeconds and ShelfReader:QueueMaxWaiting, next to the reader's own settings.
         services.AddOptions<ShelfReadQueueOptions>().BindConfiguration("ShelfReader");
         services.AddSingleton<ShelfReadGate>();
+        services.AddSingleton<ShelfReadsUnderWay>();
         services.AddScoped<ReadShelfSnap.Handler>();
         return services;
     }

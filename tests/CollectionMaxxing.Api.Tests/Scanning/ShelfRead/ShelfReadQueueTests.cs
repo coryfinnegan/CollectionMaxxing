@@ -5,7 +5,7 @@ using CollectionMaxxing.Domain.Libraries;
 namespace CollectionMaxxing.Api.Tests.Scanning.ShelfRead;
 
 // The reader does one picture at a time: a second request waits its turn, one that waits too long (or finds the queue full) is told the reader is busy,
-// and a request that is dropped stops its read and leaves the queue, so the reader is free for the next.
+// and a request that is dropped while it waits leaves the queue. (One dropped while the reader reads it does not stop the read: ShelfReadSurvivesDropTests.)
 public class ShelfReadQueueTests(ApiFixture api) : ShelfReadTest(api)
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
@@ -104,26 +104,6 @@ public class ShelfReadQueueTests(ApiFixture api) : ShelfReadTest(api)
         _release.SetResult();
         (await first).StatusCode.ShouldBe(HttpStatusCode.OK);
         (await second).StatusCode.ShouldBe(HttpStatusCode.OK);
-    }
-
-    [Fact]
-    public async Task A_dropped_request_stops_the_read_and_frees_the_reader()
-    {
-        Settings["ShelfReader:QueueWaitSeconds"] = "30";
-        var (client, sessionId, snaps) = await ArrangeAsync(2);
-        using var _ = client;
-        HoldTheFirstRead();
-        using var dropped = new CancellationTokenSource();
-        var first = ReadShelfAsync(client, sessionId, snaps[0], cancellationToken: dropped.Token);
-        await UntilAsync(() => Reader.Calls == 1);
-
-        await dropped.CancelAsync();
-
-        await Should.ThrowAsync<OperationCanceledException>(async () => await first);
-        await UntilAsync(() => Reader.Cancelled == 1);
-        var next = await ReadShelfAsync(client, sessionId, snaps[1]).WaitAsync(Patience);
-        next.StatusCode.ShouldBe(HttpStatusCode.OK, "the reader was free again");
-        (await CountCandidatesAsync(sessionId)).ShouldBe(3, "the dropped read kept nothing; the next added its row");
     }
 
     [Fact]
