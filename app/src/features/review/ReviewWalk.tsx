@@ -108,6 +108,12 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
   const checkWalk = checking ? joinWalk(checking.walk, checkIds) : null;
   // A check walk with nothing left is over: the end shows again.
   const checkCurrent = checkWalk ? currentOf(checkWalk, (id) => checkSet.has(id), exists) : null;
+  // Like the main walk, a check walk keeps what it has joined and the card on screen: a row that arrives later (a newer photo's) is
+  // placed among the cards not yet seen, never in front of the card the person is on.
+  if (checking && checkWalk) {
+    const shown = currentOf(checkWalk, (id) => checkSet.has(id), exists);
+    if (checkWalk !== checking.walk || (shown && shown !== checkWalk.place)) setChecking({ ...checking, walk: { ...checkWalk, place: shown ?? checkWalk.place } });
+  }
 
   // Photos the server is still reading for this scan: their finds join the end of the walk.
   const reading = stillReadingLine(

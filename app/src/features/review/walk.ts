@@ -128,19 +128,25 @@ export function orderRows(rows: readonly CandidateDto[], places: Readonly<Record
 /** Which photo a card came from and when it was taken: kept in the walk, because a row's receipt goes once its answer is in. */
 export type Seen = Pick<Place, 'snapId' | 'takenAt'>;
 
-/** A photo this much older than now gets a line where its cards begin. */
-export const OLDER_PHOTO_MS = 12 * 60 * 60 * 1000;
+/** The calendar day of a time, in the phone's time zone. */
+const dayOf = (t: number): string => {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+};
 
 /**
- * "From 22 Nov", on the first card of a photo older than 12 hours (the first of that photo in the walk's order, answered or not),
- * in the phone's own date format; null on every other card. A year is added when the photo is from another year.
+ * "From 22 Nov", on the card where the walk comes to a photo from before today: the first card of that photo, and the first card
+ * back on it after a newer photo split it (the card before it is from another photo). The date is in the phone's own format and
+ * time zone; the year is added when the photo is from another year. Null on every other card.
  */
 export function captionFor(id: string, order: readonly string[], places: Readonly<Record<string, Seen | null | undefined>>, now: number): string | null {
   const place = places[id];
   // A time before 2001 is no real time (a placeholder), so it has no date to name.
-  if (!place || place.takenAt < 1e12 || now - place.takenAt <= OLDER_PHOTO_MS) return null;
-  const first = order.find((other) => places[other]?.snapId === place.snapId);
-  if (first !== id) return null;
+  if (!place || place.takenAt < 1e12 || dayOf(place.takenAt) === dayOf(now)) return null;
+  const at = order.indexOf(id);
+  if (at < 0) return null;
+  const before = at > 0 ? places[order[at - 1]!] : undefined;
+  if (before && before.snapId === place.snapId) return null;
   const taken = new Date(place.takenAt);
   const sameYear = taken.getFullYear() === new Date(now).getFullYear();
   return `From ${taken.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) })}`;

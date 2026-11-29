@@ -237,7 +237,20 @@ describe('where an older photo begins (#874)', () => {
     expect(captionFor(oldB!.id, order, places, NOW)).toBeNull();
   });
 
-  it('says nothing for a photo from the last 12 hours, or for a row with no photo', () => {
+  it('goes by the calendar day: a 07:00 photo seen at 20:00 the same day has no caption, last night at 23:50 seen at 00:10 has', () => {
+    const morning = { m: at('s', new Date(2026, 10, 29, 7, 0).getTime()) };
+    expect(captionFor('m', ['m'], morning, new Date(2026, 10, 29, 20, 0).getTime())).toBeNull();
+    const lastNight = { n: at('s', new Date(2026, 10, 28, 23, 50).getTime()) };
+    expect(captionFor('n', ['n'], lastNight, new Date(2026, 10, 29, 0, 10).getTime())).toMatch(/^From .*28/);
+  });
+
+  it('names the year only for a photo from another year', () => {
+    const lastYear = { y: at('s', new Date(2025, 11, 30, 12).getTime()) };
+    expect(captionFor('y', ['y'], lastYear, NOW)).toMatch(/2025/);
+    expect(captionFor(oldA!.id, order, places, NOW)).not.toMatch(/2026/);
+  });
+
+  it('says nothing for a photo from today, or for a row with no photo', () => {
     const recent = { [newA!.id]: at('new', NOW - 11 * 60 * 60 * 1000, box(0.1)) };
     expect(captionFor(newA!.id, [newA!.id], recent, NOW)).toBeNull();
     expect(captionFor('loose', ['loose'], {}, NOW)).toBeNull();
@@ -251,6 +264,12 @@ describe('where an older photo begins (#874)', () => {
     expect(rememberPhotos(noted, places)).toBe(noted);
     expect(captionFor(oldA!.id, order, { ...noted.seen }, NOW)).toMatch(/^From /);
     expect(captionFor(oldB!.id, order, { ...noted.seen }, NOW)).toBeNull();
+  });
+
+  it('puts the caption on the first card back on an older photo that a newer one split', () => {
+    const split = ['o1', 'o2', 'n1', 'o3'];
+    const where = { o1: at('old', NOW - 7 * DAY), o2: at('old', NOW - 7 * DAY), o3: at('old', NOW - 7 * DAY), n1: at('new', NOW) };
+    expect(split.map((id) => captionFor(id, split, where, NOW) !== null)).toEqual([true, false, false, true]);
   });
 
   it('keeps the caption on the same card when the walk is undone back across the boundary', () => {
