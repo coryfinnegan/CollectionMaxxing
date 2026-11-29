@@ -113,6 +113,29 @@ public class MatchCoverTests(PostgresFixture db) : DatabaseTest(db)
     }
 
     [Fact]
+    public async Task A_match_whose_release_has_no_cover_of_its_own_shows_the_cover_its_work_downloaded()
+    {
+        var asset = Guid.CreateVersion7();
+        await using (var seed = Db.CreateContext())
+        {
+            seed.Assets.Add(new Asset { Id = asset, Kind = AssetKind.Cover, BlobPath = "covers/heat-work.jpg", ContentType = "image/jpeg", Sha256 = "cd34", CreatedAt = Now });
+            await seed.SaveChangesAsync(TestContext.Current.CancellationToken);
+        }
+
+        var releaseId = await ReleaseAsync(payloads: ProviderPayload);
+        await using (var context = Db.CreateContext())
+        {
+            var workId = await context.Releases.Where(r => r.Id == releaseId).Select(r => r.WorkId).SingleAsync(TestContext.Current.CancellationToken);
+            await context.Works.Where(w => w.Id == workId).ExecuteUpdateAsync(
+                set => set.SetProperty(w => w.CoverAssetId, asset), TestContext.Current.CancellationToken);
+        }
+
+        var (library, rows) = await RowsAsync((releaseId, null));
+
+        (await CoversShownAsync(library, rows)).ShouldBe([$"/media/covers/{asset}"]);
+    }
+
+    [Fact]
     public async Task A_match_with_no_stored_cover_shows_the_providers_saved_address_when_nothing_was_downloaded()
     {
         var releaseId = await ReleaseAsync(payloads: ProviderPayload);
