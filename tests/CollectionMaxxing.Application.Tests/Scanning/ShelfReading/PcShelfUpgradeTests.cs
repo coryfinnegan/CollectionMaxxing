@@ -257,6 +257,23 @@ public class PcShelfUpgradeTests
     }
 
     [Fact]
+    public void Two_whole_title_reads_that_share_part_of_a_box_are_one_spine_not_copies()
+    {
+        // The real case: two readings of one spine that partly overlap. They share 0.4 of the smaller box: more than nothing, less than the
+        // half SamePlaceAs needs, so only the shares-nothing test keeps them from becoming a wrong extra copy.
+        var server = Server(Found(Flames));
+        var vision = new[]
+        {
+            At(Read("ACourt of Silver Flames", Flames), 0.1, 0.1, 0.1, 0.5),
+            At(Read("Y COURT OF ILVER FLAMES", Flames), 0.1, 0.4, 0.1, 0.5),
+        };
+        vision[0].Box!.Value.OverlapShare(vision[1].Box!.Value).ShouldBe(0.4, 1e-9);
+        vision[0].Box!.Value.SamePlaceAs(vision[1].Box!.Value).ShouldBeFalse();
+
+        Decide(server, vision).VisionKept.ShouldBe([false, false]);
+    }
+
+    [Fact]
     public void A_vision_read_with_no_box_is_never_a_copy()
     {
         var server = Server(Found(Flames));
