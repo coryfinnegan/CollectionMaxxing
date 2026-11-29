@@ -209,5 +209,20 @@ export function reviewButtonLabel(pending: number): string {
   return `Review ${pending} ${pending === 1 ? 'item' : 'items'}`;
 }
 
+/** What the scanner says under a shelf photo it keeps on screen (#872): reading, a guess from the phone's read, then the count. */
+export type FoundPhase = 'reading' | 'about' | 'final';
+
+export function foundLine(phase: FoundPhase, count: number): string {
+  if (phase === 'reading') return 'Reading the shelf…';
+  return phase === 'about' ? `About ${count} found` : `${count} found`;
+}
+
+export const KEEP_SCANNING_LABEL = 'Keep scanning';
+
+/** "Review 5" on the frozen photo's button; a bare "Review" when nothing was found. */
+export function reviewFoundLabel(count: number): string {
+  return count > 0 ? `Review ${count}` : 'Review';
+}
+
 /** Card slide: none when Reduce Motion is on. */
 export const slideDuration = (reduceMotion: boolean) => (reduceMotion ? 0 : 220);
