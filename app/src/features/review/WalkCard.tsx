@@ -35,7 +35,7 @@ export type CardModel = {
   options: MatchOption[];
   /** The match the card opens on: the preselected one, else the first. */
   initialIndex: number;
-  /** The server skipped this row while it was on screen: it stays, and Add this overrides the skip. */
+  /** The server skipped this row while it was on screen: it stays, and Add to collection overrides the skip. */
   serverSkipped: boolean;
   /** Its place on the shelf, from the left. */
   position: number | null;
@@ -185,7 +185,7 @@ export function WalkCard({
     setChoice({ id: c.id, index: next });
     void haptics.select();
     const release = options[next]?.release;
-    if (pick && release) review.select(c, release); // stages the pick; only Add this decides
+    if (pick && release) review.select(c, release); // stages the pick; only Add to collection decides
   };
   // Fix it opens with the matches and the search at the top of the screen; the rest waits behind "More ways to fix".
   const [moreFor, setMoreFor] = useState<string | null>(null);
@@ -311,7 +311,7 @@ export function WalkCard({
               {notFound ? (
                 <Button label="Search" accessibilityLabel={`Search for ${title}`} disabled={busy} style={styles.primary} onPress={openFix} />
               ) : (
-                <Button label="Add this" accessibilityLabel={`Add this: ${option.release.title}`} haptic="commit" disabled={busy} style={styles.primary} onPress={() => onAdd(c, pick ? option.release : null)} />
+                <Button label="Add to collection" accessibilityLabel={`Add to collection: ${option.release.title}`} haptic="commit" disabled={busy} style={styles.primary} onPress={() => onAdd(c, pick ? option.release : null)} />
               )}
               <View style={styles.secondaryRow}>
                 <Button label="Skip" accessibilityLabel={`Skip: ${title}`} variant="secondary" disabled={busy} style={styles.grow} onPress={() => onNotThis(c)} />

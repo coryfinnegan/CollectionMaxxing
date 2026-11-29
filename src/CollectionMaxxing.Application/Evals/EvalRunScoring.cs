@@ -20,6 +20,7 @@ public sealed record EvalTruthSet(
 /// <summary>
 /// A run ready to be scored: who ran it, and every engine result of every photo, grounded. <c>RegroundedFrom</c> is set when the PC made the run by
 /// itself from an earlier run's kept phone readings: the summary carries it, the report says so, and no draft truth files are written for it.
+/// <c>Recording</c> is the provider answers the grounding of this run used (<see cref="EvalAnswerRecording"/>), kept with the run's files once it is scored.
 /// </summary>
 public sealed record EvalRunToScore(
     string RunId,
@@ -29,7 +30,8 @@ public sealed record EvalRunToScore(
     bool Partial,
     string? BaselineNote,
     IReadOnlyList<GroundedPhoto> Photos,
-    EvalRegroundedFrom? RegroundedFrom = null);
+    EvalRegroundedFrom? RegroundedFrom = null,
+    EvalAnswerRecording? Recording = null);
 
 /// <summary>
 /// The two halves of a run that every way of making one shares: grounding what the phone read in one photo through the code <c>/identify</c> uses,
@@ -44,7 +46,8 @@ public sealed class EvalRunScoring(
     IOptions<EvalsOptions> options,
     IOptionsMonitor<ScoringOptions> scoring,
     ILogger<EvalRunScoring> logger,
-    IServerReadings? serverReadings = null)
+    IServerReadings? serverReadings = null,
+    IEvalAnswerRecordings? recordings = null)
 {
     /// <summary>Grounds the items one engine read in one photo, as a dry run (nothing is persisted), and keeps what the PC knows of the reading.</summary>
     private async Task<GroundedPhoto> GroundAsync(
@@ -110,8 +113,13 @@ public sealed class EvalRunScoring(
     /// A failure of the server row (anything but cancellation) gives that photo an error row and never touches the phone's rows.
     /// </remarks>
     public async Task<IReadOnlyList<GroundedPhoto>> GroundPhotoAsync(
-        IReadOnlyList<EvalPhotoInput> results, EvalGroundingMemo memo, CancellationToken cancellationToken, ServerReadMode server = ServerReadMode.None)
+        IReadOnlyList<EvalPhotoInput> results,
+        EvalGroundingMemo memo,
+        CancellationToken cancellationToken,
+        ServerReadMode server = ServerReadMode.None,
+        EvalAnswerRecording? recording = null)
     {
+        using var recordingScope = recording?.Begin(); // the provider answers and the catalogue cutoff of this run, for this flow and the tasks it starts
         results = [.. results.Select(EvalSpineLines.Rebuild)]; // a run from before the phone sent each spine's lines gets them from its pieces
         // The app sends one identify per snap holding both engines' reads, so a platform printed on any line of the shot is printed for every
         // read of it: each row is told the platforms of all the rows' lines (IdentifyCleaning.PrintedPlatforms).
@@ -251,7 +259,8 @@ public sealed class EvalRunScoring(
         var evaluated = EvalReport.Evaluate(
             grounded, truthSet.Truths, baseline?.Metrics, BuildSha.Resolve(options.Value), skipped, truthSet.Listing.Count,
             scoring.CurrentValue.Thresholds, baseline?.ThresholdHash, run.RegroundedFrom,
-            serverReadings is { IsConfigured: true } && run.Photos.Any(p => p.Engine == ServerEngines.Model) ? serverReadings.ReaderLabel : null);
+            serverReadings is { IsConfigured: true } && run.Photos.Any(p => p.Engine == ServerEngines.Model) ? serverReadings.ReaderLabel : null,
+            run.Recording?.Stats.Describe());
 
         try
         {
@@ -264,6 +273,8 @@ public sealed class EvalRunScoring(
             logger.LogWarning("The eval results could not be written ({Failure}).", exception.GetType().Name);
             return EvalErrors.ResultsNotWritable;
         }
+
+        await KeepRecordingAsync(run.Recording, cancellationToken);
 
         // A re-score is the PC's own work on readings it already drafted truth for: it leaves the golden folder as the owner has it.
         var drafts = run.RegroundedFrom is null ? WriteDrafts(truthSet.WithoutTruth, run.Photos, truthSet.Listing) : 0;
@@ -279,6 +290,24 @@ public sealed class EvalRunScoring(
         }
 
         return new EvalRunResult(run.RunId, evaluated.Summary);
+    }
+
+    /// <summary>Keeps the provider answers the run used beside its other files. A failure is logged by type and never fails the run: its result files are written.</summary>
+    private async Task KeepRecordingAsync(EvalAnswerRecording? recording, CancellationToken cancellationToken)
+    {
+        if (recording is null || recordings is not { IsConfigured: true })
+        {
+            return;
+        }
+
+        try
+        {
+            await recordings.SaveAsync(recording, CancellationToken.None);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning("The provider answers of the eval run could not be kept ({Failure}).", exception.GetType().Name);
+        }
     }
 
     private int WriteDrafts(IReadOnlyList<string> withoutTruth, IReadOnlyList<GroundedPhoto> photos, IReadOnlyDictionary<string, GoldenPhotoDto> listing)
