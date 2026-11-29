@@ -17,6 +17,19 @@ describe('skipped rows', () => {
     expect(row?.reason).toBeNull();
   });
 
+  it('leaves out a server read that a phone row stands in for: it is no card of its own, so Put back would make a second one', () => {
+    const folded = candidate({ decision: 'rejected', skipReason: 'repeat', source: 'picture_server_model' });
+    const phoneRepeat = candidate({ decision: 'rejected', skipReason: 'repeat', source: 'picture_text' });
+    const serverSkipOfAnotherKind = candidate({ decision: 'rejected', skipReason: 'place', source: 'picture_server_model' });
+    const rows = skippedRows([folded, phoneRepeat, serverSkipOfAnotherKind]);
+    expect(rows.map((r) => r.candidate.id).sort()).toEqual([phoneRepeat.id, serverSkipOfAnotherKind.id].sort());
+  });
+
+  it('shows a server read the person skipped themselves (no server reason)', () => {
+    const own = candidate({ decision: 'rejected', skipReason: null, source: 'picture_server_model' });
+    expect(skippedRows([own]).map((r) => r.candidate.id)).toEqual([own.id]);
+  });
+
   it('leaves review as it was: a skipped row is still not reviewable', () => {
     const skipped = candidate({ decision: 'rejected', skipReason: 'place' });
     expect(reviewable([skipped, candidate()])).toHaveLength(1);

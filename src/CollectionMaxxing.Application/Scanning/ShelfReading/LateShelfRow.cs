@@ -55,7 +55,7 @@ internal static class LateShelfRow
     /// <summary>
     /// The passes <c>/identify</c> makes over a photo's reads once they are answered: one book in one place (a repeat of a stronger read of the
     /// same release), and one item per place (the read that grounds better holds it). The rows answered so far are the photo: a row still Pending
-    /// has no answer, so it neither takes a place nor loses one. When the late row is the stronger it is the other row that is skipped.
+    /// has no answer, so it neither takes a place nor loses one, and a row the person rejected holds no place against the late read. When the late row is the stronger it is the other row that is skipped.
     /// </summary>
     private static async Task<string?> PassesAsync(
         IAppDbContext db, CandidateResolver resolver, ScanCandidate row, BarcodeResolution answer, CancellationToken cancellationToken)
@@ -68,7 +68,7 @@ internal static class LateShelfRow
             .ToListAsync(cancellationToken);
         var set = all
             .Select(c => c.Id == row.Id ? row : c)
-            .Where(c => c.Id == row.Id || (c.Resolution != CandidateResolution.Pending && !ShelfSnapSettle.SkippedByTheReading(c)))
+            .Where(c => c.Id == row.Id || (c.Resolution != CandidateResolution.Pending && !ShelfSnapSettle.SkippedByTheReading(c) && !ShelfSnapSettle.RejectedByAPerson(c)))
             .ToList();
         var self = set.FindIndex(c => c.Id == row.Id);
         if (set.Count < 2 || self < 0)

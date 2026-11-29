@@ -22,9 +22,16 @@ export const SKIP_REASON_COPY: Record<NonNullable<SkipReason> | 'person', string
 
 export const skipReasonLabel = (reason: SkipReason | null): string => SKIP_REASON_COPY[reason ?? 'person'];
 
+/**
+ * A server read that a phone row stands in for (#885): the server saves it skipped as a repeat of that row. It is never shown as a
+ * card, so it is not a skipped row to put back (Put back would make a second card for the same tape). A phone row skipped as a
+ * repeat, and a server row the person skipped (no server reason), are still listed.
+ */
+const standsBehindAPhoneRow = (c: CandidateDto): boolean => c.source === 'picture_server_model' && c.skipReason === 'repeat';
+
 /** Rows that were skipped and did not become items, in the order they were scanned. */
 export const skippedCandidates = (list: readonly CandidateDto[]): CandidateDto[] =>
-  list.filter((c) => c.decision === 'rejected' && !c.createdItemId).sort((a, b) => a.seq - b.seq);
+  list.filter((c) => c.decision === 'rejected' && !c.createdItemId && !standsBehindAPhoneRow(c)).sort((a, b) => a.seq - b.seq);
 
 export const skippedRows = (list: readonly CandidateDto[]): SkippedRow[] =>
   skippedCandidates(list).map((candidate) => ({ candidate, reason: candidate.skipReason ?? null }));

@@ -216,8 +216,8 @@ describe('the walk', () => {
 
   it('says how many photos are still being read', () => {
     expect(stillReadingLine(0)).toBeNull();
-    expect(stillReadingLine(1)).toBe('Still reading 1 photo. Its finds join the end.');
-    expect(stillReadingLine(2)).toBe('Still reading 2 photos. Their finds join the end.');
+    expect(stillReadingLine(1)).toBe('Still reading 1 photo. Its finds join as they arrive.');
+    expect(stillReadingLine(2)).toBe('Still reading 2 photos. Their finds join as they arrive.');
   });
 });
 

@@ -1,3 +1,4 @@
+using CollectionMaxxing.Api.Tests.Scanning.Events;
 using CollectionMaxxing.Api.Tests.Support;
 using CollectionMaxxing.Application.Catalog.Providers;
 using CollectionMaxxing.Application.ShelfReading;
@@ -331,5 +332,157 @@ public class LateShelfRowFoldedTests(ApiFixture api) : LateShelfRowTestBase(api)
         SkippedBy(ReadAs(rows, "ASHEN LANTRN ROW")).ShouldBeNull("the row that became an item is the card");
         SkippedBy(ReadAs(rows, "Quartz Meridian Tales")).ShouldBe("place", "the late read cannot take the place of a row that was added");
         (await CountItemsAsync(libraryId)).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_late_read_stands_when_the_person_rejected_the_row_that_held_its_place_while_it_was_pending()
+    {
+        Catalog.Answer("ASHEN LANTRN ROW", Film(Lantern, "f-lantern"));
+        Catalog.Answer("ASHEN LANTERN ROW", Film(Lantern, "f-lantern"), held: true);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Boxed(Read(title: "ASHEN LANTRN ROW"), 0.3), Boxed(Read(title: "ASHEN LANTERN ROW"), 0.3));
+        var inTime = ReadAs(await RowsAsync(sessionId), "ASHEN LANTRN ROW");
+        (await DecideAsync(editor, sessionId, inTime.Id, new { decision = "rejected" })).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(ReadAs(rows, "ASHEN LANTERN ROW")).ShouldBeNull("a row the person rejected holds no place: the late read is the card");
+        ReadAs(rows, "ASHEN LANTRN ROW").Decision.ShouldBe(CandidateDecision.Rejected, "the person's rejection stays");
+        SkippedBy(ReadAs(rows, "ASHEN LANTRN ROW")).ShouldBeNull("it is still the person's rejection, not the server's skip");
+    }
+
+    [Fact]
+    public async Task A_folded_server_read_restored_by_a_late_row_does_not_take_a_box_a_standing_row_holds()
+    {
+        Catalog.Answer("EMBER COPPER LETTRS", EmberBook);
+        Catalog.Answer(Ember, EmberBook);
+        Catalog.Answer("Quartz Meridian Tales", Film("Quartz Meridian Tales", "f-quartz"), held: true);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        var model = Full("Quartz Meridian Tales", "film", "vhs", 1995, 0.3);
+        model["unconfirmed"] = true;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Boxed(Read(title: "EMBER COPPER LETTRS"), 0.3), model);
+        await ServerReadsAsync(editor, sessionId, snap, (Ember, ShelfItemKind.Book));
+        var pending = ReadAs(await RowsAsync(sessionId), "Quartz Meridian Tales");
+        (await DecideAsync(editor, sessionId, pending.Id, new { edition = "Collector's Edition" })).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(ReadAs(rows, "Quartz Meridian Tales")).ShouldBeNull("the person's edit keeps the model read, and it wins the place");
+        SkippedBy(ReadAs(rows, "EMBER COPPER LETTRS")).ShouldBe("place");
+        var server = rows.Single(r => r.Source == CandidateSource.PictureServerModel);
+        SkippedBy(server).ShouldBeNull("the server's read is still stood for");
+        server.BoxX.ShouldBeNull("the box is held by a row that stands: two cards never light one spine");
+        AssertEveryServerReadIsStoodFor(rows);
+    }
+
+    [Fact]
+    public async Task A_folded_server_read_the_person_put_back_and_rejected_again_stays_rejected_after_a_late_settle()
+    {
+        Catalog.Answer("EMBER COPPER LETTRS", EmberBook);
+        Catalog.Answer(Ember, EmberBook);
+        Catalog.Answer("Quartz Meridian Tales", Film("Quartz Meridian Tales", "f-quartz"), held: true);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        var model = Full("Quartz Meridian Tales", "film", "vhs", 1995, 0.3);
+        model["unconfirmed"] = true;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Boxed(Read(title: "EMBER COPPER LETTRS"), 0.3), model);
+        await ServerReadsAsync(editor, sessionId, snap, (Ember, ShelfItemKind.Book));
+        var folded = (await RowsAsync(sessionId)).Single(r => r.Source == CandidateSource.PictureServerModel);
+        SkippedBy(folded).ShouldBe("repeat", "the server's read is folded into the phone row that stands in for it");
+        (await DecideAsync(editor, sessionId, folded.Id, new { decision = "undecided" })).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+        (await DecideAsync(editor, sessionId, folded.Id, new { decision = "rejected" })).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(ReadAs(rows, "EMBER COPPER LETTRS")).ShouldBe("place", "the late model read took the place of the row that stood in");
+        var after = rows.Single(r => r.Source == CandidateSource.PictureServerModel);
+        after.Decision.ShouldBe(CandidateDecision.Rejected, "the person rejected it: a late settle never puts it back");
+        after.BoxX.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task The_event_feeds_counters_leave_a_folded_server_read_out_like_the_session_does()
+    {
+        Catalog.Answer(Harbor, HarborFilm);
+        Catalog.Answer("QUILL HARBOR TIDS", HarborFilm);
+        var (editor, sessionId, libraryId) = await StartAsync(autoAdd: true);
+        using var _1 = editor;
+        await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Full("QUILL HARBOR TIDS", "film", "vhs", 1995, 0.3)); // added by itself: the library owns it now
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Full("QUILL HARBOR TIDS", "film", "vhs", 1995, 0.3));
+        await ServerReadsAsync(editor, sessionId, snap, (Harbor, ShelfItemKind.Film));
+        SkippedBy((await RowsAsync(sessionId)).Single(r => r.Source == CandidateSource.PictureServerModel)).ShouldBe("repeat");
+
+        await using var events = await SseClient.ConnectAsync(editor, SessionUrl(sessionId) + "/events");
+        var counters = (await events.ReadUntilAsync("session.counters")).Last().Data!.Value.GetProperty("counters");
+
+        counters.GetProperty("captured").GetInt32().ShouldBe(2, "the two phone rows; the folded read is no candidate of its own");
+        counters.GetProperty("owned").GetInt32().ShouldBe(1);
+        counters.GetProperty("skipped").GetInt32().ShouldBe(0, "a folded read is not a skip the person sees");
+        (await CountItemsAsync(libraryId)).ShouldBe(1);
+    }
+
+    /// <summary>The most provider requests the job makes for one late row, worst case: a kindless read whose first answer is of another kind than its snap's, asked again as the snap's kind.</summary>
+    private const int ProviderRequestCeilingPerLateRow = 2; // the read as it is, then once more as the snap's kind
+
+    [Fact]
+    public async Task One_late_row_makes_no_more_provider_requests_than_the_ceiling_in_the_worst_case()
+    {
+        string[] others = ["BRASS KEY HARBOR", "SILVER MOTH PARADE", "COPPER LAMP GARDEN"];
+        for (var i = 0; i < others.Length; i++)
+        {
+            Catalog.Answer(others[i], Film(others[i], $"f-other-{i}"));
+        }
+
+        Catalog.Answer(Zinnia, ZinniaBook, held: true);
+        Catalog.Answer(Zinnia, ZinniaFilm, held: true, whenKind: WorkKind.Film);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        object[] reads = [.. others.Select((t, i) => Full(t, null, "vhs", 1995, 0.1 + (i * 0.1))), Boxed(Read(title: Zinnia), 0.8)];
+        await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", reads);
+        var before = Catalog.Asked.Count;
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var asks = Catalog.Asked.Skip(before).Count(a => a.Title.StartsWith("zinnia", StringComparison.Ordinal));
+        asks.ShouldBeLessThanOrEqualTo(ProviderRequestCeilingPerLateRow, "provider requests one late row's job made: " + string.Join(", ", Catalog.Asked.Skip(before).Select(a => a.Title + "/" + a.Kind)));
+    }
+
+    private async Task<List<ScanCandidate>> TwoCopiesOfOneTapeAsync(bool lateAnswers)
+    {
+        // Two spines, far apart, both read as the same film; the server read the film once: one card is the server's read, the other a second copy.
+        Catalog.Answer(Harbor, HarborFilm, held: lateAnswers);
+        Catalog.Answer("QUILL HARBOR TIDS", HarborFilm, held: lateAnswers);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Boxed(Read(title: Harbor), 0.2), Boxed(Read(title: "QUILL HARBOR TIDS"), 0.6));
+        await ServerReadsAsync(editor, sessionId, snap, (Harbor, ShelfItemKind.Film));
+        // One answer at a time: the first row to answer is judged before the second has answered.
+        Catalog.Open(Harbor);
+        await RunJobsAsync();
+        Catalog.Open("QUILL HARBOR TIDS");
+        await RunJobsAsync();
+        return await RowsAsync(sessionId);
+    }
+
+    private static List<double?> Cards(List<ScanCandidate> rows) =>
+        [.. rows.Where(r => SkippedBy(r) is null).Select(r => r.BoxX).OrderBy(x => x)];
+
+    [Fact]
+    public async Task Two_copies_of_one_tape_read_late_end_as_two_cards_like_two_copies_read_in_time()
+    {
+        var inTime = await TwoCopiesOfOneTapeAsync(lateAnswers: false);
+        var late = await TwoCopiesOfOneTapeAsync(lateAnswers: true);
+
+        Cards(inTime).ShouldBe([0.2, 0.6], "two spines, two cards, one box each");
+        Cards(late).ShouldBe(Cards(inTime), "the order the answers came in makes no difference: the second copy is not lost");
     }
 }

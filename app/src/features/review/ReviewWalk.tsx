@@ -115,7 +115,7 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
     if (checkWalk !== checking.walk || (shown && shown !== checkWalk.place)) setChecking({ ...checking, walk: { ...checkWalk, place: shown ?? checkWalk.place } });
   }
 
-  // Photos the server is still reading for this scan: their finds join the end of the walk.
+  // Photos the server is still reading for this scan: their finds join the walk as they arrive.
   const reading = stillReadingLine(
     snaps.filter((s) => s.libraryId === libraryId && (!s.sent || s.sessionId === review.sessionId) && (s.phase === 'reading' || !s.sent || !!s.shelfUpload)).length,
   );
