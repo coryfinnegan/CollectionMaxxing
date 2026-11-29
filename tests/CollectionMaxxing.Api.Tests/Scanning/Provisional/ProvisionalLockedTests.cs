@@ -61,6 +61,11 @@ public class ProvisionalLockedTests : ProvisionalTest
         {
             await context.ScanSessions.IgnoreQueryFilters().Where(s => s.Id == sessionId)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.CreatedAt, now.AddDays(-8)));
+            // The cleanup ages a session by its last activity (#870): its rows and snaps are as old as it is.
+            await context.ScanCandidates.IgnoreQueryFilters().Where(c => c.SessionId == sessionId)
+                .ExecuteUpdateAsync(c => c.SetProperty(x => x.CreatedAt, now.AddDays(-8)));
+            await context.ScanSnaps.IgnoreQueryFilters().Where(n => n.SessionId == sessionId)
+                .ExecuteUpdateAsync(n => n.SetProperty(x => x.CreatedAt, now.AddDays(-8)));
         }
 
         ConfigureServices += services => services.AddSingleton<TimeProvider>(new FakeTimeProvider(now));
