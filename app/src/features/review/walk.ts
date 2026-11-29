@@ -270,9 +270,9 @@ export function shelfPosition(c: CandidateDto, list: readonly CandidateDto[], pl
   return shelfKeys(peers.map((other) => places[other.id]!.box!))[index]!.position;
 }
 
-/** The line while a photo is still being read: "Still reading 1 photo. Its finds join the end." */
+/** The line while a photo is still being read: "Still reading 1 photo. Its finds join as they arrive." */
 export const stillReadingLine = (photos: number): string | null =>
-  photos <= 0 ? null : photos === 1 ? 'Still reading 1 photo. Its finds join the end.' : `Still reading ${photos} photos. Their finds join the end.`;
+  photos <= 0 ? null : photos === 1 ? 'Still reading 1 photo. Its finds join as they arrive.' : `Still reading ${photos} photos. Their finds join as they arrive.`;
 
 /** On the end screen when rows joined after it: "2 more to check". */
 export const moreToCheckLabel = (n: number): string => `${n} more to check`;

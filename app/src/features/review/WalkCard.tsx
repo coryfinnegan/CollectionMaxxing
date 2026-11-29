@@ -81,7 +81,7 @@ export function WalkCard({
   progress: string | null;
   canUndo: boolean;
   onUndo(): void;
-  /** "Still reading 1 photo. Its finds join the end." */
+  /** "Still reading 1 photo. Its finds join as they arrive." */
   reading: string | null;
   review: Review;
   locations: LocationDto[];
