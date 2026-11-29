@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using CollectionMaxxing.Api.Http;
 using CollectionMaxxing.Api.Problems;
+using CollectionMaxxing.Application.Common;
 using CollectionMaxxing.Application.Scanning.Photo;
 using CollectionMaxxing.Application.Scanning.ShelfReading;
 using CollectionMaxxing.Application.ShelfReading;
@@ -52,7 +53,9 @@ internal static class ShelfReadEndpoint
         Guid snapId,
         HttpRequest request,
         IShelfReaderSetup setup,
-        ReadShelfSnap.Handler handler,
+        ICurrentUser currentUser,
+        IServiceScopeFactory scopes,
+        IHostApplicationLifetime lifetime,
         ILoggerFactory loggerFactory,
         CancellationToken cancellationToken)
     {
@@ -174,7 +177,10 @@ internal static class ShelfReadEndpoint
             return Refuse(logger, clock, StatusCodes.Status400BadRequest, "Bad request", "The lines must be a JSON array of strings.", "scan.shelf_lines_invalid");
         }
 
-        var result = await handler.HandleAsync(new ReadShelfSnap.Command(id, snapId, file), cancellationToken);
+        // From here the read belongs to the server, not the request: once the picture has arrived whole, the phone going away does not stop it (#873).
+        var work = ReadOutlivingTheRequestAsync(scopes, currentUser, new ReadShelfSnap.Command(id, snapId, file), lifetime.ApplicationStopping, cancellationToken);
+        ObserveAfterDrop(work, logger, clock, cancellationToken);
+        var result = await work.WaitAsync(cancellationToken);
         if (result.IsSuccess)
         {
             LogOutcome(logger, "ok", StatusCodes.Status200OK, result.Value.ItemsRead, clock);
@@ -193,6 +199,53 @@ internal static class ShelfReadEndpoint
         var problem = refused.ToProblem();
         LogOutcome(logger, refused.Code, StatusCodeOf(refused), 0, clock);
         return problem;
+    }
+
+    /// <summary>
+    /// Runs the handler in a scope of its own: the request's scope (its database context, its session lock, its caller) is disposed when the request
+    /// ends, which may be before the read does. The caller is copied into the new scope. Only the API stopping cancels the work; the request's token
+    /// is passed as <c>dropped</c>, which ends a wait for the reader's turn and nothing else.
+    /// </summary>
+    private static async Task<Domain.Common.Result<ShelfReadAnswer>> ReadOutlivingTheRequestAsync(
+        IServiceScopeFactory scopes, ICurrentUser caller, ReadShelfSnap.Command command, CancellationToken stopping, CancellationToken dropped)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        if (caller.UserId is { } userId)
+        {
+            scope.ServiceProvider.GetRequiredService<CurrentUser>().Initialize(userId, [.. caller.Memberships]);
+        }
+
+        var handler = scope.ServiceProvider.GetRequiredService<ReadShelfSnap.Handler>();
+        return await handler.HandleAsync(command, stopping, dropped);
+    }
+
+    /// <summary>
+    /// A read nobody waits for any more (the phone went away) still ends somewhere: its failure is observed here, so it never reaches the unhandled
+    /// path, and one line says how it ended. Never a title, a line of print or any bytes: the type of a failure, the problem code, how many items.
+    /// </summary>
+    private static void ObserveAfterDrop(Task<Domain.Common.Result<ShelfReadAnswer>> work, ILogger logger, Stopwatch clock, CancellationToken dropped)
+    {
+        _ = work.ContinueWith(
+            finished =>
+            {
+                if (finished.IsFaulted)
+                {
+                    var failure = finished.Exception.GetBaseException().GetType().Name;
+                    var milliseconds = clock.ElapsedMilliseconds;
+                    logger.LogWarning("Shelf read failed ({Failure}) after {Milliseconds} ms.", failure, milliseconds);
+                }
+                else if (finished.IsCompletedSuccessfully && dropped.IsCancellationRequested && logger.IsEnabled(LogLevel.Information))
+                {
+                    var result = finished.Result;
+                    var code = result.IsSuccess ? "ok" : result.Error!.Code;
+                    var items = result.IsSuccess ? result.Value.ItemsRead : 0;
+                    var milliseconds = clock.ElapsedMilliseconds;
+                    logger.LogInformation("Shelf read finished after the phone went away: {ProblemCode} with {Items} items read in {Milliseconds} ms.", code, items, milliseconds);
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private static int StatusCodeOf(Domain.Common.DomainError error) => error.Kind switch

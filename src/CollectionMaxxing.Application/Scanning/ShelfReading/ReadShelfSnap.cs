@@ -47,12 +47,18 @@ public static class ReadShelfSnap
         IShelfReader reader,
         IShelfStillMaker stills,
         ShelfReadGate gate,
+        ShelfReadsUnderWay underWay,
         ILogger<Handler> logger)
     {
         /// <summary>The most items one reading may add; a reader that lists more is cut off here (the same cap <c>identify</c> has).</summary>
         private const int MaxItems = IdentifyCleaning.MaxItems;
 
-        public async Task<Result<ShelfReadAnswer>> HandleAsync(Command command, CancellationToken cancellationToken)
+        /// <summary>
+        /// <paramref name="cancellationToken"/> stops the work (the API shutting down, not the phone's request); <paramref name="dropped"/> is the phone's
+        /// request going away, which only ends a wait: for the reader's turn, or for a twin request's read to finish. Once the reader has the picture the
+        /// read is finished and kept whatever the phone does.
+        /// </summary>
+        public async Task<Result<ShelfReadAnswer>> HandleAsync(Command command, CancellationToken cancellationToken, CancellationToken dropped = default)
         {
             var userId = currentUser.UserId
                 ?? throw new InvalidOperationException("ReadShelfSnap needs a signed-in caller; the endpoint requires authorization.");
@@ -90,9 +96,39 @@ public static class ReadShelfSnap
                 return await RowsOfAsync(session, snap, cancellationToken);
             }
 
-            // The reader does one picture at a time. Whoever leaves this block (an answer, a dropped request) frees it.
+            // A twin of this request may be reading the snap right now (the phone asked again after a drop): wait for it, then answer from what it stored.
+            while (!underWay.TryBegin(snap.Id, out var running))
+            {
+                await running.WaitAsync(dropped);
+                await db.ScanSnaps.Entry(snap).ReloadAsync(cancellationToken);
+                if (snap.ServerReadAt is not null)
+                {
+                    return await RowsOfAsync(session, snap, cancellationToken);
+                }
+            }
+
+            try
+            {
+                return await ReadAndKeepAsync(session, snap, command, userId, dropped, cancellationToken);
+            }
+            finally
+            {
+                underWay.End(snap.Id);
+            }
+        }
+
+        private async Task<Result<ShelfReadAnswer>> ReadAndKeepAsync(
+            ScanSession session, ScanSnap snap, Command command, Guid userId, CancellationToken dropped, CancellationToken cancellationToken)
+        {
+            // The reader does one picture at a time. Whoever leaves this block (an answer, a failure) frees it. Only the wait for the turn
+            // gives up when the phone goes away; a read the reader has started is finished (#873).
             ShelfReadResult read;
-            var turn = await gate.EnterAsync(cancellationToken);
+            IDisposable? turn;
+            using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, dropped))
+            {
+                turn = await gate.EnterAsync(waiting.Token);
+            }
+
             if (turn is null)
             {
                 return ShelfReadErrors.ReaderBusy;

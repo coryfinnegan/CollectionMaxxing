@@ -11,6 +11,8 @@ export interface ReaderWarmer {
   opened(): void;
   /** The scanner went away (another tab, the app in the background, closed). */
   closed(): void;
+  /** The app came back to the front, signed in (#873). Warms the reader when the server reads shelves and it was not warmed within the floor. */
+  foregrounded(): void;
 }
 
 export interface ReaderWarmerDeps {
@@ -23,19 +25,33 @@ export interface ReaderWarmerDeps {
 
 export function createReaderWarmer({ enabled, send, now }: ReaderWarmerDeps): ReaderWarmer {
   let warmedYet = false;
+  let warmedAt = 0;
   let showing = 0; // scanner screens showing now: the Scan tab and the modal may overlap
   let closedAt: number | undefined;
+  const warm = () => {
+    warmedYet = true;
+    warmedAt = now();
+    void Promise.resolve(send()).catch(() => undefined);
+  };
   return {
     opened() {
       const away = showing === 0 && closedAt !== undefined ? now() - closedAt : 0;
       showing += 1;
       try {
         if (!enabled()) return;
-        if (warmedYet && away < WARM_AGAIN_AFTER_MS) return;
-        warmedYet = true;
-        void Promise.resolve(send()).catch(() => undefined);
+        if (warmedYet && (away < WARM_AGAIN_AFTER_MS || now() - warmedAt < WARM_AGAIN_AFTER_MS)) return; // warmed lately, by the scanner or by the app coming forward
+        warm();
       } catch {
         // A throw while reading the config or starting the call is as unimportant as a failure of the call: the camera never hears of it.
+      }
+    },
+    foregrounded() {
+      try {
+        if (!enabled()) return;
+        if (warmedYet && now() - warmedAt < WARM_AGAIN_AFTER_MS) return;
+        warm();
+      } catch {
+        // As above: nothing about the warm-up reaches the person.
       }
     },
     closed() {
