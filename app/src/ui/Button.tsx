@@ -15,12 +15,21 @@ type ButtonProps = Omit<PressableProps, 'children'> & {
   busy?: boolean;
   /** Commits (save, add, delete) buzz with weight; the default is a light tap. */
   haptic?: PressHaptic;
+  /**
+   * An object style lands on the outer wrapper, so it is for layout only (flex, width, margin, a minimum height): `flex: 1` then sizes
+   * the whole button. Padding, background or anything painted must be passed as a function (`() => ({ ... })`): a function style
+   * stays on the pressable itself.
+   */
+  style?: PressableProps['style'];
 };
 
 export function Button({ label, variant = 'primary', busy = false, disabled, style, haptic = 'tap', onPress, onPressIn, onPressOut, ...rest }: ButtonProps) {
   const { theme } = useUnistyles();
   const press = usePressFeedback(haptic);
   const isDisabled = disabled || busy;
+  // An object style goes on the outer wrapper (layout: flex, width, margin); a function style stays on the pressable (paint: padding,
+  // background). The pressable fills the wrapper.
+  const outerStyle = typeof style === 'function' ? null : style;
   const textColor =
     variant === 'primary'
       ? theme.colors.onAccent
@@ -30,7 +39,7 @@ export function Button({ label, variant = 'primary', busy = false, disabled, sty
           ? theme.fixed.white
           : theme.colors.ink;
   return (
-    <Animated.View style={press.style}>
+    <Animated.View style={[press.style, outerStyle]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
@@ -55,7 +64,7 @@ export function Button({ label, variant = 'primary', busy = false, disabled, sty
         }}
         style={(state) => [
           styles.button({ variant, disabled: isDisabled, pressed: state.pressed }),
-          typeof style === 'function' ? style(state) : style,
+          typeof style === 'function' ? style(state) : null,
         ]}
       >
         {busy ? <ActivityIndicator color={textColor} /> : null}
@@ -70,6 +79,7 @@ export function Button({ label, variant = 'primary', busy = false, disabled, sty
 const styles = StyleSheet.create((theme) => ({
   button: ({ variant, disabled, pressed }: { variant: ButtonVariant; disabled: boolean; pressed: boolean }) => ({
     minHeight: 44,
+    flexGrow: 1,
     paddingHorizontal: theme.spacing.lg,
     borderRadius: theme.radius.md,
     borderWidth: 1,

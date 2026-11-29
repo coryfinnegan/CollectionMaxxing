@@ -20,6 +20,7 @@ import { motionMs } from '@/ui/motion';
 import {
   aheadOf,
   answerWalk,
+  captionFor,
   confident,
   currentOf,
   emptyWalk,
@@ -27,6 +28,7 @@ import {
   orderRows,
   progressLabel,
   progressOf,
+  rememberPhotos,
   shelfPosition,
   stillReadingLine,
   undoWalk,
@@ -59,9 +61,10 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
 
   const places = useMemo(() => {
     const out: Record<string, Place | null> = {};
-    for (const c of [...review.list, ...Object.values(cardsSkipped)]) out[c.id] = placeOf(c, { snaps, stored });
+    // Rows the person skipped stay placed, so the walk still knows which photo each answered card came from (the caption).
+    for (const c of [...review.list, ...Object.values(cardsSkipped), ...review.skipped.map((r) => r.candidate)]) out[c.id] = placeOf(c, { snaps, stored });
     return out;
-  }, [review.list, cardsSkipped, snaps, stored]);
+  }, [review.list, review.skipped, cardsSkipped, snaps, stored]);
   const find = (id: string): CandidateDto | undefined => byId[id] ?? cardsSkipped[id] ?? review.skipped.find((r) => r.candidate.id === id)?.candidate;
   const exists = (id: string) => !!byId[id] || !!cardsSkipped[id];
 
@@ -82,6 +85,10 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
   useEffect(() => {
     if (current && current !== walk.place) updateWalk((w) => ({ ...w, place: current }));
   }, [current, walk.place, updateWalk]);
+  // Each card's photo is noted in the walk while it is known: a row's receipt goes once it is answered.
+  useEffect(() => {
+    if (rememberPhotos(walk, places) !== walk) updateWalk((w) => rememberPhotos(w, places));
+  }, [walk, places, updateWalk]);
   const reachedEnd = !current && !review.loading;
   useEffect(() => {
     // Nothing to review (or the scan was just added) is not the end of a walk: no walk is saved for it.
@@ -101,6 +108,12 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
   const checkWalk = checking ? joinWalk(checking.walk, checkIds) : null;
   // A check walk with nothing left is over: the end shows again.
   const checkCurrent = checkWalk ? currentOf(checkWalk, (id) => checkSet.has(id), exists) : null;
+  // Like the main walk, a check walk keeps what it has joined and the card on screen: a row that arrives later (a newer photo's) is
+  // placed among the cards not yet seen, never in front of the card the person is on.
+  if (checking && checkWalk) {
+    const shown = currentOf(checkWalk, (id) => checkSet.has(id), exists);
+    if (checkWalk !== checking.walk || (shown && shown !== checkWalk.place)) setChecking({ ...checking, walk: { ...checkWalk, place: shown ?? checkWalk.place } });
+  }
 
   // Photos the server is still reading for this scan: their finds join the end of the walk.
   const reading = stillReadingLine(
@@ -108,13 +121,18 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
   );
 
   const photos = useMemo(() => {
-    const seen = new Map<string, number>();
+    // In the order the walk visits them: the photo taken last is Photo 1.
+    const seen = new Set<string>();
     for (const id of walk.order) {
       const place = places[id];
-      if (place?.still && !seen.has(place.snapId)) seen.set(place.snapId, place.takenAt);
+      if (place?.still) seen.add(place.snapId);
     }
-    return [...seen.entries()].sort((a, b) => a[1] - b[1]).map(([snapId]) => snapId);
+    return [...seen];
   }, [walk.order, places]);
+
+  // The photo of every card the walk knows, answered ones included (see rememberPhotos), and when the walk opened.
+  const known = { ...walk.seen, ...Object.fromEntries(Object.entries(places).filter(([, p]) => !!p)) };
+  const [now] = useState(() => Date.now());
 
   const modelOf = (c: CandidateDto, kind: WalkKind): CardModel => {
     const place = places[c.id] ?? null;
@@ -138,6 +156,7 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
       initialIndex,
       serverSkipped: !byId[c.id] && !!cardsSkipped[c.id],
       position: shelfPosition(c, [...review.list, ...Object.values(cardsSkipped)], places),
+      from: kind === 'needs' ? captionFor(c.id, walk.order, known, now) : null,
       photo: photos.length > 1 && photoIndex >= 0 ? { index: photoIndex + 1, count: photos.length } : null,
       cropUri: place?.cropUri ?? pairCropUri(c, thumb),
       ...(thumb ? { localThumb: thumb } : {}),

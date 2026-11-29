@@ -1,5 +1,5 @@
 // Review one at a time (#833) on a phone-width screen, end to end against the mock API: the cards that need you, lit on your own
-// shelf photo with a large cover; Add this, Not this one, Fix it and Undo; the move to the next card; the end with its one Add.
+// shelf photo with a large cover; Add this, Skip, Fix it and Undo; the move to the next card; the end with its one Add.
 import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
 import { HttpResponse, http } from 'msw';
 import { AccessibilityInfo, StyleSheet, useWindowDimensions } from 'react-native';
@@ -22,6 +22,7 @@ import { makeQueryClient, renderWithProviders } from '@/test/render';
 import { createProvisionalOutbox, setProvisionalOutbox } from './provisionals';
 import { ReviewScreen } from './ReviewScreen';
 import { ANSWER_LOCK_MS } from './ReviewWalk';
+import { BAND_HEIGHT } from './placement';
 import { candidate, release } from './testData';
 import { createWalkStore, getWalkStore, setWalkStore } from './walkStore';
 
@@ -180,6 +181,13 @@ describe('the photo', () => {
     expect(await screen.findByTestId('walk-band')).toBeTruthy();
     expect(screen.queryByTestId('walk-box')).toBeNull();
     expect(screen.getByText("Found in this photo. The server didn't mark where.")).toBeTruthy();
+    // The photo fills the band (center cropped): it is at least as large as the band both ways, so no bars show beside it.
+    const layer = screen.getByTestId('walk-band').children[0] as unknown as { props: { style: object } };
+    const image = StyleSheet.flatten(layer.props.style) as { width: number; height: number; left: number; top: number };
+    expect(image.width).toBeGreaterThanOrEqual(390);
+    expect(image.height).toBeGreaterThanOrEqual(BAND_HEIGHT);
+    expect(image.left).toBeLessThanOrEqual(0);
+    expect(image.top).toBeLessThanOrEqual(0);
   });
 
   it('shows no band when the still is gone, or when no photo is known', async () => {
@@ -215,20 +223,30 @@ describe('the photo', () => {
 });
 
 describe('the match', () => {
-  it('draws the cover large', async () => {
+  it('centers the cover at about 55% of the width when there is no photo band', async () => {
     seed([pick()]);
     await open();
     const cover = await screen.findByLabelText('Cover of Alien');
-    expect(StyleSheet.flatten(cover.props.style)).toEqual(expect.objectContaining({ width: 160, height: 240 }));
+    // 390 wide, 16 pt gutters: 358 * 0.55, under the 220 cap.
+    expect(StyleSheet.flatten(cover.props.style)).toEqual(expect.objectContaining({ width: 197, height: 296 }));
   });
 
-  it('puts the spine strip in place of a missing cover, never an empty frame', async () => {
+  it('draws the cover 120 wide beside its facts under a photo band', async () => {
+    const row = pick();
+    seed([row]);
+    seedPhoto([{ row, box: spine(0.4) }]);
+    await open();
+    const cover = await screen.findByLabelText('Cover of Alien');
+    expect(StyleSheet.flatten(cover.props.style)).toEqual(expect.objectContaining({ width: 120, height: 180 }));
+  });
+
+  it('shows the spine strip and the title tile for a missing cover, never an empty frame', async () => {
     const row = serverRead('Emma', 2);
     seed([row]);
     seedPhoto([{ row, box: spine(0.4) }]);
     await open();
     await match();
-    expect(screen.queryByTestId('match-cover')).toBeNull();
+    expect(screen.getByTestId('match-cover')).toBeTruthy();
     expect(screen.queryByTestId('match-own-picture')).toBeNull();
     expect(screen.getByTestId('spine-strip')).toBeTruthy();
   });
@@ -242,36 +260,84 @@ describe('the match', () => {
     expect(screen.getByText('Your photo')).toBeTruthy();
   });
 
-  it('flips between matches with a swipe and stages the pick; it never adds or skips', async () => {
+  it('lists the other matches under the one on screen, and tapping one stages that pick; it never adds or skips', async () => {
     const row = pick();
     seed([row, confident()]);
     await open();
-    const reel = await match();
-    expect(reel.props.accessibilityLabel).toMatch(/^Match 1 of 2: Alien/);
+    expect((await match()).props.accessibilityLabel).toBe('Alien, 1979, DVD');
+    expect(screen.getByText('Other matches')).toBeTruthy();
+    expect(screen.queryByText(/^Match \d of \d/)).toBeNull();
     await act(async () => {
-      fireEvent(reel, 'layout', { nativeEvent: { layout: { width: 300, height: 260, x: 0, y: 0 } } });
+      fireEvent.press(screen.getByLabelText('Show Aliens'));
     });
-    await act(async () => {
-      fireEvent.scroll(screen.getByTestId('match-pages'), { nativeEvent: { contentOffset: { x: 300, y: 0 }, layoutMeasurement: { width: 300, height: 260 }, contentSize: { width: 600, height: 260 } } });
-    });
-    expect((await match()).props.accessibilityLabel).toMatch(/^Match 2 of 2: Aliens/);
+    expect((await match()).props.accessibilityLabel).toBe('Aliens, 1986, DVD');
     expect(onServer(row.id).decision).toBe('undecided');
     expect(onServer(row.id).resolution).toBe('ambiguous');
-    // Staged, not added: the same card is still on screen and Add this names the swiped-to match.
+    // Staged, not added: the same card is still on screen, the first match moved down, and Add this names the new one.
+    expect(screen.getByLabelText('Show Alien')).toBeTruthy();
     expect(screen.getByLabelText('Add this: Aliens')).toBeTruthy();
     await press('Add this: Aliens');
     await waitFor(() => expect(onServer(row.id).release?.title).toBe('Aliens'));
   });
 
-  it('turns the match for VoiceOver: increment shows the next one', async () => {
-    seed([pick()]);
+  it('reaches every other match as a button, and shows at most two of them', async () => {
+    const three = [...alien, release(13, 'Alien 3', { year: 1992 }), release(14, 'Alien Resurrection', { year: 1997 })];
+    seed([candidate({ resolution: 'ambiguous', release: three[0], alternatives: three as never })]);
     await open();
-    const reel = await match();
-    expect(reel.props.accessibilityRole).toBe('adjustable');
-    await act(async () => {
-      fireEvent(reel, 'accessibilityAction', { nativeEvent: { actionName: 'increment' } });
-    });
-    expect((await match()).props.accessibilityLabel).toMatch(/^Match 2 of 2: Aliens/);
+    await match();
+    expect(screen.getByRole('button', { name: 'Show Aliens' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Show Alien 3' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Show Alien Resurrection' })).toBeNull();
+  });
+
+  it('shows no Other matches when there is only one match', async () => {
+    seed([serverRead('Emma', 2)]);
+    await open();
+    await match();
+    expect(screen.queryByText('Other matches')).toBeNull();
+  });
+
+  it('wraps a long title inside a column with a real width, and cuts it at three lines', async () => {
+    const title = 'The Extraordinarily Long and Winding Title of a Book That Would Run Straight Off the Edge of a Phone Screen';
+    const row = serverRead(title, 2, { release: release(2, title, { format: 'paperback', creators: ['A. Very Long Author Name', 'Another Contributor', 'A Third One'] as never }) });
+    seed([row]);
+    seedPhoto([{ row, box: spine(0.4) }]);
+    await open();
+    await match();
+    const facts = StyleSheet.flatten(screen.getByTestId('match-facts').props.style);
+    expect(facts.flex).toBe(1);
+    expect(facts.minWidth).toBe(0);
+    expect(screen.getByText(title).props.numberOfLines).toBe(3);
+    expect(screen.getByText(/A\. Very Long Author Name/).props.numberOfLines).toBe(2);
+    expect(screen.getByText(/A\. Very Long Author Name/).props.ellipsizeMode ?? 'tail').toBe('tail');
+  });
+
+  it('leaves an unknown format out of the facts, and the dot with it', async () => {
+    seed([serverRead('Emma', 2, { release: release(2, 'Emma', { format: 'unknown', year: 2000 }) })]);
+    await open();
+    expect((await match()).props.accessibilityLabel).toBe('Emma, 2000');
+    expect(screen.getByText('2000')).toBeTruthy();
+    expect(screen.queryByText(/Unknown/)).toBeNull();
+  });
+
+  it('shows a title tile where a match has no cover', async () => {
+    const row = serverRead('Emma', 2);
+    seed([row]);
+    seedPhoto([{ row, box: spine(0.4) }]);
+    await open();
+    await match();
+    expect(screen.getByTestId('match-cover')).toBeTruthy();
+  });
+
+  it('shows the progress at the left and Undo at the right, with no dot between', async () => {
+    const a = serverRead('Emma', 2);
+    seed([a, serverRead('Persuasion', 3)]);
+    await open();
+    await press('Add this: Emma');
+    await onCard(/^Persuasion/);
+    expect(screen.getByText('2 of 2')).toBeTruthy();
+    expect(screen.queryByText('·')).toBeNull();
+    expect(screen.getByLabelText('Undo the last answer')).toBeTruthy();
   });
 });
 
@@ -296,16 +362,53 @@ describe('the answers', () => {
     expect(onServer(row.id).decision).toBe('undecided');
   });
 
-  it('skips with Not this one, and the row can be put back', async () => {
+  it('skips with Skip, and the row can be put back', async () => {
     const row = serverRead('Emma', 2);
     seed([row, confident()]);
     await open();
-    await press('Not this one: Emma');
+    // The button reads "Skip", not only its accessibility label.
+    expect(await screen.findByText('Skip')).toBeTruthy();
+    await press('Skip: Emma');
     await waitFor(() => expect(onServer(row.id).decision).toBe('rejected'));
     expect(await screen.findByText('Skipped · 1')).toBeTruthy();
     await press('1 item skipped. Show it');
     expect(screen.getByText('You skipped it')).toBeTruthy();
     expect(screen.getByLabelText('Put back Emma')).toBeTruthy();
+  });
+
+  it('hides the answers while Fix it is open, and has it closed when the walk comes back to that card', async () => {
+    const a = serverRead('Emma', 2);
+    const b = serverRead('Persuasion', 3);
+    seed([a, b]);
+    await open();
+    await press('Add this: Emma');
+    await onCard(/^Persuasion/);
+    await press('Fix Persuasion');
+    expect(await screen.findByRole('header', { name: 'Fix it' })).toBeTruthy();
+    expect(screen.queryByLabelText('Add this: Persuasion')).toBeNull();
+    expect(screen.queryByLabelText('Skip: Persuasion')).toBeNull();
+    // Undo goes back to Emma with Fix it still open on Persuasion; answering Emma again comes forward to Persuasion with it closed.
+    await press('Undo the last answer');
+    await onCard(/^Emma/);
+    expect(screen.queryByRole('header', { name: 'Fix it' })).toBeNull();
+    await press('Add this: Emma');
+    await onCard(/^Persuasion/);
+    expect(screen.queryByRole('header', { name: 'Fix it' })).toBeNull();
+    expect(screen.getByLabelText('Add this: Persuasion')).toBeTruthy();
+  });
+
+  it('skips an owned row without rejecting it on the server: it is left out of the add, as Leave it was', async () => {
+    const heat = owned();
+    seed([serverRead('Emma', 2), heat]);
+    await open();
+    await press('Add this: Emma');
+    expect(await screen.findByText('1 you own. Not added.')).toBeTruthy();
+    await press('Check the 1 you own');
+    expect(await screen.findByText('Skip')).toBeTruthy();
+    await press('Skip: Heat');
+    expect(await screen.findByText("That's everything that needed you.")).toBeTruthy();
+    expect(onServer(heat.id).decision).toBe('undecided');
+    expect(screen.queryByText(/^Skipped · /)).toBeNull();
   });
 
   it('opens the search and the extras with Fix it', async () => {
@@ -337,7 +440,7 @@ describe('the answers', () => {
     await press('Add this: Emma');
     await waitFor(() => expect(onServer(a.id).decision).toBe('accepted'));
     await onCard(/^Persuasion/);
-    await press('Not this one: Persuasion');
+    await press('Skip: Persuasion');
     await waitFor(() => expect(onServer(b.id).decision).toBe('rejected'));
     expect(await screen.findByLabelText('Add 2 items')).toBeTruthy();
     // Undo the skip: its PATCH puts the row back.
@@ -389,8 +492,164 @@ describe('the answers', () => {
     await open();
     expect(await screen.findByText('2 of 2')).toBeTruthy();
     expect((await match()).props.accessibilityLabel).toMatch(/^Persuasion/);
-    await press('Not this one: Persuasion');
+    await press('Skip: Persuasion');
     expect(await screen.findByLabelText('Add 1 item')).toBeTruthy();
+  });
+});
+
+describe('the newest photo first (#874)', () => {
+  const WEEK = 7 * 24 * 60 * 60 * 1000;
+  /** Two photos a week apart: the old one holds Emma and Persuasion, the new one Sanditon. Photos are seeded without a still. */
+  const twoPhotos = () => {
+    const emma = serverRead('Emma', 2);
+    const persuasion = serverRead('Persuasion', 3);
+    const sanditon = serverRead('Sanditon', 4);
+    seed([emma, persuasion, sanditon]);
+    seedPhoto([{ row: emma }, { row: persuasion }], { still: false, snapId: 'old', createdAt: Date.now() - WEEK });
+    seedPhoto([{ row: sanditon }], { still: false, snapId: 'new', createdAt: Date.now() });
+    return { emma, persuasion, sanditon };
+  };
+  const FROM = /^From /;
+
+  it('walks the photo taken last first, and says where the older photo begins on its first card only', async () => {
+    twoPhotos();
+    await open();
+    await onCard(/^Sanditon/);
+    expect(screen.getByText('1 of 3')).toBeTruthy();
+    expect(screen.queryByText(FROM)).toBeNull();
+    await press('Skip: Sanditon');
+    await onCard(/^Emma/);
+    expect(screen.getByText('2 of 3')).toBeTruthy();
+    expect(screen.getByText(FROM)).toBeTruthy();
+    await press('Skip: Emma');
+    await onCard(/^Persuasion/);
+    expect(screen.getByText('3 of 3')).toBeTruthy();
+    expect(screen.queryByText(FROM)).toBeNull();
+  });
+
+  it('steps back across the boundary with Undo, the caption going and coming with its card', async () => {
+    twoPhotos();
+    await open();
+    await onCard(/^Sanditon/);
+    await press('Skip: Sanditon');
+    await onCard(/^Emma/);
+    expect(screen.getByText(FROM)).toBeTruthy();
+    await press('Undo the last answer');
+    await onCard(/^Sanditon/);
+    expect(screen.queryByText(FROM)).toBeNull();
+    expect(screen.getByText('1 of 3')).toBeTruthy();
+    await press('Skip: Sanditon');
+    await onCard(/^Emma/);
+    expect(screen.getByText(FROM)).toBeTruthy();
+    expect(screen.getByText('2 of 3')).toBeTruthy();
+  });
+
+  it('keeps the card a walk was left on when a newer photo arrives, and walks the new photo next', async () => {
+    const emma = serverRead('Emma', 2);
+    const persuasion = serverRead('Persuasion', 3);
+    seed([emma, persuasion]);
+    seedPhoto([{ row: emma }, { row: persuasion }], { still: false, snapId: 'old', createdAt: Date.now() - WEEK });
+    // What a killed app left on the phone: Emma answered, Persuasion on screen.
+    const storage = new MemoryKeyValueStore();
+    createWalkStore({ storage }).getState().update(SESSION, () => ({ order: [emma.id, persuasion.id], stack: [{ id: emma.id, kind: 'skipped' }], place: persuasion.id, ended: false }));
+    setWalkStore(createWalkStore({ storage }));
+    await open();
+    await onCard(/^Persuasion/);
+    expect(screen.getByText('2 of 2')).toBeTruthy();
+    // A newer photo's row arrives: the card on screen does not move, and the count takes it in.
+    const sanditon = serverRead('Sanditon', 4);
+    await act(async () => {
+      getPipelineStore().getState().addSnap({
+        snapId: 'new',
+        libraryId: MOCK_LIBRARY_ID,
+        trigger: 'shutter',
+        createdAt: Date.now(),
+        thumbUri: 'file:///thumb.jpg',
+        phase: 'read',
+        sent: true,
+        sessionId: SESSION,
+        items: [{ localId: 'new-0', text: 't', title: 't', payload: { localId: 'new-0' } as never, candidateId: sanditon.id }],
+        unreadableCount: 0,
+      });
+      useCardsStore.getState().merge([sanditon], { announce: false });
+    });
+    expect(await screen.findByText('2 of 3')).toBeTruthy();
+    expect((await match()).props.accessibilityLabel).toMatch(/^Persuasion/);
+    await press('Skip: Persuasion');
+    await onCard(/^Sanditon/);
+    expect(screen.getByText('3 of 3')).toBeTruthy();
+  });
+
+  /** A newer photo's row arrives while the walk is open: the phone's receipt names it, and the server's row joins the cards. */
+  const arrive = async (row: CandidateDto, snapId = 'new') => {
+    await act(async () => {
+      getPipelineStore().getState().addSnap({
+        snapId,
+        libraryId: MOCK_LIBRARY_ID,
+        trigger: 'shutter',
+        createdAt: Date.now(),
+        thumbUri: 'file:///thumb.jpg',
+        phase: 'read',
+        sent: true,
+        sessionId: SESSION,
+        items: [{ localId: `${snapId}-0`, text: 't', title: 't', payload: { localId: `${snapId}-0` } as never, candidateId: row.id }],
+        unreadableCount: 0,
+      });
+      scanMock.sessions.get(SESSION)!.candidates.push(row);
+      useCardsStore.getState().merge([row], { announce: false });
+    });
+  };
+  const oldPhoto = () => {
+    const emma = serverRead('Emma', 2);
+    const persuasion = serverRead('Persuasion', 3);
+    const sanditon = serverRead('Sanditon', 5);
+    seed([emma, persuasion, sanditon]);
+    seedPhoto([{ row: emma }, { row: persuasion }, { row: sanditon }], { still: false, snapId: 'old', createdAt: Date.now() - WEEK });
+  };
+
+  it('walks a photo that arrives while other cards are unseen right after the card on screen', async () => {
+    oldPhoto();
+    await open();
+    await onCard(/^Emma/);
+    await arrive(serverRead('Northanger', 4));
+    expect(await screen.findByText('1 of 4')).toBeTruthy();
+    await press('Skip: Emma');
+    await onCard(/^Northanger/);
+    expect(screen.getByText('2 of 4')).toBeTruthy();
+  });
+
+  it('puts the caption back on the first card to return to an older photo that a newer one split', async () => {
+    oldPhoto();
+    await open();
+    await onCard(/^Emma/);
+    expect(screen.getByText(FROM)).toBeTruthy();
+    await press('Skip: Emma');
+    await onCard(/^Persuasion/);
+    expect(screen.queryByText(FROM)).toBeNull();
+    await arrive(serverRead('Northanger', 4));
+    await press('Skip: Persuasion');
+    await onCard(/^Northanger/);
+    expect(screen.queryByText(FROM)).toBeNull();
+    await press('Skip: Northanger');
+    await onCard(/^Sanditon/);
+    expect(screen.getByText(FROM)).toBeTruthy();
+  });
+
+  it('keeps the card of a Check them walk on screen when a newer photo adds a matched row', async () => {
+    const dune = confident('Dune', 1);
+    const heat = confident('Heat', 3);
+    seed([dune, heat]);
+    seedPhoto([{ row: dune }, { row: heat }], { still: false, snapId: 'old', createdAt: Date.now() - WEEK });
+    await open();
+    await press('Check the 2 matched by themselves');
+    expect(await screen.findByText('1 of 2')).toBeTruthy();
+    await onCard(/^Dune/);
+    await arrive(confident('Alien', 4));
+    expect(await screen.findByText('1 of 3')).toBeTruthy();
+    expect((await match()).props.accessibilityLabel).toMatch(/^Dune/);
+    await press('Skip: Dune');
+    await onCard(/^Alien/);
+    expect(screen.getByText('2 of 3')).toBeTruthy();
   });
 });
 
@@ -491,7 +750,7 @@ describe('the end', () => {
     await open();
     await press('Check the 2 matched by themselves');
     expect(await screen.findByText('1 of 2')).toBeTruthy();
-    await press('Not this one: Dune');
+    await press('Skip: Dune');
     expect(await screen.findByText('2 of 2')).toBeTruthy();
     await onCard(/^Heat/);
     await press('Add this: Heat');
@@ -521,7 +780,7 @@ describe('the end', () => {
     seed([confident('Dune', 1), serverRead('Emma', 2)]);
     await open();
     await match();
-    await press('Not this one: Emma');
+    await press('Skip: Emma');
     await press('See all 1');
     expect(await screen.findByText('Ready · 1')).toBeTruthy();
     await press('Back to one at a time');
@@ -577,7 +836,7 @@ describe('motion and access', () => {
       fireEvent.press(screen.getByLabelText('Add this: Emma'));
     });
     expect(screen.getByLabelText('Add this: Emma').props.accessibilityState).toEqual(expect.objectContaining({ disabled: true }));
-    expect(screen.getByLabelText('Not this one: Emma').props.accessibilityState).toEqual(expect.objectContaining({ disabled: true }));
+    expect(screen.getByLabelText('Skip: Emma').props.accessibilityState).toEqual(expect.objectContaining({ disabled: true }));
     await onCard(/^Persuasion/);
     expect(onServer(b.id).decision).toBe('undecided');
   });
