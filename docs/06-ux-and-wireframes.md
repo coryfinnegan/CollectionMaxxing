@@ -143,6 +143,7 @@ This follows the Flippr scanner from the reel you shared: aim, get an instant **
 - **Result cards**, newest first. Each card has the artwork, the title, the format or platform, and either **"You own 1"** (with two short haptic taps) or **+ Add** / **Wishlist**. **+ Add** adds that one item right away; otherwise everything waits for Review. Tap a card for its detail (M4).
 - **Status bar:** "17 items · 2 processing". **Review ›** batch-adds the lot. Pull the bar up for the full receipt list: swipe to remove, +1 for a second copy, QUEUED while offline.
 - **Photos:** import shelf pictures you've already taken, several at once.
+- **After a shutter snap of a shelf, your photo stays on screen** in the camera's place, each spine found so far outlined in amber. One line under it says where the read is: "Reading the shelf…", then "About 12 found" while it is still coming in, then "12 found". Two buttons work from the first moment: **Keep scanning** puts the camera back, and **Review** (with the scan's count) opens Review. Auto-snap and barcode reads pause while the photo is held. A phone row with no box is counted but not outlined.
 - Closing the scanner with unreviewed items asks **Review**, **Keep for later** or **Discard**. At a thrift store: scan, read the cards, close, Discard.
 - Loose carts use **your photo as the cover** by default, because box art doesn't look like the cart on your shelf.
 
@@ -219,20 +220,22 @@ This follows the Flippr scanner from the reel you shared: aim, get an instant **
 │ ┌────────┐  Suddenly You             │
 │ │ cover  │  Lisa Kleypas             │
 │ │ 160 pt │  2001 · Paperback         │
-│ └────────┘  Match 1 of 2             │
+│ └────────┘                           │
+│ Other matches                        │
+│ [c] Suddenly You Now · Kleypas       │
 │ ──────────────────────────────────── │
 │ ┌──────────────────────────────────┐ │
 │ │            Add this              │ │
 │ └──────────────────────────────────┘ │
-│ [Not this one]   Fix it              │
+│ [Skip]           Fix it              │
 └──────────────────────────────────────┘
 ```
 
 - **Only the rows that need you are walked:** Pick one, Not found, and reads that are not sure enough to tick by themselves (every row from the server's shelf read is one). Confident rows wait on the end screen behind **Check them**.
 - **The photo band** shows your own photo zoomed onto the item: at least 48 pt wide with a few neighbours each side, an amber outline on all four sides, everything else dimmed, no bars. A row with no known place shows the whole photo and says "Found in this photo. The server didn't mark where." Under it, the spine is drawn upright so the title reads.
-- **The match** is a large cover with its facts. Swipe the cover for other matches ("Match 1 of 3"); a swipe never adds or skips. With no cover art the spine takes the space; with no photo either the card says "No photo for this one."
-- **Add this** tells the server at once (so a later server read cannot skip it), **Not this one** skips with Put back, **Fix it** opens the other matches and search, with the rest behind **More ways to fix**. **Undo** steps back one card. Answers are held for a moment after each tap, so a double tap cannot answer a card you have not seen.
-- **Order:** photos in the order taken; in a photo, one shelf at a time from the top, left to right, a stack top to bottom. Late rows from the server join the end: "Still reading 1 photo. Its finds join the end."
+- **The match** is a large cover with its facts. Other matches are listed under it as small rows under "Other matches"; tapping one shows it, and only **Add this** decides. With no cover art the spine takes the space; with no photo either the card says "No photo for this one."
+- **Add this** tells the server at once (so a later server read cannot skip it), **Skip** leaves the row out with Put back, **Fix it** opens the other matches and search, with the rest behind **More ways to fix**. The answers sit in one row pinned at the bottom: **Add this** (a row you own says **Add another copy**; a row with no match says **Search**) over **Skip** and **Fix it**. **Undo** steps back one card. Answers are held for a moment after each tap, so a double tap cannot answer a card you have not seen.
+- **Order:** photos newest first; in a photo, one shelf at a time from the top, left to right, a stack top to bottom. Where the walk comes to a photo from before today, its first card carries a line, "From 22 Nov" (the date in the phone's own format; the year is added for another year). Late rows from the server join the end: "Still reading 1 photo. Its finds join the end."
 - **The end screen:** "That's everything that needed you.", the counts ("25 matched by themselves. Check them", "3 you picked", "2 you own. Not added. Check them"), the skipped rows, Add to and Status, the one **Add 28 items** button, and **See all 33**. Add is never automatic.
 - The walk is saved per scan, so it survives the app being closed, and is wiped on sign-out. Tablet-width and wide windows keep the list (a layout rule, not a mode).
 
