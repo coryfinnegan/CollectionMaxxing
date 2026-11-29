@@ -215,7 +215,7 @@ describe('the photo', () => {
 });
 
 describe('the match', () => {
-  it('centres the cover at about 55% of the width when there is no photo band', async () => {
+  it('centers the cover at about 55% of the width when there is no photo band', async () => {
     seed([pick()]);
     await open();
     const cover = await screen.findByLabelText('Cover of Alien');

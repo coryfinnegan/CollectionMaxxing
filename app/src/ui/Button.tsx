@@ -17,7 +17,7 @@ type ButtonProps = Omit<PressableProps, 'children'> & {
   haptic?: PressHaptic;
 };
 
-/** The keys that place the button among its neighbours: they belong on the outer wrapper, so `flex: 1` sizes the whole button. */
+/** The keys that place the button among its neighbors: they belong on the outer wrapper, so `flex: 1` sizes the whole button. */
 const LAYOUT_KEYS = new Set([
   'flex', 'flexGrow', 'flexShrink', 'flexBasis', 'alignSelf', 'width', 'maxWidth', 'minWidth', 'position', 'top', 'left', 'right', 'bottom', 'zIndex',
   'margin', 'marginTop', 'marginBottom', 'marginLeft', 'marginRight', 'marginHorizontal', 'marginVertical', 'marginStart', 'marginEnd',

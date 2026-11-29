@@ -1,4 +1,4 @@
-// The match on a walk card (#833, #868): the cover with its facts beside it (or, with no photo band, the cover centred with the facts
+// The match on a walk card (#833, #868): the cover with its facts beside it (or, with no photo band, the cover centered with the facts
 // under it). The facts column has a real width, so a long title wraps. Other matches are listed under it as small rows; tapping one
 // makes it the match on screen. Choosing a match only stages it; it never adds or skips.
 // First: this module needs Unistyles configured before it runs (#305).
@@ -13,7 +13,7 @@ import { Cover, Text } from '@/ui';
 /** Cover width on the card; at the largest text sizes it drops and the facts go below it. */
 export const COVER_WIDTH = 120;
 export const COVER_WIDTH_LARGE_TEXT = 96;
-/** With no photo band the cover is centred: about this share of the width, at most the cap. */
+/** With no photo band the cover is centered: about this share of the width, at most the cap. */
 export const COVER_SHARE = 0.55;
 export const COVER_CAP = 220;
 /** The other matches shown under the one on screen. */
@@ -54,9 +54,9 @@ export const MatchReel = forwardRef<View, {
   ownPicture?: ReactNode;
   /** No cover and no picture at all: the card is the words, large, with what the phone read and why there is no picture. */
   bare?: Bare;
-  /** The card's inner width, for the centred cover when there is no photo band. */
+  /** The card's inner width, for the centered cover when there is no photo band. */
   width: number;
-  /** True when the photo band is above: the cover sits left of its facts. Without it the cover is centred and the facts sit under it. */
+  /** True when the photo band is above: the cover sits left of its facts. Without it the cover is centered and the facts sit under it. */
   banded: boolean;
   fontScale: number;
 }>(function MatchReel({ options, index, onIndex, ownPicture, bare, width, banded, fontScale }, ref) {

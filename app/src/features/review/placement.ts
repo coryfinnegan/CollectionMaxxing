@@ -79,7 +79,7 @@ const usable = (size: Size): boolean => Number.isFinite(size.width) && Number.is
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const round = (n: number) => Math.round(n * 100) / 100;
 
-/** The photo scaled to cover the frame and centred: what overflows is cropped, so no bars show. */
+/** The photo scaled to cover the frame and centered: what overflows is cropped, so no bars show. */
 function coverImage(frame: Size, image: Size): Placed {
   const scale = Math.max(frame.width / image.width, frame.height / image.height);
   const width = image.width * scale;
@@ -110,7 +110,7 @@ export interface BandView {
  * neighbors each side), never past 60% of the band (a flat stack, a cover). The still always covers the whole band: no bars. The
  * window is centered on the box and kept on the photo; a box at the photo's own edge moves the window just enough that its whole
  * outline shows. A box taller (or wider) than the band is cropped, and its outline is drawn round the part that shows, 4 pt in
- * from the band's edges, so all four edges always show. With no box, the photo fills the band, centre cropped (no bars).
+ * from the band's edges, so all four edges always show. With no box, the photo fills the band, center cropped (no bars).
  */
 export function bandView(still: Size, box: Rect | undefined, band: Size): BandView {
   // A still whose size is 0 or not a finite number (while the image loads) is the whole photo, filling the band: any
