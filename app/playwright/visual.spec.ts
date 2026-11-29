@@ -228,14 +228,14 @@ test.describe('visual', () => {
 
     test('review walk', async ({ page, open }) => {
       await openWalk(page, open);
-      await showMatch(page, 'Suddenly You', 0);
+      await showMatch(page, 'Suddenly You', 2001);
       await expectShot(page, 'review-walk');
     });
 
     test('review walk no cover', async ({ page, open }) => {
       await openWalk(page, open);
       // The engine preselected the 2003 edition, which has no art: the spine strip grows into the cover's place.
-      await expect(page.getByLabel(/^Match 2 of 2: Suddenly You/)).toBeVisible();
+      await expect(page.getByTestId('match-reel')).toHaveAttribute('aria-label', /^Suddenly You.*2003/);
       await expectShot(page, 'review-walk-nocover');
     });
 
@@ -243,10 +243,10 @@ test.describe('visual', () => {
       await openWalk(page, open);
       await page.getByRole('button', { name: 'Add this: Suddenly You' }).click();
       await expect(page.getByText('2 of 2', { exact: true })).toBeVisible();
-      await expect(page.getByRole('button', { name: /^Not this one: / })).toBeEnabled();
+      await expect(page.getByRole('button', { name: /^Skip: / })).toBeEnabled();
       // After an answer the answers hold for a moment (a double tap is one answer); this is the next, deliberate tap.
       await page.waitForTimeout(400);
-      await page.getByRole('button', { name: /^Not this one: / }).click();
+      await page.getByRole('button', { name: /^Skip: / }).click();
       await expect(page.getByText("That's everything that needed you.")).toBeVisible();
       await expect(page.getByText('1 matched by itself.')).toBeVisible();
       await expect(page.getByText('1 you picked.')).toBeVisible();
@@ -256,9 +256,23 @@ test.describe('visual', () => {
       await expectShot(page, 'review-walk-end');
     });
 
+    // The owner's first complaint (#868): a long title and creator line ran off the edge. The seed's words are swapped in the page for
+    // long ones (the seed is shared), so the picture proves the wrap: three lines for the title, two for the creators, cut with an ellipsis.
+    test('review walk long title', async ({ page, open }) => {
+      await openWalk(page, open);
+      await showMatch(page, 'Suddenly You', 2001);
+      await page.getByTestId('match-facts').evaluate((facts) => {
+        const [title, creators] = Array.from(facts.children) as HTMLElement[];
+        title!.textContent = 'The Extraordinarily Long and Winding Title of a Book That Would Run Straight Off the Edge of a Phone Screen and Then Keep Going';
+        creators!.textContent = 'Lisa Kleypas, Another Very Long Contributor Name, A Third Contributor With a Long Name, A Fourth Contributor';
+      });
+      await page.waitForTimeout(300);
+      await expectShot(page, 'review-walk-long-title');
+    });
+
     test('review walk wide shelf', async ({ page, open }) => {
       await openWalk(page, open, shelfSnap(WIDE_SHELF, WIDE_SPINES));
-      await showMatch(page, 'Suddenly You', 0);
+      await showMatch(page, 'Suddenly You', 2001);
       await expectShot(page, 'review-walk-wide-shelf');
     });
 
@@ -267,7 +281,7 @@ test.describe('visual', () => {
 
       test('review walk dark', async ({ page, open }) => {
         await openWalk(page, open);
-        await showMatch(page, 'Suddenly You', 0);
+        await showMatch(page, 'Suddenly You', 2001);
         await expectShot(page, 'review-walk-dark');
       });
     });
@@ -544,9 +558,10 @@ async function openWalk(page: Page, open: (path: string) => Promise<void>, snap 
   await page.waitForTimeout(600);
 }
 
-/** Pages the match reel to one match, as a swipe would. */
-async function showMatch(page: Page, title: string, index: number) {
-  await page.getByTestId('match-pages').evaluate((el, i) => el.scrollTo({ left: i * el.clientWidth, behavior: 'instant' as ScrollBehavior }), index);
-  await expect(page.getByLabel(new RegExp(`^Match ${index + 1} of \\d+: ${title}`))).toBeVisible();
+/** Makes the match of that year the one on screen, as a tap on its row under "Other matches" does. */
+async function showMatch(page: Page, title: string, year: number) {
+  const reel = page.getByTestId('match-reel');
+  if (!((await reel.getAttribute('aria-label')) ?? '').includes(String(year))) await page.getByRole('button', { name: `Show ${title}` }).click();
+  await expect(reel).toHaveAttribute('aria-label', new RegExp(`^${title}.*${year}`));
   await page.waitForTimeout(300);
 }
