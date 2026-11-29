@@ -4,6 +4,7 @@ using CollectionMaxxing.Application.Evals;
 using CollectionMaxxing.Application.Scanning.Identify;
 using CollectionMaxxing.Application.ShelfReading;
 using CollectionMaxxing.Domain.Catalog;
+using CollectionMaxxing.Domain.Catalog.Matching;
 using CollectionMaxxing.Domain.Common;
 using CollectionMaxxing.Domain.Scanning;
 using Microsoft.EntityFrameworkCore;
@@ -78,47 +79,51 @@ public class LateShelfRowReplayTests(ApiFixture api) : LateShelfRowTestBase(api)
             ("The Little Mermaid", "The Little Mermaid", 20),
         ];
 
-        // The server's reads, in order; the first-listed titles are what the reader printed, the release is the film they found.
-        (string ReadAs, string Best)[] server =
+        // The server's reads, in order, with the kind of what it found. The last five name a release a phone row already shows (the real read folded
+        // them into those rows): they are the same release object, so they are the same release.
+        (string ReadAs, string Best, WorkKind Kind)[] server =
         [
-            ("Plagemaster", "The Pagemaster"),
-            ("Walt Disney's FANTASIA", "Fantasia"),
-            ("Cats & Dogs", "Cats & Dogs"),
-            ("THE LION KING", "The Lion King"),
-            ("POCAHONTAS", "Pocahontas"),
-            ("THE LITTLE MERMAID", "The Little Mermaid"),
-            ("HONEY I SHRUNK THE KIDS", "Honey, I Shrunk the Kids"),
-            ("AN AMERICAN TAIL", "An American Tail"),
-            ("Belle's Magical World", "Belle's Magical World"),
-            ("The Rescuers Down Under", "The Rescuers Down Under"),
-            ("Adventures in Slumberland", "Adventures in Slumberland"),
-            ("Hunchback", "The Hunchback of Notre Dame"),
-            ("Aladdin", "Aladdin"),
-            ("Fievel Goes West", "Fievel Goes West"),
-            ("Cats Don't Dance", "Cats Don't Dance"),
-            ("Return of Jafar", "The Return of Jafar"),
+            ("Plagemaster", "The Pagemaster", WorkKind.Film),
+            ("Walt Disney's FANTASIA", "Fantasia", WorkKind.Film),
+            ("Cats & Dogs", "Cats & Dogs", WorkKind.Film),
+            ("THE LION KING", "The Lion King", WorkKind.Film),
+            ("POCAHONTAS", "Pocahontas", WorkKind.Film),
+            ("THE LITTLE MERMAID", "The Little Mermaid", WorkKind.Film),
+            ("HONEY I SHRUNK THE KIDS", "Honey, I Shrunk the Kids", WorkKind.Film),
+            ("AN AMERICAN TAIL", "An American Tail", WorkKind.Film),
+            ("Belle's Magical World", "Belle's Magical World", WorkKind.Film),
+            ("The Rescuers Down Under", "The Rescuers Down Under", WorkKind.Film),
+            ("Adventures in Slumberland", "Adventures in Slumberland", WorkKind.Film),
+            ("Hunchback", "The Hunchback of Notre Dame", WorkKind.Film),
+            ("Aladdin", "Aladdin", WorkKind.Film),
+            ("Fievel Goes West", "Fievel goes west: an American tail [video].", WorkKind.Book),
+            ("Cats Don't Dance", "Cats Don't Dance", WorkKind.Film),
+            ("Return of Jafar", "The Return of Jafar", WorkKind.Book),
         ];
+
+        // 15 of the 24 phone rows were answered before the server's read (the five the read folds in among them); the other nine are answered by the job after it.
+        var late = new[] { "LION KING", "DOCAHONTAS", "WALT DiSNEY", "Adventures in Slumberland", "VAIT DiSNEY Home Video", "(ALT DiSNEY", "Cats & Dogs", "Pocahontas", "The Little Mermaid" };
 
         foreach (var (readAs, best, kind) in vision)
         {
             if (best is null)
             {
-                Catalog.AnswerNothing(readAs, held: true);
+                Catalog.AnswerNothing(readAs);
             }
             else
             {
-                Catalog.Answer(readAs, Known(best, kind), held: true);
+                Catalog.Answer(readAs, Known(best, kind));
             }
         }
 
         foreach (var (readAs, best, _) in model)
         {
-            Catalog.Answer(readAs, Known(best, WorkKind.Film), held: true);
+            Catalog.Answer(readAs, Known(best, WorkKind.Film));
         }
 
-        foreach (var (readAs, best) in server)
+        foreach (var (readAs, best, kind) in server)
         {
-            Catalog.Answer(readAs, Known(best, WorkKind.Film));
+            Catalog.Answer(readAs, Known(best, kind)); // a title the phone also read: the same answer
         }
 
         var (editor, sessionId) = await ArrangeAsync();
@@ -134,19 +139,23 @@ public class LateShelfRowReplayTests(ApiFixture api) : LateShelfRowTestBase(api)
             reads.Add(ModelRead(readAs, 0.02 + (tape * 0.045)));
         }
 
+        Catalog.Hold(late); // the catalogue is down for these reads while identify asks, and up again for the server's read and the jobs
         var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", [.. reads]);
         var phone = await RowsAsync(sessionId);
-        phone.Count(r => r.Resolution == CandidateResolution.Pending).ShouldBeGreaterThanOrEqualTo(20, "identify ran out of time for nearly every phone read: " + string.Join(", ", Catalog.Unmatched));
+        var pending = phone.Where(r => r.Resolution == CandidateResolution.Pending).Select(r => r.VisibleText!).Order().ToList();
+        pending.ShouldBe(late.Order().ToList(), "nine phone rows are Pending when the server reads the shelf, fifteen are answered");
+        Catalog.Release();
         Reader.Answer = _ => Found([.. server.Select(s => (s.ReadAs, ShelfItemKind.Film))]);
         (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
-        (await RowsAsync(sessionId)).Count(r => r.Source == CandidateSource.PictureServerModel).ShouldBeGreaterThanOrEqualTo(12, "the server read is added; a read the catalogue found nothing for has nothing to review");
+        var atTheRead = await RowsAsync(sessionId);
+        atTheRead.Count(r => r.Source == CandidateSource.PictureServerModel).ShouldBeGreaterThanOrEqualTo(15, "the whole read is saved (a read the catalogue found nothing for has nothing to review), the folded reads skipped as repeats");
+        atTheRead.Count(r => r.Source == CandidateSource.PictureServerModel && SkippedBy(r) == "repeat").ShouldBeGreaterThanOrEqualTo(5);
 
-        Catalog.Release();
         await RunJobsAsync();
 
         var rows = await RowsAsync(sessionId);
         rows.ShouldNotContain(r => r.Resolution == CandidateResolution.Pending, "the job answered every row");
-        var shown = rows.Where(r => SkippedBy(r) is null).Select(r => ReleaseTitleOf(r)!).Order().ToList();
+        var shown = rows.Where(r => SkippedBy(r) is null).Select(r => TitleNormalizer.Normalize(ReleaseTitleOf(r)!)).Order().ToList();
 
         // What the eval shows for the same finished answers: the server's items, then the Vision items the rule keeps.
         var serverRows = rows.Where(r => r.Source == CandidateSource.PictureServerModel).ToList();
@@ -165,14 +174,14 @@ public class LateShelfRowReplayTests(ApiFixture api) : LateShelfRowTestBase(api)
             new("s1", engine, null, "ok", [.. items.Select(row => GroundedOf(row, kindOfRelease))], 0, 1000, null, "nominal");
         var evalRow = EvalCombination.OfServerRead(
             [Photo(M3Gate.VisionEngine, visionRows), Photo(ServerEngines.Model, serverRows)], truths).Single();
-        var expected = evalRow.Items.Select(i => i.Best?.Title).Where(t => t is not null).Select(t => t!).Order().ToList();
+        var expected = evalRow.Items.Select(i => i.Best?.Title).Where(t => t is not null).Select(t => TitleNormalizer.Normalize(t!)).Order().ToList();
 
         shown.ShouldBe(expected, "the app shows the rows the eval shows\n" + string.Join("\n", rows.Select(r =>
             $"{r.Seq} {(r.Source == CandidateSource.PictureServerModel ? "S" : StoredRead.IsUnconfirmed(r.InferredJson) ? "M" : "V")} [{r.VisibleText}] -> {ReleaseTitleOf(r)} {r.Resolution} skip={SkippedBy(r)} why={ReasonOf(r)} box={r.BoxX}")));
         shown.Count.ShouldBeLessThan(phone.Count + serverRows.Count - 10, "far fewer than the 33 rows Review walked");
 
         // The server's rows that a phone row also read each took its place on the photo.
-        var lent = new[] { "The Lion King", "Pocahontas", "Cats Don't Dance", "Cats & Dogs", "Fantasia", "The Little Mermaid" };
+        var lent = new[] { "The Lion King", "Pocahontas", "The Little Mermaid" }; // the phone rows that answered late name them
         serverRows.Where(r => lent.Contains(ReleaseTitleOf(r))).ShouldAllBe(r => r.BoxX != null, "each lies where the phone read it: " + string.Join(", ", serverTitles));
     }
 

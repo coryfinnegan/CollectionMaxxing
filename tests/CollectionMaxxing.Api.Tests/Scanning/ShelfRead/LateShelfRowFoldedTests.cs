@@ -1,0 +1,267 @@
+using CollectionMaxxing.Api.Tests.Support;
+using CollectionMaxxing.Application.Catalog.Providers;
+using CollectionMaxxing.Application.ShelfReading;
+using CollectionMaxxing.Domain.Catalog;
+using CollectionMaxxing.Domain.Libraries;
+using CollectionMaxxing.Domain.Scanning;
+using Microsoft.EntityFrameworkCore;
+
+namespace CollectionMaxxing.Api.Tests.Scanning.ShelfRead;
+
+// The server's whole read is kept on the snap (a read a phone row stands in for is saved skipped as a repeat of that row), so a phone row that
+// answers late is settled against all of it: a row that stands in for a server read is never left out for want of that read (#871 review), a
+// stronger late read never leaves two cards or two items for one spine, auto-add follows the settle, and the kind pass is made for a late row.
+public class LateShelfRowFoldedTests(ApiFixture api) : LateShelfRowTestBase(api)
+{
+    private const string Harbor = "Quill Harbor Tides";
+    private const string Ember = "Ember Copper Letters";
+    private const string Zinnia = "ZINNIA COAST ALMANAC";
+    private const string Lantern = "Ashen Lantern Row";
+
+    private static readonly ProviderRelease HarborFilm = Film(Harbor, "f-harbor");
+    private static readonly ProviderRelease EmberBook = Book(Ember, "b-ember");
+    private static readonly ProviderRelease ZinniaFilm = Film("Zinnia Coast Almanac", "f-zinnia");
+    private static readonly ProviderRelease ZinniaBook = Book("Zinnia Coast Almanac", "b-zinnia");
+
+    private static Dictionary<string, object?> Full(string title, string? kind, string format, int year, double x)
+    {
+        var read = Boxed(Read(title: title, kind: kind, format: format, year: year), x);
+        return read;
+    }
+
+    private async Task<(HttpClient Editor, Guid SessionId, Guid LibraryId)> StartAsync(bool autoAdd)
+    {
+        var library = await CreateLibraryAsync();
+        var editor = As(library, LibraryRole.Editor);
+        var sessionId = autoAdd
+            ? await StartSessionAsync(editor, library.Id, new { autoCommitTiers = new[] { "T0", "T1" } })
+            : await StartSessionWithoutAutoCommitAsync(editor, library.Id);
+        return (editor, sessionId, library.Id);
+    }
+
+    private async Task ServerReadsAsync(HttpClient editor, Guid sessionId, Guid snap, params (string Title, ShelfItemKind Kind)[] items)
+    {
+        Reader.Answer = _ => Found(items);
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task A_phone_row_that_stands_in_for_a_server_read_is_not_left_out_when_another_row_answers_late()
+    {
+        Catalog.Answer(Harbor, HarborFilm);
+        Catalog.Answer(Ember, EmberBook);
+        Catalog.Answer(Zinnia, ZinniaFilm, held: true);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Boxed(Read(title: "EMBER COPPER LETTERS"), 0.1), Boxed(Read(title: Zinnia), 0.4));
+        var before = await RowsAsync(sessionId);
+        ReadAs(before, "EMBER COPPER LETTERS").Resolution.ShouldNotBe(CandidateResolution.Pending);
+        ReadAs(before, Zinnia).Resolution.ShouldBe(CandidateResolution.Pending);
+        await ServerReadsAsync(editor, sessionId, snap, (Harbor, ShelfItemKind.Film), (Ember, ShelfItemKind.Book));
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(ReadAs(rows, "EMBER COPPER LETTERS")).ShouldBeNull("it stands in for the server's read of Ember: its tape keeps its card");
+        SkippedBy(ReadAs(rows, Zinnia)).ShouldBeNull("a film beside the server's film and book");
+        SkippedBy(rows.Single(r => r.Source == CandidateSource.PictureServerModel && r.VisibleText == Ember)).ShouldBe("repeat");
+    }
+
+    [Fact]
+    public async Task A_late_row_is_judged_against_the_whole_server_read_when_every_server_read_was_folded_into_a_phone_row()
+    {
+        Catalog.Answer(Ember, EmberBook);
+        Catalog.Answer(Zinnia, ZinniaFilm, held: true);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Boxed(Read(title: "EMBER COPPER LETTERS"), 0.1), Boxed(Read(title: Zinnia), 0.4));
+        await ServerReadsAsync(editor, sessionId, snap, (Ember, ShelfItemKind.Book));
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(ReadAs(rows, "EMBER COPPER LETTERS")).ShouldBeNull();
+        SkippedBy(ReadAs(rows, Zinnia)).ShouldBe("server_read", "the server read books only: a film is left out, not kept for want of a read");
+    }
+
+    [Fact]
+    public async Task A_model_row_that_stood_in_for_a_server_read_stays_when_another_row_answers_late()
+    {
+        const string CatsAndDogs = "Cats & Dogs";
+        Catalog.Answer(Harbor, HarborFilm);
+        Catalog.Answer(CatsAndDogs, Film(CatsAndDogs, "f-cats"));
+        Catalog.Answer(Zinnia, ZinniaFilm, held: true);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", ModelRead(CatsAndDogs, 0.1), Boxed(Read(title: Zinnia), 0.4));
+        await ServerReadsAsync(editor, sessionId, snap, (Harbor, ShelfItemKind.Film), (CatsAndDogs, ShelfItemKind.Film));
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(rows.Single(r => r.Source != CandidateSource.PictureServerModel && r.VisibleText == CatsAndDogs)).ShouldBeNull("the model row stands in for the server's read of its release");
+        SkippedBy(ReadAs(rows, Zinnia)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_stronger_late_read_does_not_skip_an_in_time_row_the_person_edited_the_late_read_is_the_repeat()
+    {
+        Catalog.Answer("ASHEN LANTRN ROW", Film(Lantern, "f-lantern"));
+        Catalog.Answer("ASHEN LANTERN ROW", Film(Lantern, "f-lantern"), held: true);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Boxed(Read(title: "ASHEN LANTRN ROW"), 0.3), Boxed(Read(title: "ASHEN LANTERN ROW"), 0.3));
+        var inTime = ReadAs(await RowsAsync(sessionId), "ASHEN LANTRN ROW");
+        (await DecideAsync(editor, sessionId, inTime.Id, new { edition = "Collector's Edition" })).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(ReadAs(rows, "ASHEN LANTRN ROW")).ShouldBeNull("the person's row is the card");
+        SkippedBy(ReadAs(rows, "ASHEN LANTERN ROW")).ShouldBe("repeat");
+        rows.Count(r => SkippedBy(r) is null).ShouldBe(1, "one card for one spine");
+    }
+
+    [Fact]
+    public async Task A_stronger_late_read_does_not_skip_an_in_time_row_that_was_added_and_one_item_is_added()
+    {
+        Catalog.Answer("ASHEN LANTRN ROW", Film(Lantern, "f-lantern"));
+        Catalog.Answer("ASHEN LANTERN ROW", Film(Lantern, "f-lantern"), held: true);
+        var (editor, sessionId, libraryId) = await StartAsync(autoAdd: true);
+        using var _1 = editor;
+        await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Full("ASHEN LANTRN ROW", "film", "vhs", 1995, 0.3), Full("ASHEN LANTERN ROW", "film", "vhs", 1995, 0.3));
+        var inTime = ReadAs(await RowsAsync(sessionId), "ASHEN LANTRN ROW");
+        inTime.CreatedItemId.ShouldNotBeNull("the in-time row qualified and was added by itself");
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(ReadAs(rows, "ASHEN LANTRN ROW")).ShouldBeNull();
+        ReadAs(rows, "ASHEN LANTERN ROW").Decision.ShouldBe(CandidateDecision.Rejected, "the late read is skipped (the release is owned now): one card, one item");
+        (await CountItemsAsync(libraryId)).ShouldBe(1, "the item is added once");
+    }
+
+    [Fact]
+    public async Task With_auto_add_on_a_late_row_the_settle_leaves_out_is_not_added()
+    {
+        Catalog.Answer(Harbor, HarborFilm);
+        Catalog.Answer("ASHEN LANTERN ROW", Book(Lantern, "b-lantern"), held: true);
+        var (editor, sessionId, libraryId) = await StartAsync(autoAdd: true);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Full("ASHEN LANTERN ROW", "book", "paperback", 2001, 0.3));
+        await ServerReadsAsync(editor, sessionId, snap, (Harbor, ShelfItemKind.Film));
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var row = ReadAs(await RowsAsync(sessionId), "ASHEN LANTERN ROW");
+        row.Resolution.ShouldBe(CandidateResolution.Matched, "it would qualify to be added by itself");
+        SkippedBy(row).ShouldBe("server_read");
+        row.CreatedItemId.ShouldBeNull();
+        (await CountItemsAsync(libraryId)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task With_auto_add_on_a_late_row_that_repeats_a_server_row_is_not_added()
+    {
+        Catalog.Answer(Harbor, HarborFilm);
+        Catalog.Answer("QUILL HARBOR TIDS", HarborFilm, held: true);
+        var (editor, sessionId, libraryId) = await StartAsync(autoAdd: true);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Full("QUILL HARBOR TIDS", "film", "vhs", 1995, 0.3));
+        await ServerReadsAsync(editor, sessionId, snap, (Harbor, ShelfItemKind.Film));
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        var row = ReadAs(rows, "QUILL HARBOR TIDS");
+        row.Resolution.ShouldBe(CandidateResolution.Matched);
+        SkippedBy(row).ShouldBe("repeat");
+        rows.ShouldAllBe(r => r.CreatedItemId == null);
+        (await CountItemsAsync(libraryId)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task With_auto_add_on_a_late_row_that_stands_and_qualifies_is_added_once()
+    {
+        Catalog.Answer(Harbor, HarborFilm);
+        Catalog.Answer("ASHEN LANTERN ROW", Film(Lantern, "f-lantern"), held: true);
+        var (editor, sessionId, libraryId) = await StartAsync(autoAdd: true);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Full("ASHEN LANTERN ROW", "film", "vhs", 1995, 0.3));
+        await ServerReadsAsync(editor, sessionId, snap, (Harbor, ShelfItemKind.Film));
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var row = ReadAs(await RowsAsync(sessionId), "ASHEN LANTERN ROW");
+        SkippedBy(row).ShouldBeNull();
+        row.CreatedItemId.ShouldNotBeNull();
+        (await CountItemsAsync(libraryId)).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_late_row_on_a_film_snap_whose_first_answer_is_a_book_is_asked_again_as_a_film()
+    {
+        // Three reads of the snap matched films; the late read names no kind and its first answer is a book.
+        string[] others = ["BRASS KEY HARBOR", "SILVER MOTH PARADE", "COPPER LAMP GARDEN"];
+        for (var i = 0; i < others.Length; i++)
+        {
+            Catalog.Answer(others[i], Film(others[i], $"f-other-{i}"));
+        }
+
+        Catalog.Answer(Zinnia, ZinniaBook, held: true);
+        Catalog.Answer(Zinnia, ZinniaFilm, held: true, whenKind: WorkKind.Film);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        object[] reads = [.. others.Select((t, i) => Full(t, null, "vhs", 1995, 0.1 + (i * 0.1))), Boxed(Read(title: Zinnia), 0.8)];
+        await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", reads);
+        var before = await RowsAsync(sessionId);
+        before.Where(r => others.Contains(r.VisibleText)).ShouldAllBe(r => r.Resolution == CandidateResolution.Matched, "the film snap's other reads matched");
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var row = ReadAs(await RowsAsync(sessionId), Zinnia);
+        await using var context = Db.CreateContext();
+        var best = System.Text.Json.JsonDocument.Parse(row.AlternativesJson!).RootElement[0].GetProperty("releaseId").GetGuid();
+        var kind = await (from release in context.Releases.IgnoreQueryFilters()
+                          join work in context.Works.IgnoreQueryFilters() on release.WorkId equals work.Id
+                          where release.Id == best
+                          select work.Kind).SingleAsync();
+        kind.ShouldBe(WorkKind.Film, "asked again as a film, as identify would have asked it");
+        Catalog.Asked.Count(a => a.Title.StartsWith("zinnia", StringComparison.Ordinal) && a.Kind == WorkKind.Film).ShouldBeGreaterThan(0);
+    }
+
+    [Fact]
+    public async Task A_late_row_leaves_the_rows_it_does_not_change_exactly_as_they_were()
+    {
+        Catalog.Answer(Harbor, HarborFilm);
+        Catalog.Answer("ASHEN LANTERN ROW", Film(Lantern, "f-lantern"), held: true);
+        Catalog.Answer(Zinnia, ZinniaFilm, held: true);
+        Catalog.Answer(Ember, EmberBook);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(
+            editor, sessionId, "shelf_segment", Boxed(Read(title: "ASHEN LANTERN ROW"), 0.1), Boxed(Read(title: Zinnia), 0.4), Boxed(Read(title: Ember), 0.7));
+        await ServerReadsAsync(editor, sessionId, snap, (Harbor, ShelfItemKind.Film));
+        Catalog.Release();
+        var before = await RowsAsync(sessionId);
+
+        await RunNextJobAsync(); // the first late row only
+
+        var after = await RowsAsync(sessionId);
+        ReadAs(after, "ASHEN LANTERN ROW").Resolution.ShouldNotBe(CandidateResolution.Pending);
+        ReadAs(after, Zinnia).Resolution.ShouldBe(CandidateResolution.Pending, "its own job has not run");
+        foreach (var untouched in new[] { Zinnia, Ember }.Select(t => ReadAs(before, t)))
+        {
+            ReadAs(after, untouched.VisibleText!).Version.ShouldBe(untouched.Version, $"{untouched.VisibleText} was written");
+        }
+    }
+}

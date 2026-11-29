@@ -211,8 +211,18 @@ public static class ReadShelfSnap
                     made, madeFacts, phoneRows, await ShelfSnapSettle.KindsAsync(db, [.. made, .. phoneRows], cancellationToken), picked);
 
                 var nextSeq = (await db.ScanCandidates.Where(c => c.SessionId == session.Id).MaxAsync(c => (int?)c.Seq, cancellationToken) ?? 0) + 1;
-                foreach (var candidate in settled.Added)
+                // Every read of the server is saved, in its order: one a phone row stands in for is saved already skipped as a repeat of that row
+                // (the skip a job-answered server row gets from ServerReadRepeat), so the whole read can be found again when a phone row answers
+                // later and the snap is settled again; the app shows it as skipped, never as a card.
+                var standingIn = new HashSet<ScanCandidate>((settled.StandsIn ?? []).Select(pair => pair.Server), ReferenceEqualityComparer.Instance);
+                foreach (var candidate in made.Where(c => settled.Added.Contains(c) || standingIn.Contains(c)))
                 {
+                    var folded = standingIn.Contains(candidate);
+                    if (folded)
+                    {
+                        CandidateSkip.Apply(candidate, RepeatReads.StepName);
+                    }
+
                     db.ScanCandidates.Add(candidate);
                     var entry = db.ScanCandidates.Entry(candidate);
                     entry.Property(c => c.Seq).CurrentValue = nextSeq++; // Seq is history, so it is written through EF
@@ -230,7 +240,10 @@ public static class ReadShelfSnap
                         }
                     }
 
-                    added.Add(candidate);
+                    if (!folded)
+                    {
+                        added.Add(candidate); // a folded read is not news to the phone: the row it stands in for is already its card
+                    }
                 }
 
                 foreach (var row in settled.LeftOut)
@@ -267,7 +280,8 @@ public static class ReadShelfSnap
                 .Where(c => c.SessionId == session.Id && c.SnapId == snap.Id)
                 .OrderBy(c => c.Seq)
                 .ToListAsync(cancellationToken);
-            var added = rows.Where(c => c.Source == CandidateSource.PictureServerModel);
+            var added = rows.Where(c => c.Source == CandidateSource.PictureServerModel
+                && SkipReasons.Of(c.Decision, c.AlreadyOwnedCount, CandidateJson.ReadTrace(c.TraceJson)) != SkipReason.Repeat);
             var skipped = rows.Where(c => c.Source != CandidateSource.PictureServerModel
                 && CandidateJson.ReadTrace(c.TraceJson).Steps.Any(step => step.Provider == ServerDidNotSee.StepName));
             return new ShelfReadAnswer(new CandidatesDto(await CandidateProjection.ToDtosAsync(db, [.. added, .. skipped], cancellationToken)), 0);

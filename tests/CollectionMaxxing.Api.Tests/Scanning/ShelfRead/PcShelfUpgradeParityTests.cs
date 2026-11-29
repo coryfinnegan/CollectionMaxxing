@@ -69,8 +69,8 @@ public class PcShelfUpgradeParityTests(ApiFixture api) : ShelfReadTest(api)
 
         await using var context = Db.CreateContext();
         var rows = await context.ScanCandidates.IgnoreQueryFilters().AsNoTracking().Where(c => c.SessionId == sessionId).OrderBy(c => c.Seq).ToListAsync();
-        var standing = rows.Where(r => r.Decision != CandidateDecision.Rejected).ToList();
-        var skipped = rows.Where(r => r.Decision == CandidateDecision.Rejected).Select(r => r.VisibleText!).ToHashSet();
+        var standing = rows.Where(r => r.Decision != CandidateDecision.Rejected).ToList(); // the server's read of Harbor, saved skipped as a repeat of Vision's row, is not shown
+        var skipped = rows.Where(r => r.Decision == CandidateDecision.Rejected && r.Source != CandidateSource.PictureServerModel).Select(r => r.VisibleText!).ToHashSet();
         var (shown, leftOut) = ByTheEval();
 
         shown.ShouldBe([Harbor, Delta, Orchard], "the server's two, in order, then the Vision read the rule keeps");
@@ -116,9 +116,10 @@ public class PcShelfUpgradeParityTests(ApiFixture api) : ShelfReadTest(api)
         (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
 
         var rows = await context.ScanCandidates.IgnoreQueryFilters().AsNoTracking().Where(c => c.SessionId == sessionId).OrderBy(c => c.Seq).ToListAsync();
-        rows.Count.ShouldBe(2, "the server's find is one of the two phone rows, not a third");
-        rows.Select(ReleaseTitleOf).ShouldBe(evalRow.Items.Select(i => i.Best!.Title), "the live path shows the releases the eval row shows, from the same inputs");
-        rows.Select(r => (r.Id, r.Decision)).ShouldBe(before.Select(r => (r.Id, r.Decision)), "neither copy is skipped, accepted or changed by the server's read");
+        rows.Count.ShouldBe(3, "the server's find is one of the two phone rows, not a third shown: its read is saved skipped as a repeat");
+        var shown = rows.Where(r => r.Decision != CandidateDecision.Rejected || r.Source != CandidateSource.PictureServerModel).ToList();
+        shown.Select(ReleaseTitleOf).ShouldBe(evalRow.Items.Select(i => i.Best!.Title), "the live path shows the releases the eval row shows, from the same inputs");
+        shown.Select(r => (r.Id, r.Decision)).ShouldBe(before.Select(r => (r.Id, r.Decision)), "neither copy is skipped, accepted or changed by the server's read");
     }
 
     /// <summary>The title of the release a row shows first.</summary>

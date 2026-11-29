@@ -313,7 +313,9 @@ internal static class ShelfSnapSettle
     /// </summary>
     public static async Task<string?> SettleAgainAsync(IAppDbContext db, ScanSnap snap, ScanCandidate self, CancellationToken cancellationToken)
     {
-        var rows = await db.ScanCandidates.AsNoTracking()
+        // Tracked, read inside the lock: a row the passes of this same call already skipped is seen as skipped, and nothing is read again
+        // over a change not yet saved.
+        var rows = await db.ScanCandidates
             .Where(c => c.SessionId == snap.SessionId && c.SnapId == snap.Id)
             .OrderBy(c => c.Seq)
             .ToListAsync(cancellationToken);
@@ -321,7 +323,8 @@ internal static class ShelfSnapSettle
             .Where(c => c.Source is CandidateSource.PictureText or CandidateSource.PictureAppleModel)
             .Select(c => c.Id == self.Id ? self : c)
             .ToList();
-        var server = rows.Where(c => c.Source == CandidateSource.PictureServerModel && !IsSkipped(c)).ToList();
+        // The server's whole read, in its order: the rows that stand and the ones skipped as a repeat of the phone row that stands in for them.
+        var server = rows.Where(c => c.Source == CandidateSource.PictureServerModel).ToList();
         var picked = await PickedAsync(db, phone, cancellationToken);
         var settled = Settle(
             server, [.. server.Select(row => StoredRead.From(row).Facts)], phone, await KindsAsync(db, [.. server, .. phone], cancellationToken), picked);
@@ -329,6 +332,11 @@ internal static class ShelfSnapSettle
         var skips = new Dictionary<Guid, string>();
         foreach (var (serverRow, phoneRow) in settled.StandsIn ?? [])
         {
+            if (IsSkipped(serverRow))
+            {
+                continue; // the phone row already stands in for this read (or the person put it aside): it is never the repeat
+            }
+
             if (TheServersToChange(phoneRow, picked))
             {
                 // The server's row is the row: the phone's is a repeat of it (and the person's own row, when they acted on one, is never the repeat).
@@ -348,7 +356,7 @@ internal static class ShelfSnapSettle
 
         foreach (var (serverRow, place) in settled.Places ?? new Dictionary<ScanCandidate, Place>())
         {
-            if (serverRow.BoxX is null && !skips.ContainsKey(serverRow.Id) && (place.BoxFrom is not null || place.SegmentId is not null))
+            if (serverRow.BoxX is null && !IsSkipped(serverRow) && !skips.ContainsKey(serverRow.Id) && (place.BoxFrom is not null || place.SegmentId is not null))
             {
                 await TakePlaceAsync(db, serverRow, place.BoxFrom, place.SegmentId, cancellationToken);
             }
@@ -362,22 +370,10 @@ internal static class ShelfSnapSettle
             }
         }
 
-        // Why each phone row the settle keeps stands: the late row always; a row still Pending once, so the database can tell it from one the settle never saw.
-        foreach (var (row, reason) in settled.Reasons ?? new Dictionary<ScanCandidate, string>())
+        // Why the late row stands, when it does. No other row is written for it: a row's version is the phone's to see.
+        if (settled.Reasons is { } reasons && reasons.TryGetValue(self, out var reason) && !skips.ContainsKey(self.Id))
         {
-            if (skips.ContainsKey(row.Id) || (row.Id != self.Id && reason != Reasons.Pending))
-            {
-                continue;
-            }
-
-            if (row.Id == self.Id)
-            {
-                Stamp(self, reason);
-            }
-            else if (await FreshAsync(db, row.Id, cancellationToken) is { } waiting && waiting.Resolution == CandidateResolution.Pending)
-            {
-                Stamp(waiting, reason);
-            }
+            Stamp(self, reason);
         }
 
         return skips.TryGetValue(self.Id, out var own) && TheServersToChange(self, picked) ? own : null;
@@ -426,15 +422,9 @@ internal static class ShelfSnapSettle
         }
     }
 
-    /// <summary>The row as it is now: tracked, and read again so a copy loaded before the lock does not hide what changed meanwhile.</summary>
+    /// <summary>The row as this call holds it: tracked, so a change made earlier in the same call and not yet saved is the one seen.</summary>
     private static async Task<ScanCandidate?> FreshAsync(IAppDbContext db, Guid id, CancellationToken cancellationToken)
     {
-        var row = await db.ScanCandidates.FirstOrDefaultAsync(c => c.Id == id, cancellationToken);
-        if (row is not null)
-        {
-            await db.ScanCandidates.Entry(row).ReloadAsync(cancellationToken);
-        }
-
-        return row;
+        return await db.ScanCandidates.FirstOrDefaultAsync(c => c.Id == id, cancellationToken);
     }
 }

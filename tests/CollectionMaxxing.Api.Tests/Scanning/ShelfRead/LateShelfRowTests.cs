@@ -227,7 +227,6 @@ public class LateShelfRowTests : LateShelfRowTestBase
             ("Velvet Orchard Road", "VELVET ORCHARD RAD", false),
         })
         {
-            Catalog.Hold();
             var film = Film(whole, "f-" + whole);
             Catalog.Answer(Harbor, HarborFilm);
             Catalog.Answer(whole, film, held: true);

@@ -53,7 +53,8 @@ internal static class LateShelfRow
     private static async Task<string?> PassesAsync(
         IAppDbContext db, CandidateResolver resolver, ScanCandidate row, BarcodeResolution answer, CancellationToken cancellationToken)
     {
-        var all = await db.ScanCandidates.AsNoTracking()
+        // Tracked and read inside the lock: what this call changes is what the settle after it sees.
+        var all = await db.ScanCandidates
             .Where(c => c.SessionId == row.SessionId && c.SnapId == row.SnapId
                 && (c.Source == CandidateSource.PictureText || c.Source == CandidateSource.PictureAppleModel))
             .OrderBy(c => c.Seq)
@@ -82,6 +83,7 @@ internal static class LateShelfRow
                 ShelfSnapSettle.BestOf(c)?.Title))]).ToHashSet();
 
         var picked = await ShelfSnapSettle.PickedAsync(db, set, cancellationToken);
+        var ownStep = repeats.Contains(self) ? RepeatReads.StepName : lostPlace.Contains(self) ? ReadPlaces.StepName : null;
         for (var i = 0; i < set.Count; i++)
         {
             if (i == self || !(repeats.Contains(i) || lostPlace.Contains(i)))
@@ -89,19 +91,18 @@ internal static class LateShelfRow
                 continue;
             }
 
-            // A stronger late read takes the place of one answered before it: skipped unless the person has acted on it.
-            var tracked = await db.ScanCandidates.FirstOrDefaultAsync(c => c.Id == set[i].Id, cancellationToken);
-            if (tracked is not null)
+            // A stronger late read takes the place of one answered before it, unless the person acted on that row or it was added: then
+            // that row stands, and the late read is the one skipped (never two cards for one spine, never an item added twice).
+            if (ShelfSnapSettle.TheServersToChange(set[i], picked))
             {
-                await db.ScanCandidates.Entry(tracked).ReloadAsync(cancellationToken);
-                if (ShelfSnapSettle.TheServersToChange(tracked, picked))
-                {
-                    CandidateSkip.Apply(tracked, repeats.Contains(i) ? RepeatReads.StepName : ReadPlaces.StepName);
-                }
+                CandidateSkip.Apply(set[i], repeats.Contains(i) ? RepeatReads.StepName : ReadPlaces.StepName);
+            }
+            else
+            {
+                ownStep ??= repeats.Contains(i) ? RepeatReads.StepName : ReadPlaces.StepName;
             }
         }
 
-        var ownStep = repeats.Contains(self) ? RepeatReads.StepName : lostPlace.Contains(self) ? ReadPlaces.StepName : null;
         if (ownStep is not null && ShelfSnapSettle.TheServersToChange(row, picked))
         {
             return ownStep;

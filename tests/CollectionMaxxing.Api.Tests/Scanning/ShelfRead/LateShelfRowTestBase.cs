@@ -16,65 +16,86 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace CollectionMaxxing.Api.Tests.Scanning.ShelfRead;
 
 /// <summary>
-/// A catalogue that answers each title with the release a test scripted for it, and holds the titles it is told to hold until the test lets
-/// them go: a held ask outlasts identify's budget (the row is Pending) and the resolve job asks again after the gate is open.
+/// A catalogue that answers each title with the release a test scripted for it. A title the test holds fails at once, as a provider that is down
+/// does (the row is Pending, whatever the budget), until the test lets it go (<see cref="Release"/> or <see cref="Open"/>): no clock decides what is
+/// Pending. An answer can be scripted for one kind a read is asked as (<c>whenKind</c>), for a pass that asks again as that kind.
 /// </summary>
 public sealed class ScriptedCatalog : ICatalogProvider, ISearchableCatalogProvider
 {
-    private readonly ConcurrentDictionary<string, ProviderRelease> _answers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string Key, WorkKind? Kind), ProviderRelease> _answers = new();
     private readonly ConcurrentDictionary<string, bool> _held = new(StringComparer.Ordinal);
-    private readonly ConcurrentBag<string> _unmatched = [];
-    private TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ConcurrentQueue<(string Title, WorkKind? Kind)> _asked = [];
 
     public string Name => "tmdb";
 
     public bool Supports(WorkKind kind) => true;
 
     /// <summary>What a read of <paramref name="readAs"/> finds (the first match); held until <see cref="Release"/> when <paramref name="held"/>.</summary>
-    public void Answer(string readAs, ProviderRelease release, bool held = false)
+    public void Answer(string readAs, ProviderRelease release, bool held = false, WorkKind? whenKind = null)
     {
-        _answers[Key(readAs)] = release;
+        _answers[(Key(readAs), whenKind)] = release;
         _held[Key(readAs)] = held;
     }
 
     /// <summary>A read that finds nothing at all; held until <see cref="Release"/> when <paramref name="held"/>.</summary>
     public void AnswerNothing(string readAs, bool held = false)
     {
-        _answers.TryRemove(Key(readAs), out _);
+        foreach (var key in _answers.Keys.Where(k => k.Key == Key(readAs)))
+        {
+            _answers.TryRemove(key, out _);
+        }
+
         _held[Key(readAs)] = held;
     }
 
-    /// <summary>The titles the app asked for that the test scripted no answer for.</summary>
-    public IReadOnlyCollection<string> Unmatched => [.. _unmatched.Distinct()];
+    /// <summary>Holds the reads of these titles: they fail until <see cref="Open"/> or <see cref="Release"/>.</summary>
+    public void Hold(params string[] readAs)
+    {
+        foreach (var title in readAs)
+        {
+            _held[Key(title)] = true;
+        }
+    }
 
-    /// <summary>Closes the gate again: reads answered as held wait for the next <see cref="Release"/>.</summary>
-    public void Hold() => _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    /// <summary>Lets these titles answer.</summary>
+    public void Open(params string[] readAs)
+    {
+        foreach (var title in readAs)
+        {
+            _held[Key(title)] = false;
+        }
+    }
 
-    public void Release() => _gate.TrySetResult();
+    /// <summary>Lets every held title answer.</summary>
+    public void Release()
+    {
+        foreach (var key in _held.Keys)
+        {
+            _held[key] = false;
+        }
+    }
+
+    /// <summary>What the app asked for, in order: the title and the kind it was asked as.</summary>
+    public IReadOnlyList<(string Title, WorkKind? Kind)> Asked => [.. _asked];
 
     private static string Key(string title) => TitleNormalizer.Normalize(title);
 
     public Task<ProviderRelease?> LookupAsync(Identifier id, CancellationToken ct) => Task.FromResult<ProviderRelease?>(null);
 
-    public async Task<IReadOnlyList<ProviderRelease>> SearchAsync(CatalogQuery query, CancellationToken ct)
+    public Task<IReadOnlyList<ProviderRelease>> SearchAsync(CatalogQuery query, CancellationToken ct)
     {
         var key = Key(query.Title);
+        _asked.Enqueue((key, query.Kind));
         if (_held.TryGetValue(key, out var held) && held)
         {
-            await _gate.Task.WaitAsync(ct);
+            throw new HttpRequestException("The provider is down (held by the test).");
         }
 
-        if (_answers.TryGetValue(key, out var release))
-        {
-            return [release];
-        }
-
-        if (!_held.ContainsKey(key))
-        {
-            _unmatched.Add(query.Title);
-        }
-
-        return [];
+        IReadOnlyList<ProviderRelease> found =
+            _answers.TryGetValue((key, query.Kind), out var ofKind) ? [ofKind]
+            : _answers.TryGetValue((key, null), out var release) ? [release]
+            : [];
+        return Task.FromResult(found);
     }
 }
 
@@ -84,7 +105,7 @@ public abstract class LateShelfRowTestBase : ShelfReadTest
     protected LateShelfRowTestBase(ApiFixture api)
         : base(api)
     {
-        Options.ResolveBudget = TimeSpan.FromMilliseconds(300); // the catalogue outlasts it
+        Options.ResolveBudget = TimeSpan.FromSeconds(30); // what is held fails at once; nothing waits for a clock
         AddServices(services =>
         {
             services.RemoveAll<ICatalogProvider>();

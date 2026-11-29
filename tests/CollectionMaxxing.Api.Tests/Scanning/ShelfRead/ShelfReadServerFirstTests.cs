@@ -58,6 +58,7 @@ public class ShelfReadServerFirstTests(ApiFixture api) : ShelfReadTest(api)
 
     private static async Task<Dictionary<string, JsonElement>> ShownAsync(HttpClient client, Guid sessionId) =>
         (await GetSessionAsync(client, sessionId)).GetProperty("candidates").EnumerateArray()
+            .Where(c => c.GetProperty("source").GetString() != "picture_server_model" || SkipReason(c) != "repeat") // the server's read a phone row stands in for is saved, skipped
             .ToDictionary(c => c.GetProperty("visibleText").GetString()!);
 
     [Fact]
@@ -133,7 +134,7 @@ public class ShelfReadServerFirstTests(ApiFixture api) : ShelfReadTest(api)
 
         answered.ShouldBeEmpty("both finds are rows the phone already shows");
         var after = await RowsAsync(sessionId);
-        after.Count.ShouldBe(2);
+        after.Count.ShouldBe(4, "the two phone rows, and the server's two reads, each saved skipped as a repeat of the phone row it stands in for");
         foreach (var row in before)
         {
             after.Single(r => r.Id == row.Id).Version.ShouldBe(row.Version, $"{ReadAs(row)} was written");
@@ -150,7 +151,7 @@ public class ShelfReadServerFirstTests(ApiFixture api) : ShelfReadTest(api)
 
         (await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap))).ShouldBeEmpty();
 
-        var row = (await RowsAsync(sessionId)).Single();
+        var row = (await RowsAsync(sessionId)).Single(r => r.Source != CandidateSource.PictureServerModel); // the server's read of it is saved too, skipped as a repeat
         row.Source.ShouldBe(CandidateSource.PictureAppleModel);
         row.CreatedItemId.ShouldNotBeNull();
         (await CountItemsAsync(library.Id)).ShouldBe(1, "two engines agree: one item, never a second for the server's read");
