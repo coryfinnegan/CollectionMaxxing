@@ -79,6 +79,48 @@ public class PcShelfUpgradeParityTests(ApiFixture api) : ShelfReadTest(api)
         skipped.ShouldBe(leftOut, ignoreOrder: true, "and skips the same phone reads, the model's own among them");
     }
 
+    private const string Flames = "Silver Flames Court"; // two copies on the shelf: the server read one, Vision read both, apart
+
+    private static Dictionary<string, object?> BoxedBook(string readAs, double x)
+    {
+        var read = Read(title: readAs, kind: "book", format: "paperback", year: 2001);
+        read["box"] = new { x, y = 0.1, width = 0.05, height = 0.8 };
+        return read;
+    }
+
+    private static GroundedItem Book(string title, string readAs, double x) => new(
+        readAs, null, "model", "matched", [new GroundedCandidate(title, "book", "paperback", null, 2001, 0.95)], "T1", Box: new Application.Scanning.Identify.ReadBox(x, 0.1, 0.05, 0.8));
+
+    [Fact]
+    public async Task A_second_copy_vision_read_apart_is_kept_unconfirmed_by_the_eval_and_stays_as_identify_made_it_on_the_endpoint()
+    {
+        // The eval: the server's read, then the copy Vision read apart, unconfirmed.
+        var truths = new Dictionary<string, TruthEntry> { ["s1"] = new("s1", GoldenSets.Shelf, null, null, "shelf_segment") };
+        GroundedPhoto Row(string engine, GroundedItem[] items) => new("s1", engine, null, "ok", items, 0, 1000, null, "nominal");
+        var evalRow = EvalCombination.OfServerRead(
+            [Row(M3Gate.VisionEngine, [Book(Flames, Flames, 0.1), Book(Flames, "SILVER FLAMS COURT", 0.6)]), Row(ServerEngines.Model, [Book(Flames, Flames, 0.1)])], truths).Single();
+
+        evalRow.Items.Select(i => i.Best!.Title).ShouldBe([Flames, Flames]);
+        evalRow.Items.Select(i => i.Unconfirmed).ShouldBe([false, true], "the copy is unconfirmed: never an automatic add");
+
+        // The endpoint: the same two phone rows, at the same two boxes, both stand; neither is accepted by itself, and the server adds no third.
+        var library = await CreateLibraryAsync();
+        await CatalogAsync(Flames, ScanData.Upc(9811), ReleaseFormat.Paperback, WorkKind.Book);
+        using var editor = As(library, LibraryRole.Editor);
+        var sessionId = await StartSessionWithoutAutoCommitAsync(editor, library.Id);
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", BoxedBook(Flames, 0.1), BoxedBook("SILVER FLAMS COURT", 0.6));
+        await using var context = Db.CreateContext();
+        var before = await context.ScanCandidates.IgnoreQueryFilters().AsNoTracking().Where(c => c.SessionId == sessionId).OrderBy(c => c.Seq).ToListAsync();
+        Reader.Answer = _ => ScriptedReader.Found(Flames);
+
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        var rows = await context.ScanCandidates.IgnoreQueryFilters().AsNoTracking().Where(c => c.SessionId == sessionId).OrderBy(c => c.Seq).ToListAsync();
+        rows.Count.ShouldBe(2, "the server's find is one of the two phone rows, not a third");
+        rows.Select(ReleaseTitleOf).ShouldBe(evalRow.Items.Select(i => i.Best!.Title), "the live path shows the releases the eval row shows, from the same inputs");
+        rows.Select(r => (r.Id, r.Decision)).ShouldBe(before.Select(r => (r.Id, r.Decision)), "neither copy is skipped, accepted or changed by the server's read");
+    }
+
     /// <summary>The title of the release a row shows first.</summary>
     private static string? ReleaseTitleOf(ScanCandidate row)
     {

@@ -295,8 +295,10 @@ public static class ReadShelfSnap
             {
                 // The row the phone already has for this release, Vision's first: the server's row is not shown twice.
                 var key = serverReads[i].Release;
+                // A Vision row kept as another copy of this release (R2) is not the server's stand-in: the server's find is the copy it read.
                 var same = key is null ? null
-                    : vision.Where((_, j) => visionReads[j].Release == key).FirstOrDefault()
+                    : vision.Where((_, j) => visionReads[j].Release == key && !decision.VisionKept[j]).FirstOrDefault()
+                        ?? vision.Where((_, j) => visionReads[j].Release == key).FirstOrDefault()
                         ?? model.Where((_, j) => modelReads[j].Release == key).FirstOrDefault();
                 if (same is null)
                 {
@@ -424,7 +426,8 @@ public static class ReadShelfSnap
                 facts.Kind,
                 best?.Title,
                 best?.Year,
-                best is not null && kinds.TryGetValue(best.ReleaseId, out var kind) ? kind : null);
+                best is not null && kinds.TryGetValue(best.ReleaseId, out var kind) ? kind : null,
+                BoxOf(row));
         }
 
         private static StoredAlternative? BestOf(ScanCandidate row) =>

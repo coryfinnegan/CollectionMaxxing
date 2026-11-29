@@ -1,3 +1,4 @@
+using CollectionMaxxing.Application.Scanning.Identify;
 using CollectionMaxxing.Application.Scanning.ShelfReading;
 using CollectionMaxxing.Application.ShelfReading;
 using CollectionMaxxing.Domain.Catalog;
@@ -223,6 +224,191 @@ public class PcShelfUpgradeTests
     {
         Places([Found("Dune")], [Found("Dune")]).ShouldBe([null], "equal best titles of one word are not a place");
         Places([Found("Dune Messiah")], [Found("Dune Messiah")]).ShouldBe([0], "equal best titles of two words are");
+    }
+
+    private static ShelfRead At(ShelfRead read, double x, double y = 0.1, double width = 0.1, double height = 0.8) => read with { Box = new ReadBox(x, y, width, height) };
+
+    private const string Flames = "A Court of Silver Flames";
+
+    [Fact]
+    public void Two_vision_reads_of_one_release_apart_keep_the_copy_the_server_did_not_read()
+    {
+        var server = Server(Read("A Court of Silver Flames", Flames));
+        var vision = new[] { At(Read("ACourt of Silver Flames", Flames), 0.1), At(Read("Y COURT OF ILVER FLAMES", Flames), 0.6) };
+
+        var decision = Decide(server, vision);
+
+        decision.VisionKept.ShouldBe([true, false], "two copies, one read by the server: the first of Vision's is the second copy, in Vision's order");
+    }
+
+    [Fact]
+    public void Vision_reads_of_one_release_that_overlap_are_one_spine_not_copies()
+    {
+        // One spine's two lines: they share part of the smaller box (not half, so not "the same place", but not apart either).
+        var server = Server(Found("The Staub Cookbook"));
+        var vision = new[]
+        {
+            At(Read("THE Staub COOKBOOK", "The Staub Cookbook"), 0.10, 0.1, 0.10, 0.50),
+            At(Read("MODERN RECIPES FOR CLASSIC CAST IRON", "The Staub Cookbook"), 0.10, 0.4, 0.10, 0.50),
+        };
+        vision[0].Box!.Value.OverlapShare(vision[1].Box!.Value).ShouldBeGreaterThan(0);
+
+        Decide(server, vision).VisionKept.ShouldBe([false, false]);
+    }
+
+    [Fact]
+    public void Two_whole_title_reads_that_share_part_of_a_box_are_one_spine_not_copies()
+    {
+        // The real case: two readings of one spine that partly overlap. They share 0.4 of the smaller box: more than nothing, less than the
+        // half SamePlaceAs needs, so only the shares-nothing test keeps them from becoming a wrong extra copy.
+        var server = Server(Found(Flames));
+        var vision = new[]
+        {
+            At(Read("ACourt of Silver Flames", Flames), 0.1, 0.1, 0.1, 0.5),
+            At(Read("Y COURT OF ILVER FLAMES", Flames), 0.1, 0.4, 0.1, 0.5),
+        };
+        vision[0].Box!.Value.OverlapShare(vision[1].Box!.Value).ShouldBe(0.4, 1e-9);
+        vision[0].Box!.Value.SamePlaceAs(vision[1].Box!.Value).ShouldBeFalse();
+
+        Decide(server, vision).VisionKept.ShouldBe([false, false]);
+    }
+
+    [Fact]
+    public void A_vision_read_with_no_box_is_never_a_copy()
+    {
+        var server = Server(Found(Flames));
+
+        Decide(server, [At(Read("ACourt of Silver Flames", Flames), 0.1), Read("Y COURT OF ILVER FLAMES", Flames)]).VisionKept.ShouldBe([false, false]);
+        Decide(server, [Read("ACourt of Silver Flames", Flames), Read("Y COURT OF ILVER FLAMES", Flames)]).VisionKept.ShouldBe([false, false]);
+    }
+
+    [Fact]
+    public void As_many_copies_as_vision_saw_and_no_more()
+    {
+        var vision = new[] { At(Read("ACourt of Silver Flames", Flames), 0.1), At(Read("Y COURT OF ILVER FLAMES", Flames), 0.6) };
+
+        Decide(Server(Found(Flames), Found(Flames)), vision).VisionKept.ShouldBe([false, false], "the server read both copies: nothing extra");
+        Decide(Server(Found(Flames)), vision).VisionKept.ShouldBe([true, false], "the server read one: one extra");
+    }
+
+    [Fact]
+    public void A_copy_still_needs_the_family_the_server_read()
+    {
+        var film = Read("Court Silver Flames", Flames, kind: WorkKind.Film);
+
+        Decide(Server(Found(Flames, WorkKind.Book)), [At(film, 0.1), At(film, 0.6)]).VisionKept.ShouldBe([false, false]);
+    }
+
+    [Fact]
+    public void Shuffling_vision_reads_of_other_releases_does_not_change_which_copies_are_kept()
+    {
+        var first = At(Read("ACourt of Silver Flames", Flames), 0.1);
+        var second = At(Read("Y COURT OF ILVER FLAMES", Flames), 0.6);
+        ShelfRead[] others =
+        [
+            At(Found("Velvet Orchard Road"), 0.3), At(Found("Copper Meadow Song"), 0.4), At(Read("Copper", "Copper Meadow Song"), 0.45), At(Found("Quill Harbor Tides"), 0.8),
+        ];
+        var server = Server(Found(Flames), Found("Quill Harbor Tides"));
+
+        foreach (var order in new[] { others, [.. others.Reverse()], [others[2], others[0], others[3], others[1]] })
+        {
+            ShelfRead[] reads = [first, .. order, second];
+            var decision = Decide(server, reads);
+            reads.Where((read, i) => decision.VisionKept[i] && read.Release == first.Release).ShouldBe([first], "the same copy is kept whatever the other releases' order");
+            decision.VisionKept.Count(kept => kept).ShouldBe(3, "the copy, and the two other books the rule kept before");
+        }
+    }
+
+    [Fact]
+    public void A_one_word_read_that_is_a_title_run_together_stands()
+    {
+        var server = Server(Read("Next to Kin", "Next to You"));
+
+        Decide(server, [Read("nextotKin", "Next of Kin")]).VisionKept.ShouldBe([true]);
+    }
+
+    [Theory]
+    [InlineData("GID", "Kennedy")]
+    [InlineData("WARNING", "Warning")]
+    [InlineData("RAZORBILL", "Razorbill (A Caz Flood Mystery)")]
+    [InlineData("RACHELD", "Man and the moon")]
+    [InlineData("SCHWARZENEGGE", "Schwarzenegger: Total Rebuild")]
+    public void Other_one_word_reads_are_still_dropped(string read, string best) =>
+        Decide(Server(Found("Quill Harbor Tides")), [Read(read, best)]).VisionKept.ShouldBe([false]);
+
+    [Fact]
+    public void A_run_together_read_too_short_is_dropped()
+    {
+        Decide(Server(Found("Quill Harbor Tides")), [Read("abcde", "Ab Cde")]).VisionKept.ShouldBe([false], "five letters: under the six it needs");
+        Decide(Server(Found("Quill Harbor Tides")), [Read("abcdef", "Ab Cdef")]).VisionKept.ShouldBe([true]);
+    }
+
+    [Fact]
+    public void A_run_together_read_still_needs_its_kind_and_must_not_be_the_servers_item()
+    {
+        Decide(Server(Found("Quill Harbor Tides")), [Read("nextotKin", "Next of Kin", kind: WorkKind.Game)]).VisionKept.ShouldBe([false]);
+        Decide(Server(Read("Next of Kin", "Next of Kin")), [Read("nextotKin", "Next of Kin")]).VisionKept.ShouldBe([false]);
+    }
+
+    [Fact]
+    public void A_release_the_server_never_read_gets_no_copies_from_two_fragments_apart()
+    {
+        var server = Server(Found("Quill Harbor Tides"));
+
+        Decide(server, [At(Read("GID", "Kennedy"), 0.1), At(Read("GID", "Kennedy"), 0.6)]).VisionKept.ShouldBe([false, false]);
+        Decide(server, [At(Read("Copper", "Copper Meadow Song"), 0.1), At(Read("Copper", "Copper Meadow Song"), 0.6)]).VisionKept.ShouldBe([false, false]);
+        Decide(server, [At(Read("HIGHLANDER", "Highlander"), 0.1), At(Read("HIGHLANDER", "Highlander"), 0.6)]).VisionKept
+            .ShouldBe([false, false], "even whole-title reads: with no server read of the release, the per-read test alone decides");
+    }
+
+    [Fact]
+    public void A_fragment_apart_from_a_full_read_of_a_release_the_server_read_once_is_not_a_copy()
+    {
+        var server = Server(Found(Flames));
+
+        Decide(server, [At(Read("ACourt of Silver Flames", Flames), 0.1), At(Read("FLAMES", Flames), 0.6)]).VisionKept.ShouldBe([false, false]);
+        Decide(server, [At(Read("FLAMES", Flames), 0.1), At(Read("ACourt of Silver Flames", Flames), 0.6), At(Read("Y COURT OF ILVER FLAMES", Flames), 0.8)]).VisionKept
+            .ShouldBe([false, true, false], "two full reads and one server read: one copy, and not the fragment");
+    }
+
+    [Fact]
+    public void Two_one_word_reads_of_a_one_word_title_apart_keep_one_copy_when_the_server_read_it_once()
+    {
+        var server = Server(Found("Highlander", WorkKind.Film));
+
+        Decide(server, [At(Read("HIGHLANDER", "Highlander", kind: WorkKind.Film), 0.1), At(Read("HIGHLANDER", "Highlander", kind: WorkKind.Film), 0.6)]).VisionKept
+            .ShouldBe([true, false]);
+    }
+
+    [Fact]
+    public void A_sequel_number_does_not_make_a_one_word_read_a_title_run_together()
+    {
+        var server = Server(Found("Quill Harbor Tides"));
+
+        Decide(server, [Read("HALLOWEEN", "Halloween II")]).VisionKept.ShouldBe([false]);
+        Decide(server, [Read("HALLOWEEN", "Halloween 2")]).VisionKept.ShouldBe([false]);
+        Decide(server, [Read("nextotKin", "Next of Kin")]).VisionKept.ShouldBe([true]);
+    }
+
+    [Fact]
+    public void A_one_word_read_one_edit_over_the_budget_is_dropped()
+    {
+        var server = Server(Found("Quill Harbor Tides"));
+
+        Decide(server, [Read("nextotkin", "Next of Kin")]).VisionKept.ShouldBe([true], "1 edit in 9 letters: allowed");
+        Decide(server, [Read("nextotkon", "Next of Kin")]).VisionKept.ShouldBe([false], "2 edits in 9 letters: one allowed");
+    }
+
+    [Fact]
+    public void Three_reads_of_one_release_where_two_overlap_and_one_is_apart_add_no_copy()
+    {
+        var server = Server(Found(Flames));
+        var overlapping = new[]
+        {
+            At(Read("ACourt of Silver Flames", Flames), 0.10), At(Read("ACourt of Silver Flames", Flames), 0.15), At(Read("ACourt of Silver Flames", Flames), 0.60),
+        };
+
+        Decide(server, overlapping).VisionKept.ShouldBe([false, false, false]);
     }
 
     [Theory]
