@@ -176,17 +176,6 @@ describe('enrichedItems: the same item read by the model fills in what Vision la
       expect(own.productCode).toBe('SLUS-00594');
     });
 
-    it("takes the cover check's alternative codes onto the model's read of a single cover", () => {
-      const [out] = enrichedItems([visionItem({ productCodes: ['SNS-8C-USA', 'SNS-BC-USA'] })], [modelGame()], T);
-      expect(out).toMatchObject({ kind: 'game', productCodes: ['SNS-8C-USA', 'SNS-BC-USA'] });
-      expect(out).not.toHaveProperty('productCode');
-    });
-
-    it('does not add alternatives to a read that has a code of its own', () => {
-      const [out] = enrichedItems([visionItem({ productCode: 'SLUS-00594' })], [modelGame({ productCodes: ['SLUS-00001', 'SLUS-00002'] })], T);
-      expect(out).not.toHaveProperty('productCodes');
-    });
-
     it('is taken from the model item when the Vision item has none', () => {
       const [out] = enrichedItems([visionItem()], [modelGame({ productCode: 'SLUS-00594' })], T);
       expect(out).toMatchObject({ kind: 'game', productCode: 'SLUS-00594' });

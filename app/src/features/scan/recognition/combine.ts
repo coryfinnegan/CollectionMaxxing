@@ -151,7 +151,6 @@ export function filledFrom(item: ReadItem, other: ReadItem): ReadItem {
   if (agree && !item.platform && other.platform) fill.platform = other.platform;
   if (agree && !item.completeness && other.completeness) fill.completeness = other.completeness;
   if (agree && !item.productCode && other.productCode) fill.productCode = other.productCode;
-  if (agree && !item.productCode && !item.productCodes && !other.productCode && other.productCodes) fill.productCodes = other.productCodes;
   if (!item.creator && other.creator) fill.creator = other.creator;
   if (!item.edition && other.edition) fill.edition = other.edition;
   return Object.keys(fill).length === 0 ? item : { ...item, ...fill };

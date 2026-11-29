@@ -81,6 +81,30 @@ public class EvalBadPhotoTests(ApiFixture api) : EvalTest(api)
     }
 
     [Fact]
+    public async Task A_posted_read_with_alternative_product_codes_is_grounded_as_the_game_the_codes_name()
+    {
+        Golden.AddSingle("c1", new("Clay Fighter", "game_cartridge", "cart_only", "loose_cartridge", "Super Nintendo Entertainment System"));
+        Games.Results.Add(ScanData.Game("Clay Fighter", "Super Nintendo Entertainment System", 1993, "g-clay-fighter"));
+        using var admin = AdminClient();
+        var read = new
+        {
+            title = "Wrangler's 2",
+            text = "Wrangler's 2",
+            kind = "game",
+            format = "game_cartridge",
+            platform = "SUPER NINTENDO",
+            completeness = "cart_only",
+            productCodes = new[] { "SNS-BC-USA", "SNS-8C-USA" },
+        };
+
+        var response = await PostRunOkAsync(admin, RunBody(PhotoResult("c1", "apple_model", [read])));
+
+        response.GetProperty("summary").GetProperty("scoredPhotos").GetInt32().ShouldBe(1);
+        var item = (await LatestRunFileAsync()).GetProperty("photos")[0].GetProperty("items")[0];
+        item.GetProperty("verdict").GetString().ShouldBe("matched");
+    }
+
+    [Fact]
     public async Task A_photo_that_fails_a_hard_check_is_skipped_with_its_code_logged_and_the_rest_of_the_run_is_scored()
     {
         Golden.AddSingle("c1", StarFoxTruth);

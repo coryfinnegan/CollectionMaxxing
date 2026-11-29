@@ -180,7 +180,7 @@ public class ProductCodeReadsTests
     [Fact]
     public void One_of_several_codes_that_names_several_games_leaves_the_read_untouched()
     {
-        var serials = new ByCodeSerials(("SNS-8C-USA", [ClayFighter]), ("SNS-XX-USA", [Other, ClayFighter with { Title = "Clay Fighter 2" }]));
+        var serials = new ByCodeSerials(("SNS-8C-USA", [ClayFighter]), ("SNS-XX-USA", [ClayFighter, Other]));
         var read = GarbledRead();
 
         ProductCodeReads.Resolve(read, null, serials, ["SNS-8C-USA", "SNS-XX-USA"]).ShouldBe(read);
