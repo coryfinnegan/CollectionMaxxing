@@ -1,5 +1,5 @@
-using CollectionMaxxing.Api.Tests.Support;
 using CollectionMaxxing.Api.Tests.Scanning.Events;
+using CollectionMaxxing.Api.Tests.Support;
 using CollectionMaxxing.Application.Catalog.Providers;
 using CollectionMaxxing.Application.ShelfReading;
 using CollectionMaxxing.Domain.Catalog;
@@ -427,5 +427,62 @@ public class LateShelfRowFoldedTests(ApiFixture api) : LateShelfRowTestBase(api)
         counters.GetProperty("owned").GetInt32().ShouldBe(1);
         counters.GetProperty("skipped").GetInt32().ShouldBe(0, "a folded read is not a skip the person sees");
         (await CountItemsAsync(libraryId)).ShouldBe(1);
+    }
+
+    /// <summary>The most provider requests the job makes for one late row, worst case: a kindless read whose first answer is of another kind than its snap's, asked again as the snap's kind.</summary>
+    private const int ProviderRequestCeilingPerLateRow = 2; // the read as it is, then once more as the snap's kind
+
+    [Fact]
+    public async Task One_late_row_makes_no_more_provider_requests_than_the_ceiling_in_the_worst_case()
+    {
+        string[] others = ["BRASS KEY HARBOR", "SILVER MOTH PARADE", "COPPER LAMP GARDEN"];
+        for (var i = 0; i < others.Length; i++)
+        {
+            Catalog.Answer(others[i], Film(others[i], $"f-other-{i}"));
+        }
+
+        Catalog.Answer(Zinnia, ZinniaBook, held: true);
+        Catalog.Answer(Zinnia, ZinniaFilm, held: true, whenKind: WorkKind.Film);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        object[] reads = [.. others.Select((t, i) => Full(t, null, "vhs", 1995, 0.1 + (i * 0.1))), Boxed(Read(title: Zinnia), 0.8)];
+        await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", reads);
+        var before = Catalog.Asked.Count;
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var asks = Catalog.Asked.Skip(before).Count(a => a.Title.StartsWith("zinnia", StringComparison.Ordinal));
+        asks.ShouldBeLessThanOrEqualTo(ProviderRequestCeilingPerLateRow, "provider requests one late row's job made: " + string.Join(", ", Catalog.Asked.Skip(before).Select(a => a.Title + "/" + a.Kind)));
+    }
+
+    private async Task<List<ScanCandidate>> TwoCopiesOfOneTapeAsync(bool lateAnswers)
+    {
+        // Two spines, far apart, both read as the same film; the server read the film once: one card is the server's read, the other a second copy.
+        Catalog.Answer(Harbor, HarborFilm, held: lateAnswers);
+        Catalog.Answer("QUILL HARBOR TIDS", HarborFilm, held: lateAnswers);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Boxed(Read(title: Harbor), 0.2), Boxed(Read(title: "QUILL HARBOR TIDS"), 0.6));
+        await ServerReadsAsync(editor, sessionId, snap, (Harbor, ShelfItemKind.Film));
+        // One answer at a time: the first row to answer is judged before the second has answered.
+        Catalog.Open(Harbor);
+        await RunJobsAsync();
+        Catalog.Open("QUILL HARBOR TIDS");
+        await RunJobsAsync();
+        return await RowsAsync(sessionId);
+    }
+
+    private static List<double?> Cards(List<ScanCandidate> rows) =>
+        [.. rows.Where(r => SkippedBy(r) is null).Select(r => r.BoxX).OrderBy(x => x)];
+
+    [Fact]
+    public async Task Two_copies_of_one_tape_read_late_end_as_two_cards_like_two_copies_read_in_time()
+    {
+        var inTime = await TwoCopiesOfOneTapeAsync(lateAnswers: false);
+        var late = await TwoCopiesOfOneTapeAsync(lateAnswers: true);
+
+        Cards(inTime).ShouldBe([0.2, 0.6], "two spines, two cards, one box each");
+        Cards(late).ShouldBe(Cards(inTime), "the order the answers came in makes no difference: the second copy is not lost");
     }
 }
