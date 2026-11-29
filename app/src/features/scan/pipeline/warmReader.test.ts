@@ -93,3 +93,58 @@ describe('warming the shelf reader when the scanner opens', () => {
     expect(warmer.opened()).toBeUndefined();
   });
 });
+
+describe('warming the shelf reader when the app comes to the foreground signed in', () => {
+  it('warms the reader on the first return to the foreground', () => {
+    const { warmer, send } = setup();
+    warmer.foregrounded();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('never warms when the server does not read shelves', () => {
+    const { warmer, send } = setup({ enabled: false });
+    warmer.foregrounded();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('warms at most once per floor, however often the app comes forward', () => {
+    const { warmer, send, advance } = setup();
+    warmer.foregrounded();
+    advance(WARM_AGAIN_AFTER_MS - 1000);
+    warmer.foregrounded();
+    expect(send).toHaveBeenCalledTimes(1);
+    advance(1000);
+    warmer.foregrounded();
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts a warm-up made when the scanner opened, and the scanner opening right after does not warm again', () => {
+    const { warmer, send, advance } = setup();
+    warmer.opened();
+    advance(60_000);
+    warmer.foregrounded();
+    expect(send).toHaveBeenCalledTimes(1);
+    warmer.foregrounded();
+    warmer.opened();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('warms a scanner that stayed open while the app was away longer than the floor', () => {
+    const { warmer, send, advance } = setup();
+    warmer.opened();
+    advance(WARM_AGAIN_AFTER_MS);
+    warmer.foregrounded();
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('changes nothing when the config cannot be read', () => {
+    const warmer = createReaderWarmer({
+      enabled: () => {
+        throw new Error('no config');
+      },
+      send: jest.fn(),
+      now: () => 0,
+    });
+    expect(() => warmer.foregrounded()).not.toThrow();
+  });
+});

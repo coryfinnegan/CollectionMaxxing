@@ -131,7 +131,15 @@ public sealed record GroundedCandidate(
 /// only, with the run.
 /// </summary>
 public sealed record GroundedRead(
-    string? Creator, string? Kind, string? Format, int? Year, string? Platform, string? Edition, string Profile, string? CreatorAsRead = null);
+    string? Creator,
+    string? Kind,
+    string? Format,
+    int? Year,
+    string? Platform,
+    string? Edition,
+    string Profile,
+    string? CreatorAsRead = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Lines = null);
 
 /// <summary>
 /// One read item after grounding: what the phone read, the verdict the live scorer gave and the top three releases (best first).

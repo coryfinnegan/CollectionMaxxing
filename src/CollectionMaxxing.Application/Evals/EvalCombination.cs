@@ -209,7 +209,10 @@ public static class EvalCombination
         item.Best?.Title,
         item.Best?.Year,
         EnumText.ParseOrNull<WorkKind>(item.Best?.Kind),
-        item.Box);
+        item.Box,
+        item.Read?.Lines,
+        item.Read?.Creator,
+        item.Best?.Creators);
 
     /// <summary>The scanner combines the two engines on a shelf shot only: a single cover or a loose item is read by the model alone.</summary>
     private static bool IsShelfShot(TruthEntry truth) =>

@@ -3,7 +3,6 @@
 import type { BoxDto, CandidateDto } from '@/api/generated/models';
 import type { Rect } from '@/native/cm-vision';
 import type { Placed, Size } from '@/features/scan/detail/overlay';
-import { fitImage } from '@/features/scan/detail/overlay';
 import type { PicSnap } from '@/features/scan/pipeline/pipelineStore';
 import type { StoredSnap } from '@/features/scan/pipeline/snapStore';
 
@@ -17,6 +16,8 @@ export interface Place {
   /** The stored still, when the phone still has it. */
   still?: { uri: string; width: number; height: number };
   box?: Rect;
+  /** Set when the row is the phone's own read (not the server's): the phone chose to leave the place unmarked, which is not the server's failure. */
+  phoneRow?: true;
   how: PlaceHow;
   /** The phone's stored crop of this item. */
   cropUri?: string;
@@ -42,7 +43,7 @@ export function placeOf(c: CandidateDto, ctx: PlaceContext): Place | null {
     const item = receipt.items.find((i) => i.candidateId === c.id || (!!c.localId && i.localId === c.localId))!;
     const snap = find(receipt.snapId);
     const stored = snap?.items.find((i) => i.localId === item.localId);
-    return placed(receipt.snapId, receipt.createdAt, snap, stored?.box, asRect(c.box), stored?.cropUri);
+    return placed(receipt.snapId, receipt.createdAt, snap, stored?.box, asRect(c.box), stored?.cropUri, true);
   }
   // A server row: its segment names the photo it was read from.
   const segment = c.segmentId ? ctx.snaps.find((s) => s.segmentId === c.segmentId) : undefined;
@@ -51,12 +52,12 @@ export function placeOf(c: CandidateDto, ctx: PlaceContext): Place | null {
   const kept = c.localId ? [...ctx.stored].reverse().find((s) => s.items.some((i) => i.localId === c.localId)) : undefined;
   if (kept) {
     const stored = kept.items.find((i) => i.localId === c.localId);
-    return placed(kept.snapId, kept.createdAt, kept, stored?.box, asRect(c.box), stored?.cropUri);
+    return placed(kept.snapId, kept.createdAt, kept, stored?.box, asRect(c.box), stored?.cropUri, true);
   }
   return null;
 }
 
-function placed(snapId: string, takenAt: number, snap: StoredSnap | undefined, phoneBox: Rect | undefined, serverBox: Rect | undefined, cropUri?: string): Place {
+function placed(snapId: string, takenAt: number, snap: StoredSnap | undefined, phoneBox: Rect | undefined, serverBox: Rect | undefined, cropUri?: string, phoneRow = false): Place {
   const box = phoneBox ?? serverBox;
   return {
     snapId,
@@ -65,11 +66,15 @@ function placed(snapId: string, takenAt: number, snap: StoredSnap | undefined, p
     ...(box ? { box } : {}),
     how: phoneBox ? 'phone' : serverBox ? 'server' : 'unmarked',
     ...(cropUri ? { cropUri } : {}),
+    ...(phoneRow && !box ? { phoneRow: true as const } : {}),
   };
 }
 
 /** The line under a photo whose place on it is not known. */
 export const UNMARKED_LINE = "Found in this photo. The server didn't mark where.";
+
+/** The line under a photo for a phone row that has no box: the phone left it unmarked on purpose, so nothing is said of the server. */
+export const PHONE_UNMARKED_LINE = 'Found in this photo.';
 
 /** A box taller than 2.5 times its width is a spine: it is turned to read. A wide, short box (a flat stack, a cover) is not. */
 export function isTall(box: Rect, still: Size): boolean {
@@ -79,6 +84,14 @@ export function isTall(box: Rect, still: Size): boolean {
 const usable = (size: Size): boolean => Number.isFinite(size.width) && Number.isFinite(size.height) && size.width > 0 && size.height > 0;
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const round = (n: number) => Math.round(n * 100) / 100;
+
+/** The photo scaled to cover the frame and centered: what overflows is cropped, so no bars show. */
+function coverImage(frame: Size, image: Size): Placed {
+  const scale = Math.max(frame.width / image.width, frame.height / image.height);
+  const width = image.width * scale;
+  const height = image.height * scale;
+  return { left: round((frame.width - width) / 2), top: round((frame.height - height) / 2), width: round(width), height: round(height) };
+}
 
 /** The band's height, in points. */
 export const BAND_HEIGHT = 220;
@@ -103,13 +116,13 @@ export interface BandView {
  * neighbors each side), never past 60% of the band (a flat stack, a cover). The still always covers the whole band: no bars. The
  * window is centered on the box and kept on the photo; a box at the photo's own edge moves the window just enough that its whole
  * outline shows. A box taller (or wider) than the band is cropped, and its outline is drawn round the part that shows, 4 pt in
- * from the band's edges, so all four edges always show. With no box, the whole photo, contained.
+ * from the band's edges, so all four edges always show. With no box, the photo fills the band, center cropped (no bars).
  */
 export function bandView(still: Size, box: Rect | undefined, band: Size): BandView {
   // A still whose size is 0 or not a finite number (while the image loads) is the whole photo, filling the band: any
   // sum with it would be NaN or infinite.
   if (!usable(still) || !usable(band)) return { image: { left: 0, top: 0, width: usable(band) ? band.width : 0, height: usable(band) ? band.height : 0 } };
-  if (!box || ![box.x, box.y, box.width, box.height].every(Number.isFinite)) return { image: fitImage(band, still) };
+  if (!box || ![box.x, box.y, box.width, box.height].every(Number.isFinite)) return { image: coverImage(band, still) };
   // A box of no width or height (a line the model drew) counts as 1 px, so the zoom never runs away.
   box = { ...box, width: Math.max(box.width, 1 / still.width), height: Math.max(box.height, 1 / still.height) };
   const boxPx = box.width * still.width;

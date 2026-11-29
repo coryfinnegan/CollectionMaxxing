@@ -115,11 +115,49 @@ internal static class CandidateProjection
         var releases = await LoadReleasesAsync(db, candidates.Select(c => c.LibraryId).Distinct().ToList(), releaseIds, cancellationToken);
         var art = await ArtworkLinks.ForCloseCallsAsync(db, candidates, cancellationToken);
         var crops = await CropUrlsAsync(db, candidates, cancellationToken);
+        var covers = await AlternativeCoversAsync(db, candidates, cancellationToken);
         return candidates.Select(c => ToDto(
             c,
             c.MatchedReleaseId is { } id && releases.TryGetValue(id, out var release) ? release : null,
             art,
-            crops.GetValueOrDefault(c.Id))).ToList();
+            crops.GetValueOrDefault(c.Id),
+            covers)).ToList();
+    }
+
+    /// <summary>
+    /// The cover each release named by a candidate's alternatives has now, by release id, from one query for all of them: the
+    /// downloaded cover, else the provider's cover address saved on the release. A release with neither is absent.
+    /// </summary>
+    private static async Task<Dictionary<Guid, string>> AlternativeCoversAsync(
+        IAppDbContext db, IReadOnlyList<ScanCandidate> candidates, CancellationToken cancellationToken)
+    {
+        var ids = candidates
+            .Where(c => !string.IsNullOrWhiteSpace(c.AlternativesJson))
+            .SelectMany(c => CandidateJson.ReadAlternatives(c.AlternativesJson!))
+            .Select(a => a.ReleaseId)
+            .Distinct()
+            .ToList();
+        if (ids.Count == 0)
+        {
+            return [];
+        }
+
+        var rows = await (from r in db.Releases.AsNoTracking()
+                          join w in db.Works.AsNoTracking() on r.WorkId equals w.Id
+                          where ids.Contains(r.Id)
+                          select new { r.Id, ReleaseCover = r.CoverAssetId, WorkCover = w.CoverAssetId, r.ProviderPayloadsJson })
+            .ToListAsync(cancellationToken);
+        var covers = new Dictionary<Guid, string>();
+        foreach (var row in rows)
+        {
+            var url = ItemProjection.CoverUrl(row.ReleaseCover ?? row.WorkCover) ?? CoverOutcome.CoverUrlOf(row.ProviderPayloadsJson);
+            if (url is not null)
+            {
+                covers[row.Id] = url;
+            }
+        }
+
+        return covers;
     }
 
     /// <summary>The kept segment crop of each candidate that has one, by candidate id. A resolved crop the item kept as its cover still shows: it is the same pair.</summary>
@@ -141,7 +179,7 @@ internal static class CandidateProjection
             .ToDictionary(g => g.Key, g => ItemProjection.CoverUrl(g.First().CropAssetId)!);
     }
 
-    public static CandidateDto ToDto(ScanCandidate c, ReleaseDto? release, IReadOnlyDictionary<Guid, string>? artwork = null, string? cropUrl = null)
+    public static CandidateDto ToDto(ScanCandidate c, ReleaseDto? release, IReadOnlyDictionary<Guid, string>? artwork = null, string? cropUrl = null, IReadOnlyDictionary<Guid, string>? covers = null)
     {
         var trace = CandidateJson.ReadTrace(c.TraceJson);
         var needsArt = ArtworkLinks.AsksForArt(c, trace);
@@ -150,13 +188,13 @@ internal static class CandidateProjection
         var edits = c.EditedFormat is null && c.EditedPlatform is null && c.EditedEdition is null
             ? null
             : new CandidateEditsDto(c.EditedFormat, c.EditedPlatform, c.EditedEdition);
-        var alternatives = AlternativesOf(c.AlternativesJson, needsArt ? artwork : null);
+        var alternatives = AlternativesOf(c.AlternativesJson, needsArt ? artwork : null, covers);
         var coverPick = trace.CoverPick is { } pick ? new CoverPickDto(pick.ReleaseId, pick.Reason) : null;
         return ToDto(c, release, trace, needsArt, needsCoverVerify, waitingForQuota, edits, alternatives, cropUrl, coverPick);
     }
 
     /// <summary>The stored alternatives as the response lists them; null when the candidate has none stored. A close call gets the artwork link of each.</summary>
-    private static List<CandidateAlternativeDto>? AlternativesOf(string? alternativesJson, IReadOnlyDictionary<Guid, string>? artwork)
+    private static List<CandidateAlternativeDto>? AlternativesOf(string? alternativesJson, IReadOnlyDictionary<Guid, string>? artwork, IReadOnlyDictionary<Guid, string>? covers)
     {
         if (string.IsNullOrWhiteSpace(alternativesJson))
         {
@@ -165,7 +203,8 @@ internal static class CandidateProjection
 
         return CandidateJson.ReadAlternatives(alternativesJson)
             .Select(a => new CandidateAlternativeDto(
-                a.ReleaseId, TitleCaser.ToTitleCase(a.Title), a.Format, a.Platform, a.Year, a.Score, a.Creators, a.CoverUrl,
+                a.ReleaseId, TitleCaser.ToTitleCase(a.Title), a.Format, a.Platform, a.Year, a.Score, a.Creators,
+                covers is not null && covers.TryGetValue(a.ReleaseId, out var cover) ? cover : a.CoverUrl,
                 a.AlreadyOwnedCount, artwork is null ? a.ArtworkUrl : artwork.GetValueOrDefault(a.ReleaseId)))
             .ToList();
     }

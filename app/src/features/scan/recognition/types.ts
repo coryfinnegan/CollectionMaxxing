@@ -31,6 +31,8 @@ export interface ReadItem {
   lines?: string[];
   /** Normalized 0..1 on the still, origin top-left. Absent when no Vision text matched. */
   box?: Rect;
+  /** The piece is too wide to mark one place (guardPieces.ts): it keeps its `box` here, so every step that combines reads sees the geometry it always did, but the box is neither sent nor stored nor outlined. */
+  boxless?: true;
   order: number;
   confidence: ModelConfidence;
   /**

@@ -47,6 +47,13 @@ describe('placeOf', () => {
     expect(place?.how).toBe('unmarked');
     expect(place?.box).toBeUndefined();
     expect(place?.still).toBeDefined();
+    expect(place?.phoneRow).toBeUndefined();
+  });
+
+  it('marks a phone row with no box as its own, so the line does not blame the server', () => {
+    const place = placeOf(candidate({ id: 'row-1' }), { snaps: [receipt()], stored: [stored({ items: [{ localId: 'local-1', text: 'Dune' }] })] });
+    expect(place?.how).toBe('unmarked');
+    expect(place?.phoneRow).toBe(true);
   });
 
   it('has no still when the phone cleaned it up, and no place at all for a barcode', () => {
@@ -157,10 +164,18 @@ describe('the band', () => {
     outlined(bandView(STILL, { x: 0, y: 0.4, width: 1, height: 0.1 }, band));
   });
 
-  it('shows the whole photo, contained, when the place is not known', () => {
+  it('fills the band with the photo, center cropped, when the place is not known: no bars', () => {
     const view = bandView(STILL, undefined, band);
     expect(view.box).toBeUndefined();
-    expect(view.image.height).toBe(band.height);
+    expect(view.image.left).toBeLessThanOrEqual(0);
+    expect(view.image.top).toBeLessThanOrEqual(0);
+    expect(view.image.left + view.image.width).toBeGreaterThanOrEqual(band.width - 0.01);
+    expect(view.image.top + view.image.height).toBeGreaterThanOrEqual(band.height - 0.01);
+    // Centered: what overflows is the same on both sides.
+    expect(view.image.left + view.image.width / 2).toBeCloseTo(band.width / 2, 0);
+    expect(view.image.top + view.image.height / 2).toBeCloseTo(band.height / 2, 0);
+    // The photo keeps its shape.
+    expect(view.image.width / view.image.height).toBeCloseTo(STILL.width / STILL.height, 1);
   });
 });
 

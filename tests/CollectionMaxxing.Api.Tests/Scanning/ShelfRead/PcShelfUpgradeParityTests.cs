@@ -1,5 +1,7 @@
+using CollectionMaxxing.Api.Tests.Catalog;
 using CollectionMaxxing.Api.Tests.Support;
 using CollectionMaxxing.Application.Evals;
+using CollectionMaxxing.Application.ShelfReading;
 using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Domain.Libraries;
 using CollectionMaxxing.Domain.Scanning;
@@ -69,8 +71,8 @@ public class PcShelfUpgradeParityTests(ApiFixture api) : ShelfReadTest(api)
 
         await using var context = Db.CreateContext();
         var rows = await context.ScanCandidates.IgnoreQueryFilters().AsNoTracking().Where(c => c.SessionId == sessionId).OrderBy(c => c.Seq).ToListAsync();
-        var standing = rows.Where(r => r.Decision != CandidateDecision.Rejected).ToList();
-        var skipped = rows.Where(r => r.Decision == CandidateDecision.Rejected).Select(r => r.VisibleText!).ToHashSet();
+        var standing = rows.Where(r => r.Decision != CandidateDecision.Rejected).ToList(); // the server's read of Harbor, saved skipped as a repeat of Vision's row, is not shown
+        var skipped = rows.Where(r => r.Decision == CandidateDecision.Rejected && r.Source != CandidateSource.PictureServerModel).Select(r => r.VisibleText!).ToHashSet();
         var (shown, leftOut) = ByTheEval();
 
         shown.ShouldBe([Harbor, Delta, Orchard], "the server's two, in order, then the Vision read the rule keeps");
@@ -116,9 +118,103 @@ public class PcShelfUpgradeParityTests(ApiFixture api) : ShelfReadTest(api)
         (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
 
         var rows = await context.ScanCandidates.IgnoreQueryFilters().AsNoTracking().Where(c => c.SessionId == sessionId).OrderBy(c => c.Seq).ToListAsync();
-        rows.Count.ShouldBe(2, "the server's find is one of the two phone rows, not a third");
-        rows.Select(ReleaseTitleOf).ShouldBe(evalRow.Items.Select(i => i.Best!.Title), "the live path shows the releases the eval row shows, from the same inputs");
-        rows.Select(r => (r.Id, r.Decision)).ShouldBe(before.Select(r => (r.Id, r.Decision)), "neither copy is skipped, accepted or changed by the server's read");
+        rows.Count.ShouldBe(3, "the server's find is one of the two phone rows, not a third shown: its read is saved skipped as a repeat");
+        var shown = rows.Where(r => r.Decision != CandidateDecision.Rejected || r.Source != CandidateSource.PictureServerModel).ToList();
+        shown.Select(ReleaseTitleOf).ShouldBe(evalRow.Items.Select(i => i.Best!.Title), "the live path shows the releases the eval row shows, from the same inputs");
+        shown.Select(r => (r.Id, r.Decision)).ShouldBe(before.Select(r => (r.Id, r.Decision)), "neither copy is skipped, accepted or changed by the server's read");
+    }
+
+    private const string Banner = "VELVET ORCHARD ROAD"; // printed on three spines (lines), and read as the title of a fourth: a banner
+
+    private static readonly string[] BannerShelf = ["Tidal Beacon Hill", "Amber Fox Lane", "Marble Owl Cove"];
+
+    [Fact]
+    public async Task A_read_of_a_banner_printed_on_other_spines_lines_is_left_out_by_the_eval_and_the_endpoint_alike()
+    {
+        var truths = new Dictionary<string, TruthEntry> { ["s1"] = new("s1", GoldenSets.Shelf, null, null, "shelf_segment") };
+        GroundedPhoto Row(string engine, GroundedItem[] items) => new("s1", engine, null, "ok", items, 0, 1000, null, "nominal");
+        GroundedItem Spine(string title, string readAs, double x, params string[] lines) => Game(title, readAs) with
+        {
+            Box = new Application.Scanning.Identify.ReadBox(x, 0.1, 0.05, 0.8),
+            Read = new GroundedRead(null, "game", null, null, null, null, "shelf_spine", Lines: lines),
+        };
+        GroundedItem[] vision = [.. BannerShelf.Select((title, i) => Spine(title, title, 0.1 * i, Banner)), Spine(Orchard, Banner, 0.9, Banner)];
+        var evalRow = EvalCombination.OfServerRead([Row(M3Gate.VisionEngine, vision), Row(ServerEngines.Model, [Game(Harbor)])], truths).Single();
+
+        evalRow.Items.Select(i => i.Best!.Title).ShouldBe([Harbor, .. BannerShelf], "the read of the banner is left out");
+
+        var library = await CreateLibraryAsync();
+        await CatalogAsync(Harbor, ScanData.Upc(9821));
+        await CatalogAsync(Orchard, ScanData.Upc(9822));
+        for (var i = 0; i < BannerShelf.Length; i++)
+        {
+            await CatalogAsync(BannerShelf[i], ScanData.Upc(9823 + i));
+        }
+
+        using var editor = As(library, LibraryRole.Editor);
+        var sessionId = await StartSessionWithoutAutoCommitAsync(editor, library.Id);
+        Dictionary<string, object?> Phone(string title, string readAs, double x)
+        {
+            var read = Read(title: readAs, kind: "game", year: 1996);
+            read["box"] = new { x, y = 0.1, width = 0.05, height = 0.8 };
+            read["lines"] = new[] { Banner };
+            return read;
+        }
+
+        var snap = await IdentifyShelfSnapAsync(
+            editor, sessionId, "shelf_segment", [.. BannerShelf.Select((title, i) => Phone(title, title, 0.1 * i)), Phone(Orchard, Banner, 0.9)]);
+        Reader.Answer = _ => ScriptedReader.Found(Harbor);
+
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        await using var context = Db.CreateContext();
+        var rows = await context.ScanCandidates.IgnoreQueryFilters().AsNoTracking().Where(c => c.SessionId == sessionId).OrderBy(c => c.Seq).ToListAsync();
+        var shown = rows.Where(r => r.Decision != CandidateDecision.Rejected).Select(r => ReleaseTitleOf(r)).Order().ToList();
+        shown.ShouldBe(evalRow.Items.Select(i => i.Best!.Title).Order(), ignoreOrder: true, "the endpoint shows what the eval shows, the lines counted the same way");
+    }
+
+    [Fact]
+    public async Task A_read_of_a_creators_name_is_left_out_by_the_eval_and_the_endpoint_alike_whether_the_server_read_or_its_release_names_the_creator()
+    {
+        const string ReleaseCreator = "Lana Ferguson"; // the best release of a server read has this creator
+        const string ReadCreator = "Marco Bellini"; // the server read itself named this creator; its release has none
+        var truths = new Dictionary<string, TruthEntry> { ["s1"] = new("s1", GoldenSets.Shelf, null, null, "shelf_segment") };
+        GroundedPhoto Row(string engine, GroundedItem[] items) => new("s1", engine, null, "ok", items, 0, 1000, null, "nominal");
+        GroundedItem[] server =
+        [
+            Game(Harbor) with { Candidates = [new GroundedCandidate(Harbor, "game", "game_cartridge", null, 1996, 0.95, [ReleaseCreator])] },
+            Game(Delta) with { Read = new GroundedRead(ReadCreator, "game", null, null, null, null, "shelf_spine") },
+        ];
+        GroundedItem[] vision = [Game("Ferguson Chronicles", "LANA FERGUSON"), Game("Bellini Tales", "MARCO BELLINI"), Game(Orchard)];
+        var evalRow = EvalCombination.OfServerRead([Row(M3Gate.VisionEngine, vision), Row(ServerEngines.Model, server)], truths).Single();
+
+        evalRow.Items.Select(i => i.Best!.Title).ShouldBe([Harbor, Delta, Orchard], "the two names are left out, the real read stands");
+
+        var library = await CreateLibraryAsync();
+        await CatalogSeed.AddAsync(Db, Harbor, WorkKind.Game, 1996, barcode: ScanData.Upc(9831), format: ReleaseFormat.GameCartridge, creators: [ReleaseCreator]);
+        await CatalogAsync(Delta, ScanData.Upc(9832));
+        await CatalogAsync("Ferguson Chronicles", ScanData.Upc(9833));
+        await CatalogAsync("Bellini Tales", ScanData.Upc(9834));
+        await CatalogAsync(Orchard, ScanData.Upc(9835));
+        using var editor = As(library, LibraryRole.Editor);
+        var sessionId = await StartSessionWithoutAutoCommitAsync(editor, library.Id);
+        var snap = await IdentifyShelfSnapAsync(
+            editor,
+            sessionId,
+            "shelf_segment",
+            Read(title: "LANA FERGUSON", kind: "game", year: 1996),
+            Read(title: "MARCO BELLINI", kind: "game", year: 1996),
+            Read(title: Orchard, kind: "game", year: 1996));
+        Reader.Answer = _ => new ShelfReadResult(
+            [new ShelfReadItem(Harbor, string.Empty, ShelfItemKind.Game), new ShelfReadItem(Delta, ReadCreator, ShelfItemKind.Game)],
+            ShelfReadStatus.Ok);
+
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        await using var context = Db.CreateContext();
+        var rows = await context.ScanCandidates.IgnoreQueryFilters().AsNoTracking().Where(c => c.SessionId == sessionId).OrderBy(c => c.Seq).ToListAsync();
+        var shown = rows.Where(r => r.Decision != CandidateDecision.Rejected).Select(r => ReleaseTitleOf(r)).ToList();
+        shown.ShouldBe([Harbor, Delta, Orchard], ignoreOrder: true, "the endpoint shows what the eval shows: the creator reaches the rule the same way");
     }
 
     /// <summary>The title of the release a row shows first.</summary>

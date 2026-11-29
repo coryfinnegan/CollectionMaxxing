@@ -55,6 +55,9 @@ export function toItemBox(box: Rect | undefined): ItemBox | undefined {
   return { x: unit(x), y: unit(y), width: unit(width), height: unit(height) };
 }
 
+/** The box a read goes out with: none for a piece the guard marked `boxless` (guardPieces.ts), whatever geometry the phone holds for it. The scanner and the eval runner both send this. */
+export const sentBoxOf = (item: ReadItem): ItemBox | undefined => (item.boxless ? undefined : toItemBox(item.box));
+
 /** The fields of `IdentifyItem` a read's words fill. Its position is added where the request is made (pipeline/payload.ts). */
 export function toIdentifyItem(item: ReadItem): IdentifyItem {
   const out: IdentifyItem = { localId: item.localId, text: item.text, title: item.title, kind: item.kind };

@@ -49,7 +49,7 @@ public class ShelfReadAddsTests(ApiFixture api) : ShelfReadTest(api)
         ReleaseTitle(added[0]).ShouldBe("Wave Race 64");
         SourceOf(added[0]).ShouldBe("picture_server_model");
         Resolution(added[0]).ShouldBe("matched");
-        (await CountCandidatesAsync(sessionId)).ShouldBe(2);
+        (await CountCandidatesAsync(sessionId)).ShouldBe(3, "the phone's row, the server's new find, and the server's read of the phone's title (skipped as a repeat of it)");
         Stills.Calls.ShouldBe(1);
         Reader.Calls.ShouldBe(1);
     }
@@ -65,7 +65,7 @@ public class ShelfReadAddsTests(ApiFixture api) : ShelfReadTest(api)
         var added = await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
 
         added.ShouldBeEmpty();
-        (await CountCandidatesAsync(sessionId)).ShouldBe(1);
+        (await CountCandidatesAsync(sessionId)).ShouldBe(2, "the server's read of the title is saved, skipped as a repeat of the phone's row");
     }
 
     [Fact]

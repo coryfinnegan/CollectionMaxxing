@@ -36,6 +36,8 @@ Every recognition job has exactly one Apple tool:
 
 No third-party AI, no vector database, and no cloud AI bill. **On a shelf (ADR-033):** an open-source vision-language model on the server that hosts your library (today, your own PC) also reads the snap, because it reads far more spines than the phone does: on the 20 golden shelf photos the phone's read gets 256 of 358 items right and the two reads combined, server first, get 318 (books 82% to 94%). Apple's read still shows first; the server's rows arrive some seconds later through `POST /api/v1/scan-sessions/{id}/snaps/{snapId}:read-shelf`, and phone rows the server's read leaves out move to skipped unless the person has acted on them. Single covers stay on the phone.
 
+**The shelf row ends the same whenever its answer arrives (ADR-035).** Identify gives the catalogue about 2 seconds a row; a row that is still `Pending` when the server's read arrives is answered later by the resolve job, which then runs the same kind, place and repeat passes and settles the snap again with the rule `:read-shelf` uses, so a late phone row is left out or stands exactly as an in-time one would. A server read that a phone row stands in for is saved as a repeat-skipped server row (it shows as no card, under Skipped as "Read twice"), and comes back as the card if the stand-in later loses its place. Five guardrails keep the phone's Vision rows that stand beside the server's read honest: the row's family must be a leading family on the photo, a title made only of banner words (on 3 or more spines) does not stand, nor does a server read's creator name, nor part of a server read's release, and numbers are not title words. On the phone, `guardPieces` merges a spine's own pieces after the shelf split (title boxes overlapping by 0.35, or closer than half the median pitch, under a 1.5-times-median width cap), and a wide leftover piece is split again or goes out with no box, so it lights nothing and never blocks a server card from borrowing a spine's box. A read the reader has started is finished and kept when the phone's request drops: a second ask for the snap joins it and is answered from the stored rows, the app's first retry after a dropped send is 5 seconds, and the reader is woken when the app returns to the foreground signed in, as well as when the scanner opens.
+
 **The model never decides a match on its own.** Its title is a search query, not an answer. That contains the main weakness of a small on-device model, which can confidently invent a plausible title: an invented title either finds nothing in the catalogue (→ Fix it) or loses to the text, platform and artwork evidence.
 
 **Privacy:** photos stay on the phone. Only the recognised text and structured fields are sent to our API. A photo leaves the phone only if
@@ -162,6 +164,7 @@ still
 still
   → Vision text recognition at 0°, 90°, 270° → lines + boxes; Vision rectangles → item outlines
   → split into items: spine columns (vertical lines grouped by overlap), rectangles, or the whole frame
+  → on a shelf: guardPieces merges a spine's own pieces and unboxes a wide leftover piece (ADR-035)
   → per item: text + crop + feature print → same local comparison → POST /identify
 ```
 
@@ -181,6 +184,7 @@ still
 - **Instant confirmation.** A barcode gets a bracket and a beep. A picture gets a white flash and a big **"Nice scan!"** check within 100 ms.
 - **A processing chip** while items are being identified. You never wait on it.
 - **Result cards**, newest first, above the shutter, with artwork, title, format/platform, and ownership ("You own 1") or **+ Add** / **Wishlist**. Tap a card for its detail.
+- **After a shutter snap of a shelf,** your photo stays on screen with the spines found so far outlined, one line ("Reading the shelf…", "About 12 found", then "12 found"), **Keep scanning** and **Review**. Auto-snap and barcodes pause while it is held.
 - **A status bar:** "17 items · 2 processing · Review ›".
 - A status chip that says what the scanner is seeing (*3 barcodes*, *Cartridge*, *Cover*, *Shelf*). It's information, not a control.
 

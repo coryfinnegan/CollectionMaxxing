@@ -221,14 +221,14 @@ export function ResultCard({ candidate, actions, reduceMotion }: { candidate: Ca
             ) : null}
             {addable && !accepted && !wishlisted ? (
               <View style={{ flexDirection: 'row', gap: spacing.xs }}>
-                <Button label="+ Add" accessibilityLabel={`Add ${copy.title}`} busy={busy} onPress={() => actions.onAdd(candidate)} style={{ flex: 1, paddingHorizontal: spacing.sm }} />
+                <Button label="+ Add" accessibilityLabel={`Add ${copy.title}`} busy={busy} onPress={() => actions.onAdd(candidate)} style={tightPadding} />
                 <Button
                   label="Wishlist"
                   variant="secondary"
                   accessibilityLabel={`Add ${copy.title} to wishlist`}
                   disabled={busy}
                   onPress={() => actions.onWishlist(candidate)}
-                  style={{ flex: 1, paddingHorizontal: spacing.sm }}
+                  style={tightPadding}
                 />
               </View>
             ) : null}
@@ -264,3 +264,6 @@ export function ResultCards({ cards, actions }: { cards: CandidateDto[]; actions
     </View>
   );
 }
+
+/** The pressable's own padding: a function style stays on the pressable, so the buttons keep their size and insets (a plain style goes on the wrapper). */
+const tightPadding = () => ({ paddingHorizontal: spacing.sm });
