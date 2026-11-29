@@ -497,6 +497,162 @@ describe('the answers', () => {
   });
 });
 
+describe('the newest photo first (#874)', () => {
+  const WEEK = 7 * 24 * 60 * 60 * 1000;
+  /** Two photos a week apart: the old one holds Emma and Persuasion, the new one Sanditon. Photos are seeded without a still. */
+  const twoPhotos = () => {
+    const emma = serverRead('Emma', 2);
+    const persuasion = serverRead('Persuasion', 3);
+    const sanditon = serverRead('Sanditon', 4);
+    seed([emma, persuasion, sanditon]);
+    seedPhoto([{ row: emma }, { row: persuasion }], { still: false, snapId: 'old', createdAt: Date.now() - WEEK });
+    seedPhoto([{ row: sanditon }], { still: false, snapId: 'new', createdAt: Date.now() });
+    return { emma, persuasion, sanditon };
+  };
+  const FROM = /^From /;
+
+  it('walks the photo taken last first, and says where the older photo begins on its first card only', async () => {
+    twoPhotos();
+    await open();
+    await onCard(/^Sanditon/);
+    expect(screen.getByText('1 of 3')).toBeTruthy();
+    expect(screen.queryByText(FROM)).toBeNull();
+    await press('Skip: Sanditon');
+    await onCard(/^Emma/);
+    expect(screen.getByText('2 of 3')).toBeTruthy();
+    expect(screen.getByText(FROM)).toBeTruthy();
+    await press('Skip: Emma');
+    await onCard(/^Persuasion/);
+    expect(screen.getByText('3 of 3')).toBeTruthy();
+    expect(screen.queryByText(FROM)).toBeNull();
+  });
+
+  it('steps back across the boundary with Undo, the caption going and coming with its card', async () => {
+    twoPhotos();
+    await open();
+    await onCard(/^Sanditon/);
+    await press('Skip: Sanditon');
+    await onCard(/^Emma/);
+    expect(screen.getByText(FROM)).toBeTruthy();
+    await press('Undo the last answer');
+    await onCard(/^Sanditon/);
+    expect(screen.queryByText(FROM)).toBeNull();
+    expect(screen.getByText('1 of 3')).toBeTruthy();
+    await press('Skip: Sanditon');
+    await onCard(/^Emma/);
+    expect(screen.getByText(FROM)).toBeTruthy();
+    expect(screen.getByText('2 of 3')).toBeTruthy();
+  });
+
+  it('keeps the card a walk was left on when a newer photo arrives, and walks the new photo next', async () => {
+    const emma = serverRead('Emma', 2);
+    const persuasion = serverRead('Persuasion', 3);
+    seed([emma, persuasion]);
+    seedPhoto([{ row: emma }, { row: persuasion }], { still: false, snapId: 'old', createdAt: Date.now() - WEEK });
+    // What a killed app left on the phone: Emma answered, Persuasion on screen.
+    const storage = new MemoryKeyValueStore();
+    createWalkStore({ storage }).getState().update(SESSION, () => ({ order: [emma.id, persuasion.id], stack: [{ id: emma.id, kind: 'skipped' }], place: persuasion.id, ended: false }));
+    setWalkStore(createWalkStore({ storage }));
+    await open();
+    await onCard(/^Persuasion/);
+    expect(screen.getByText('2 of 2')).toBeTruthy();
+    // A newer photo's row arrives: the card on screen does not move, and the count takes it in.
+    const sanditon = serverRead('Sanditon', 4);
+    await act(async () => {
+      getPipelineStore().getState().addSnap({
+        snapId: 'new',
+        libraryId: MOCK_LIBRARY_ID,
+        trigger: 'shutter',
+        createdAt: Date.now(),
+        thumbUri: 'file:///thumb.jpg',
+        phase: 'read',
+        sent: true,
+        sessionId: SESSION,
+        items: [{ localId: 'new-0', text: 't', title: 't', payload: { localId: 'new-0' } as never, candidateId: sanditon.id }],
+        unreadableCount: 0,
+      });
+      useCardsStore.getState().merge([sanditon], { announce: false });
+    });
+    expect(await screen.findByText('2 of 3')).toBeTruthy();
+    expect((await match()).props.accessibilityLabel).toMatch(/^Persuasion/);
+    await press('Skip: Persuasion');
+    await onCard(/^Sanditon/);
+    expect(screen.getByText('3 of 3')).toBeTruthy();
+  });
+
+  /** A newer photo's row arrives while the walk is open: the phone's receipt names it, and the server's row joins the cards. */
+  const arrive = async (row: CandidateDto, snapId = 'new') => {
+    await act(async () => {
+      getPipelineStore().getState().addSnap({
+        snapId,
+        libraryId: MOCK_LIBRARY_ID,
+        trigger: 'shutter',
+        createdAt: Date.now(),
+        thumbUri: 'file:///thumb.jpg',
+        phase: 'read',
+        sent: true,
+        sessionId: SESSION,
+        items: [{ localId: `${snapId}-0`, text: 't', title: 't', payload: { localId: `${snapId}-0` } as never, candidateId: row.id }],
+        unreadableCount: 0,
+      });
+      scanMock.sessions.get(SESSION)!.candidates.push(row);
+      useCardsStore.getState().merge([row], { announce: false });
+    });
+  };
+  const oldPhoto = () => {
+    const emma = serverRead('Emma', 2);
+    const persuasion = serverRead('Persuasion', 3);
+    const sanditon = serverRead('Sanditon', 5);
+    seed([emma, persuasion, sanditon]);
+    seedPhoto([{ row: emma }, { row: persuasion }, { row: sanditon }], { still: false, snapId: 'old', createdAt: Date.now() - WEEK });
+  };
+
+  it('walks a photo that arrives while other cards are unseen right after the card on screen', async () => {
+    oldPhoto();
+    await open();
+    await onCard(/^Emma/);
+    await arrive(serverRead('Northanger', 4));
+    expect(await screen.findByText('1 of 4')).toBeTruthy();
+    await press('Skip: Emma');
+    await onCard(/^Northanger/);
+    expect(screen.getByText('2 of 4')).toBeTruthy();
+  });
+
+  it('puts the caption back on the first card to return to an older photo that a newer one split', async () => {
+    oldPhoto();
+    await open();
+    await onCard(/^Emma/);
+    expect(screen.getByText(FROM)).toBeTruthy();
+    await press('Skip: Emma');
+    await onCard(/^Persuasion/);
+    expect(screen.queryByText(FROM)).toBeNull();
+    await arrive(serverRead('Northanger', 4));
+    await press('Skip: Persuasion');
+    await onCard(/^Northanger/);
+    expect(screen.queryByText(FROM)).toBeNull();
+    await press('Skip: Northanger');
+    await onCard(/^Sanditon/);
+    expect(screen.getByText(FROM)).toBeTruthy();
+  });
+
+  it('keeps the card of a Check them walk on screen when a newer photo adds a matched row', async () => {
+    const dune = confident('Dune', 1);
+    const heat = confident('Heat', 3);
+    seed([dune, heat]);
+    seedPhoto([{ row: dune }, { row: heat }], { still: false, snapId: 'old', createdAt: Date.now() - WEEK });
+    await open();
+    await press('Check the 2 matched by themselves');
+    expect(await screen.findByText('1 of 2')).toBeTruthy();
+    await onCard(/^Dune/);
+    await arrive(confident('Alien', 4));
+    expect(await screen.findByText('1 of 3')).toBeTruthy();
+    expect((await match()).props.accessibilityLabel).toMatch(/^Dune/);
+    await press('Skip: Dune');
+    await onCard(/^Alien/);
+    expect(screen.getByText('2 of 3')).toBeTruthy();
+  });
+});
+
 describe('late rows and server skips', () => {
   it('adds a late row to the end of the walk, never before the card on screen', async () => {
     const a = serverRead('Emma', 2);

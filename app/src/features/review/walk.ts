@@ -97,8 +97,9 @@ export function shelfOrder<T>(entries: readonly { item: T; box: Rect }[]): T[] {
 }
 
 /**
- * The order rows are walked in: photos in the order they were taken; inside a photo the rows with a box in shelf order, then the
- * photo's rows with no box in the server's order (`seq`); rows from no photo last, in the server's order.
+ * The order rows are walked in: photos newest first (the one taken last comes first, #874); inside a photo the rows with a box in
+ * shelf order, then the photo's rows with no box in the server's order (`seq`); rows from no photo last, in the server's order.
+ * (A row carries no time of its own, so a row from no photo cannot be placed by time.)
  */
 export function orderRows(rows: readonly CandidateDto[], places: Readonly<Record<string, Place | null | undefined>>): CandidateDto[] {
   const bySeq = (a: CandidateDto, b: CandidateDto) => a.seq - b.seq;
@@ -115,13 +116,40 @@ export function orderRows(rows: readonly CandidateDto[], places: Readonly<Record
     photos.set(place.snapId, photo);
   }
   const ordered = [...photos.values()]
-    .sort((a, b) => a.takenAt - b.takenAt)
+    .sort((a, b) => b.takenAt - a.takenAt)
     .flatMap((photo) => {
       const boxed = photo.rows.filter((c) => places[c.id]?.box);
       const unboxed = photo.rows.filter((c) => !places[c.id]?.box).sort(bySeq);
       return [...shelfOrder(boxed.map((c) => ({ item: c, box: places[c.id]!.box! }))), ...unboxed];
     });
   return [...ordered, ...loose.sort(bySeq)];
+}
+
+/** Which photo a card came from and when it was taken: kept in the walk, because a row's receipt goes once its answer is in. */
+export type Seen = Pick<Place, 'snapId' | 'takenAt'>;
+
+/** The calendar day of a time, in the phone's time zone. */
+const dayOf = (t: number): string => {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+};
+
+/**
+ * "From 22 Nov", on the card where the walk comes to a photo from before today: the first card of that photo, and the first card
+ * back on it after a newer photo split it (the card before it is from another photo). The date is in the phone's own format and
+ * time zone; the year is added when the photo is from another year. Null on every other card.
+ */
+export function captionFor(id: string, order: readonly string[], places: Readonly<Record<string, Seen | null | undefined>>, now: number): string | null {
+  const place = places[id];
+  // A time before 2001 is no real time (a placeholder), so it has no date to name.
+  if (!place || place.takenAt < 1e12 || dayOf(place.takenAt) === dayOf(now)) return null;
+  const at = order.indexOf(id);
+  if (at < 0) return null;
+  const before = at > 0 ? places[order[at - 1]!] : undefined;
+  if (before && before.snapId === place.snapId) return null;
+  const taken = new Date(place.takenAt);
+  const sameYear = taken.getFullYear() === new Date(now).getFullYear();
+  return `From ${taken.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) })}`;
 }
 
 /** The rows that need the person, in walking order. */
@@ -141,7 +169,7 @@ export interface Answer {
   prevChecked?: boolean;
 }
 
-/** A walk: the rows in the order they joined (fixed once joined, so a late row never jumps the queue), the answers, and the card on screen. */
+/** A walk: the rows in the order they joined, the answers, and the card on screen. */
 export interface WalkState {
   order: string[];
   stack: Answer[];
@@ -149,15 +177,44 @@ export interface WalkState {
   place: string | null;
   /** The person reached the end: rows that join later wait behind "N more to check". */
   ended: boolean;
+  /** The photo each card was taken from, noted while the card was known, so the caption stays on the right card after an answer or a restart. */
+  seen?: Record<string, Seen>;
 }
 
 export const emptyWalk = (): WalkState => ({ order: [], stack: [], place: null, ended: false });
 
-/** Adds rows that need the person and are not in the walk yet, at its end. */
+/**
+ * Adds rows that need the person and are not in the walk yet. `ids` is the walk's queue in the order the walk wants (newest photo
+ * first). The answered cards and the card on screen keep their place, and the cards not yet seen keep their order among themselves;
+ * a new row goes where the queue puts it among those, right after the row before it in the queue. So a new photo's cards come next,
+ * and a late row never moves a card the person has answered or is looking at.
+ */
 export function joinWalk(state: WalkState, ids: readonly string[]): WalkState {
   const known = new Set(state.order);
-  const fresh = ids.filter((id) => !known.has(id));
-  return fresh.length === 0 ? state : { ...state, order: [...state.order, ...fresh] };
+  const fresh = new Set(ids.filter((id) => !known.has(id)));
+  if (fresh.size === 0) return state;
+  const answered = new Set(state.stack.map((a) => a.id));
+  const kept = (id: string) => answered.has(id) || id === state.place;
+  const unseen = state.order.filter((id) => !kept(id));
+  let after = -1;
+  for (const id of ids) {
+    if (fresh.has(id)) unseen.splice(++after, 0, id);
+    else {
+      const at = unseen.indexOf(id);
+      if (at >= 0) after = at;
+    }
+  }
+  return { ...state, order: [...state.order.filter(kept), ...unseen] };
+}
+
+/** Notes the photo of every card in the walk that is known and not noted yet (the same state back when there is nothing new). */
+export function rememberPhotos(state: WalkState, places: Readonly<Record<string, Place | null | undefined>>): WalkState {
+  let seen = state.seen;
+  for (const id of state.order) {
+    const place = places[id];
+    if (place && !seen?.[id]) seen = { ...seen, [id]: { snapId: place.snapId, takenAt: place.takenAt } };
+  }
+  return seen === state.seen ? state : { ...state, seen };
 }
 
 export function answerWalk(state: WalkState, answer: Answer): WalkState {
