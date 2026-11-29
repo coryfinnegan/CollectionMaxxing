@@ -1,4 +1,5 @@
 using CollectionMaxxing.Application.Catalog;
+using CollectionMaxxing.Application.Evals;
 using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -19,7 +20,7 @@ internal sealed class LocalCatalogSearch(AppDbContext db) : ILocalCatalogSearch
     public async Task<IReadOnlyList<LocalHit>> FindAsync(LocalSearch search, CancellationToken cancellationToken)
     {
         var title = search.NormalizedTitle;
-        var (releases, works) = Candidates(search);
+        var (releases, works) = Candidates(search, EvalAnswerRecording.Current?.ReadAt);
 
         var rows = await (from r in releases
                           join w in works on r.WorkId equals w.Id
@@ -38,6 +39,8 @@ internal sealed class LocalCatalogSearch(AppDbContext db) : ILocalCatalogSearch
             return [];
         }
 
+        var later = EvalAnswerRecording.Current?.ReadAt;
+
         // Which releases each search finds, in its order: one query per few searches, each search a ranked and capped branch of a union.
         var matches = new List<Match>();
         for (var start = 0; start < searches.Count; start += SearchesPerQuery)
@@ -45,7 +48,7 @@ internal sealed class LocalCatalogSearch(AppDbContext db) : ILocalCatalogSearch
             IQueryable<Match>? union = null;
             for (var index = start; index < Math.Min(start + SearchesPerQuery, searches.Count); index++)
             {
-                var branch = Ranked(searches[index], index);
+                var branch = Ranked(searches[index], index, later);
                 union = union is null ? branch : union.Concat(branch);
             }
 
@@ -82,10 +85,16 @@ internal sealed class LocalCatalogSearch(AppDbContext db) : ILocalCatalogSearch
     }
 
     /// <summary>The releases the caller may see, and the works whose title is close to the search's: the rows a search ranks.</summary>
-    private (IQueryable<Release> Releases, IQueryable<Work> Works) Candidates(LocalSearch search)
+    private (IQueryable<Release> Releases, IQueryable<Work> Works) Candidates(LocalSearch search, DateTimeOffset? later)
     {
         var title = search.NormalizedTitle;
         var releases = db.Releases.AsNoTracking(); // the query filter hides other libraries' releases
+        if (later is { } cutoff)
+        {
+            // An eval re-score (only): the catalogue as it stood when the run was read, so a release a scan made since is not a candidate.
+            releases = releases.Where(r => r.CreatedAt <= cutoff);
+        }
+
         var works = db.Works.AsNoTracking()
             .Where(w => EF.Functions.TrigramsSimilarity(w.NormalizedTitle, title) >= MinimumSimilarity || w.NormalizedTitle.Contains(title));
 
@@ -109,10 +118,10 @@ internal sealed class LocalCatalogSearch(AppDbContext db) : ILocalCatalogSearch
     }
 
     /// <summary>One search's best releases, best first, as ids and the keys they were ranked by (so a union of searches can be put back in order).</summary>
-    private IQueryable<Match> Ranked(LocalSearch search, int index)
+    private IQueryable<Match> Ranked(LocalSearch search, int index, DateTimeOffset? later)
     {
         var title = search.NormalizedTitle;
-        var (releases, works) = Candidates(search);
+        var (releases, works) = Candidates(search, later);
         return (from r in releases
                 join w in works on r.WorkId equals w.Id
                 orderby EF.Functions.TrigramsSimilarity(w.NormalizedTitle, title) descending, w.Title, r.Id

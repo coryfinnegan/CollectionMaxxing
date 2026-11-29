@@ -28,6 +28,7 @@ public sealed class EvalRegrounder(
     IGoldenSet golden,
     IEvalResults results,
     IEvalInputs inputs,
+    IEvalAnswerRecordings recordings,
     IEvalRunStore store,
     EvalRunCoordinator coordinator,
     EvalRunScoring scoring,
@@ -206,11 +207,14 @@ public sealed class EvalRegrounder(
         var skipped = new List<SkippedPhoto>(kept.Skipped);
         var truthSet = scoring.Prepare(kept.Photos.Select(p => p.PhotoId).Distinct(StringComparer.Ordinal), skipped);
         var memo = new EvalGroundingMemo();
+        // The answers the phone run's own scoring recorded: served as they were, whatever the providers, their cache and the library did since. A run from before
+        // recordings has none: this re-score records as it goes, and the next one replays.
+        var recording = recordings.Load(kept.RunId) ?? new EvalAnswerRecording(kept.RunId, kept.ReadAt, EvalRecordingOrigin.Missing);
         var photos = new List<GroundedPhoto>();
         var givenUp = 0;
         foreach (var photo in kept.Photos.Where(p => truthSet.Listing.ContainsKey(p.PhotoId)))
         {
-            if (await GroundWithRetriesAsync(photo, memo, cancellationToken) is { } grounded)
+            if (await GroundWithRetriesAsync(photo, memo, recording, cancellationToken) is { } grounded)
             {
                 photos.AddRange(grounded);
             }
@@ -248,7 +252,8 @@ public sealed class EvalRegrounder(
             kept.Partial || givenUp > 0, // the phone's own flag, and partial besides only when this re-ground had to leave a photo out
             kept.BaselineNote,
             photos,
-            new EvalRegroundedFrom(kept.RunId, kept.ReadAt));
+            new EvalRegroundedFrom(kept.RunId, kept.ReadAt),
+            recording);
         if (logger.IsEnabled(LogLevel.Information))
         {
             logger.LogInformation("Eval re-ground grounded {Grounded} distinct reads and reused {Reused} repeats.", memo.Grounded, memo.Reused);
@@ -262,13 +267,13 @@ public sealed class EvalRegrounder(
     /// try has failed too: the photo is given up on. The wait runs on the injected clock, and a run that opens while it waits cancels it at once
     /// (<paramref name="cancellationToken"/> is the one <see cref="RegroundAsync"/> links to the open-run token), so nothing is written.
     /// </summary>
-    private async Task<IReadOnlyList<GroundedPhoto>?> GroundWithRetriesAsync(KeptPhoto photo, EvalGroundingMemo memo, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<GroundedPhoto>?> GroundWithRetriesAsync(KeptPhoto photo, EvalGroundingMemo memo, EvalAnswerRecording recording, CancellationToken cancellationToken)
     {
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                return await scoring.GroundPhotoAsync(photo.Results, memo, cancellationToken, ServerReadMode.Read);
+                return await scoring.GroundPhotoAsync(photo.Results, memo, cancellationToken, ServerReadMode.Read, recording);
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {

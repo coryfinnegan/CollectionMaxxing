@@ -30,6 +30,9 @@ public sealed class EvalRunProgress
 
     public EvalGroundingMemo Memo { get; private set; } = new();
 
+    /// <summary>The provider answers this run's groundings used so far, kept with the run's files when it is scored. In memory like the memo: after a restart the run records the rest.</summary>
+    public EvalAnswerRecording? Recording { get; set; }
+
     /// <summary>
     /// True once the worker has decided, since the API started, whether the last run's kept readings need grounding again (<see cref="EvalRegrounder"/>).
     /// It decides once, whatever the answer and however the try ends, so a failure is never tried again in a loop; a request file is another matter.
@@ -49,6 +52,7 @@ public sealed class EvalRunProgress
 
         RunId = runId;
         Memo = new EvalGroundingMemo();
+        Recording = null;
         _failing.Clear();
     }
 
@@ -161,7 +165,8 @@ public sealed class EvalRunProcessor(
                 currentUser.Initialize(opener, await memberships.GetMembershipsAsync(opener, cancellationToken));
             }
 
-            var grounded = await scoring.GroundPhotoAsync(photo.Results, progress.Memo, cancellationToken, ServerReadMode.CachedOnly);
+            progress.Recording ??= new EvalAnswerRecording(runId, header.OpenedAt, EvalRecordingOrigin.PhoneRun);
+            var grounded = await scoring.GroundPhotoAsync(photo.Results, progress.Memo, cancellationToken, ServerReadMode.CachedOnly, progress.Recording);
 
             // A grounding that was cut short by the app stopping may hand back a thin answer instead of an error: never keep that.
             cancellationToken.ThrowIfCancellationRequested();
@@ -266,7 +271,8 @@ public sealed class EvalRunProcessor(
                 header.ConfigVersion,
                 partial,
                 header.BaselineNote,
-                [.. photos.Where(p => truthSet.Listing.ContainsKey(p.PhotoId))]);
+                [.. photos.Where(p => truthSet.Listing.ContainsKey(p.PhotoId))],
+                Recording: progress.Recording);
             scored = await scoring.ScoreAsync(run, truthSet, skipped, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

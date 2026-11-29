@@ -67,7 +67,7 @@ public sealed class FileEvalInputs(IOptions<EvalsOptions> options, ILogger<FileE
     {
         try
         {
-            var path = Path.Combine(folder, DatedStem(folder, inputs) + DatedSuffix);
+            var path = Path.Combine(folder, DatedStem(folder, inputs.RunId, inputs.ReadAt) + DatedSuffix);
             await WriteWholeAsync(path, text, cancellationToken);
             Prune(folder, path);
         }
@@ -78,7 +78,7 @@ public sealed class FileEvalInputs(IOptions<EvalsOptions> options, ILogger<FileE
     }
 
     /// <summary>The name stem of this run's dated result file (found by its run id, so a numbered <c>-2</c> file matches), or the read date and run id when none is found.</summary>
-    private static string DatedStem(string folder, KeptRunInputs inputs)
+    internal static string DatedStem(string folder, string runId, DateTimeOffset readAt)
     {
         foreach (var file in Directory.EnumerateFiles(folder, "????-??-??-*.json"))
         {
@@ -91,7 +91,7 @@ public sealed class FileEvalInputs(IOptions<EvalsOptions> options, ILogger<FileE
             try
             {
                 var info = new FileInfo(file);
-                if (info.Length <= MaxFileBytes && JsonSerializer.Deserialize<EvalSummary>(EvalFileIo.ReadAllText(file), Json)?.RunId == inputs.RunId)
+                if (info.Length <= MaxFileBytes && JsonSerializer.Deserialize<EvalSummary>(EvalFileIo.ReadAllText(file), Json)?.RunId == runId)
                 {
                     return Path.GetFileNameWithoutExtension(name);
                 }
@@ -102,7 +102,7 @@ public sealed class FileEvalInputs(IOptions<EvalsOptions> options, ILogger<FileE
             }
         }
 
-        return string.Create(CultureInfo.InvariantCulture, $"{inputs.ReadAt.UtcDateTime:yyyy-MM-dd}-{inputs.RunId}");
+        return string.Create(CultureInfo.InvariantCulture, $"{readAt.UtcDateTime:yyyy-MM-dd}-{runId}");
     }
 
     // Exactly the names this class writes: a date, a dash, a stem, "-inputs.json". Never latest-*, never a result summary.

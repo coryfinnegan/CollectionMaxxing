@@ -31,7 +31,8 @@ public static class EvalReport
         ScoringThresholds? scoring = null,
         string? baselineThresholdHash = null,
         EvalRegroundedFrom? regroundedFrom = null,
-        string? serverReader = null)
+        string? serverReader = null,
+        string? replayNote = null)
     {
         var scored = EvalScorer.Score(run.Photos, truths);
         var metrics = EvalRegression.Flatten(scored.Engines);
@@ -56,11 +57,11 @@ public static class EvalReport
             thresholdHash,
             note,
             regroundedFrom);
-        return new EvaluatedRun(summary, scored.Misses, Markdown(summary, scored.Misses, serverReader, scored.SetAside));
+        return new EvaluatedRun(summary, scored.Misses, Markdown(summary, scored.Misses, serverReader, scored.SetAside, replayNote));
     }
 
     /// <summary>The report that stays on the PC: the gate table, the regression check and the worst misses by id (truth against what was read).</summary>
-    public static string Markdown(EvalSummary summary, IReadOnlyList<EvalMiss> misses, string? serverReader = null, IReadOnlyList<EvalSetAside>? setAside = null)
+    public static string Markdown(EvalSummary summary, IReadOnlyList<EvalMiss> misses, string? serverReader = null, IReadOnlyList<EvalSetAside>? setAside = null, string? replayNote = null)
     {
         var text = new StringBuilder();
         if (summary.RegroundedFrom is { } from)
@@ -77,6 +78,11 @@ public static class EvalReport
             .Append(summary.Device.BuildNumber is { } build ? " build " + build : string.Empty)
             .AppendLine().AppendLine();
         text.Append("Scored ").Append(summary.ScoredPhotos).Append(" photos; skipped ").Append(summary.Skipped.Count).AppendLine(".").AppendLine();
+        if (replayNote is not null)
+        {
+            text.AppendLine(replayNote).AppendLine();
+        }
+
         foreach (var skip in summary.Skipped.Take(MaxSkippedListed))
         {
             // Ids and a reason word only: a photo skipped for a bad read, or scored with items trimmed (trimmed_items_120_of_151).

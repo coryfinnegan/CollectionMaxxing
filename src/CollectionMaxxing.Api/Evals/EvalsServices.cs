@@ -18,6 +18,7 @@ public static class EvalsServices
         services.AddSingleton<IGoldenSet, FileGoldenSet>();
         services.AddSingleton<IEvalResults, FileEvalResults>();
         services.AddSingleton<IEvalInputs, FileEvalInputs>(); // the phone's readings of the last run, kept for a re-ground after a deploy
+        services.AddSingleton<IEvalAnswerRecordings, FileEvalAnswerRecordings>(); // the provider answers a run used, replayed by its re-scores
         services.AddGameSerials(); // the grounder reads product codes the way /identify does (ADR-031)
         // The server reads the golden photos itself for the server_model and server_vision rows (ADR-033) with the shelf reader AddInfrastructure() registers; off with no endpoint.
         services.AddScoped<IServerReadings, ServerReadings>();
