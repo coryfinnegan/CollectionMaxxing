@@ -65,6 +65,10 @@ public sealed class ResolvePendingIdentify(
         var (stored, profile) = StoredRead.From(candidate);
         var facts = await WithSnapKindAsync(candidate, stored, cancellationToken);
         var answer = await grounding.GroundAsync(facts, profile, options.JobResolveBudget, cancellationToken);
+        if (job.ProofItemId is null && profile == ScoringProfileKind.ShelfSpine)
+        {
+            answer = await WithKindPassAsync(candidate, facts, profile, answer, cancellationToken);
+        }
 
         // The answer lands under the session's lock, on rows read fresh inside it: a request that resolved the same
         // candidate while the providers were being asked wins, and this run becomes the no-op it should be.
@@ -73,6 +77,11 @@ public sealed class ResolvePendingIdentify(
             var session = await ScanSessions.FindMineAsync(db, currentUser, job.SessionId, cancellationToken);
             var row = await db.ScanCandidates.FirstOrDefaultAsync(
                 c => c.Id == job.CandidateId && c.SessionId == job.SessionId, cancellationToken);
+            if (row is not null)
+            {
+                await db.ScanCandidates.Entry(row).ReloadAsync(cancellationToken); // what another request did meanwhile, not the copy read before the lock
+            }
+
             if (session is null || session.Status != ScanSessionStatus.Open || row is null || row.Resolution != CandidateResolution.Pending)
             {
                 return;
@@ -104,7 +113,19 @@ public sealed class ResolvePendingIdentify(
             }
             else if (job.ProofItemId is null)
             {
-                await autoCommit.TryAddAsync(session, row, job.UserId, currentUser.RoleIn(job.LibraryId), cancellationToken, coverFiles);
+                // A phone row of a shelf snap ends as it would have had the catalogue answered it inside identify's budget: the places and
+                // repeats of its photo, and, when the server has read the snap, the server-first settle. Only a row that stands is added.
+                var skip = row.Resolution == CandidateResolution.Pending
+                    ? null
+                    : await LateShelfRow.FinishAsync(db, resolver, row, answer, cancellationToken);
+                if (skip is not null)
+                {
+                    CandidateSkip.Apply(row, skip);
+                }
+                else
+                {
+                    await autoCommit.TryAddAsync(session, row, job.UserId, currentUser.RoleIn(job.LibraryId), cancellationToken, coverFiles);
+                }
             }
 
             if (row.Resolution == CandidateResolution.Pending)
@@ -121,6 +142,69 @@ public sealed class ResolvePendingIdentify(
                 await releaseCovers.DeleteFilesAsync(coverFiles); // nothing points at the covers just downloaded
                 throw;
             }
+        }
+    }
+
+    /// <summary>
+    /// The kind pass identify makes over a whole shot (<see cref="ShotKindRule"/>), for the one read the job answers: asked again as the kind
+    /// the snap's other reads say it is of, when it names none and its answer is ambiguous and of another kind. The snap's other reads join the
+    /// vote only; they are not asked again. A read with no snap, or alone in it, has no vote to count and is left as it was.
+    /// </summary>
+    private async Task<BarcodeResolution> WithKindPassAsync(
+        ScanCandidate candidate, ReadFacts facts, ScoringProfileKind profile, BarcodeResolution answer, CancellationToken cancellationToken)
+    {
+        if (candidate.SnapId is not { } snapId || answer.Verdict != ResolutionVerdict.Ambiguous)
+        {
+            return answer;
+        }
+
+        var others = await db.ScanCandidates.AsNoTracking()
+            .Where(c => c.SessionId == candidate.SessionId && c.SnapId == snapId && c.Id != candidate.Id && c.Resolution != CandidateResolution.Pending)
+            .ToListAsync(cancellationToken);
+        if (others.Count == 0)
+        {
+            return answer;
+        }
+
+        var kinds = await ShelfSnapSettle.KindsAsync(db, others, cancellationToken);
+        var vote = others.Select(other =>
+        {
+            var (otherFacts, otherProfile) = StoredRead.From(other);
+            var matched = other.Resolution is CandidateResolution.Matched or CandidateResolution.Ambiguous;
+            return new ShotKindRead(
+                otherProfile == ScoringProfileKind.ShelfSpine && otherFacts.ProductCode is null && otherFacts.SearchText is not null,
+                otherFacts.Kind,
+                other.Resolution switch
+                {
+                    CandidateResolution.Matched => ResolutionVerdict.Matched,
+                    CandidateResolution.Ambiguous => ResolutionVerdict.Ambiguous,
+                    _ => ResolutionVerdict.NotFound,
+                },
+                matched && ShelfSnapSettle.BestOf(other) is { } best && kinds.TryGetValue(best.ReleaseId, out var kind) ? kind : null);
+        }).ToList();
+
+        using var pass = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        pass.CancelAfter(ShotKindRule.Budget);
+        var retried = await grounding.RetryShotKindAsync(
+            [new ShotKindRetry(facts, profile, answer, read => AskWithinAsync(read, pass.Token, cancellationToken), pass.Token)],
+            null,
+            (releaseIds, token) => ShotKindRule.LocalKindsAsync(db, releaseIds, token),
+            cancellationToken,
+            vote,
+            (releaseIds, token) => SeriesNeighbour.LocalTitlesAsync(db, releaseIds, token));
+        return retried[0];
+    }
+
+    /// <summary>Asks the providers about one read within the pass's budget; an ask the budget runs out on is a failed answer, never an exception.</summary>
+    private async Task<ProviderAnswers> AskWithinAsync(ReadFacts facts, CancellationToken budget, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await grounding.AskProvidersAsync(facts, cancellationToken, budget);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new ProviderAnswers([], [new TraceStep("budget", "timeout", 0)], true);
         }
     }
 
