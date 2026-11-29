@@ -109,6 +109,13 @@ async function refocusAndWaitForRefetch() {
   });
 }
 
+/** More, then Delete, then the confirmation: nothing is deleted before the last press. */
+async function deleteFromMore() {
+  await fireEvent.press(await screen.findByLabelText('More'));
+  await fireEvent.press(await screen.findByLabelText('Delete'));
+  await fireEvent.press(await screen.findByLabelText('Delete'));
+}
+
 describe('ItemDetailScreen', () => {
   it('shows the facts, the location breadcrumb and the other copies', async () => {
     entry().item.locationId = 'a0000000-0000-4000-8000-000000000003';
@@ -123,7 +130,7 @@ describe('ItemDetailScreen', () => {
     await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
     await screen.findByText('The Matrix');
 
-    await fireEvent.press(await screen.findByLabelText('Move'));
+    await fireEvent.press(await screen.findByLabelText(/^Location/));
     await fireEvent.press(await screen.findByLabelText('Shelf 1'));
 
     await waitFor(() => expect(entry().item.locationId).toBe('a0000000-0000-4000-8000-000000000002'));
@@ -134,21 +141,21 @@ describe('ItemDetailScreen', () => {
     entry().item.editionVerified = false;
     const unverified = await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
 
-    expect(await screen.findByText('Edition unverified')).toBeTruthy();
+    expect(await screen.findByText('Edition not checked')).toBeTruthy();
     await unverified.unmount();
 
     entry().item.editionVerified = true;
     await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
 
     expect(await screen.findByText('The Matrix')).toBeTruthy();
-    expect(screen.queryByText('Edition unverified')).toBeNull();
+    expect(screen.queryByText('Edition not checked')).toBeNull();
   });
 
   it('offers a barcode scan while the edition is unverified, and stays quiet once it is proven', async () => {
     entry().item.editionVerified = false;
     const unverified = await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
 
-    await fireEvent.press(await screen.findByLabelText('Scan barcode to verify edition'));
+    await fireEvent.press(await screen.findByLabelText('Scan the barcode'));
     expect(boundScanStore.getState().binding).toEqual({
       libraryId: MOCK_LIBRARY_ID,
       itemId: MATRIX,
@@ -162,7 +169,7 @@ describe('ItemDetailScreen', () => {
     await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
 
     expect(await screen.findByText('The Matrix')).toBeTruthy();
-    expect(screen.queryByLabelText('Scan barcode to verify edition')).toBeNull();
+    expect(screen.queryByLabelText('Scan the barcode')).toBeNull();
   });
 
   it('shows friendly copy when the item is gone', async () => {
@@ -171,7 +178,7 @@ describe('ItemDetailScreen', () => {
     expect(screen.getByText("That's no longer here. Refresh and try again.")).toBeTruthy();
   });
 
-  it('sets the notes on a plain card', async () => {
+  it('sets the notes on a plain row', async () => {
     entry().item.notes = 'Slipcover missing';
     await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
     await screen.findByText('The Matrix');
@@ -180,12 +187,12 @@ describe('ItemDetailScreen', () => {
     expect(screen.getByText('Slipcover missing')).toBeTruthy();
   });
 
-  it('says none on the notes card when there are no notes', async () => {
+  it('leaves the notes row out when there are no notes', async () => {
     await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
     await screen.findByText('The Matrix');
 
-    expect(screen.getByText('Notes')).toBeTruthy();
-    expect(screen.getByText('None')).toBeTruthy();
+    expect(screen.queryByText('Notes')).toBeNull();
+    expect(screen.queryByText('None')).toBeNull();
   });
 
   it('counts a work owned more than once in plain words', async () => {
@@ -214,7 +221,7 @@ describe('ItemDetailScreen', () => {
     await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
     await screen.findByText('The Matrix');
 
-    await fireEvent.press(await screen.findByLabelText('Delete'));
+    await deleteFromMore();
 
     await waitFor(() => expect(mockRouter.back).toHaveBeenCalled());
     expect(entry().item.deletedAt).not.toBeNull();
@@ -226,7 +233,7 @@ describe('ItemDetailScreen', () => {
     await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
     await screen.findByText('The Matrix');
 
-    await fireEvent.press(await screen.findByLabelText('Delete'));
+    await deleteFromMore();
 
     await waitFor(() => expect(mockRouter.replace).toHaveBeenCalledWith('/library'));
     expect(mockRouter.back).not.toHaveBeenCalled();
@@ -239,13 +246,13 @@ describe('ItemDetailScreen', () => {
     await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
     await screen.findByText('The Matrix');
 
-    await fireEvent.press(await screen.findByLabelText('Delete'));
+    await deleteFromMore();
 
     expect(await screen.findByText("Couldn't load this item")).toBeTruthy();
     expect(screen.getByText('Deleted The Matrix')).toBeTruthy();
     await fireEvent.press(screen.getByLabelText('Undo'));
 
-    expect(await screen.findByLabelText('Move')).toBeTruthy();
+    expect(await screen.findByLabelText('Edit')).toBeTruthy();
     expect(entry().item.deletedAt).toBeNull();
     expect(screen.queryByText('Deleted The Matrix')).toBeNull();
   });
@@ -253,7 +260,7 @@ describe('ItemDetailScreen', () => {
   it('Undo after a delete brings the item back to the list', async () => {
     const detail = await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
     await screen.findByText('The Matrix');
-    await fireEvent.press(await screen.findByLabelText('Delete'));
+    await deleteFromMore();
     await waitFor(() => expect(mockRouter.back).toHaveBeenCalled());
     await detail.unmount();
 
@@ -269,7 +276,7 @@ describe('ItemDetailScreen', () => {
   });
 
   describe('for each role', () => {
-    const editingControls = ['Edit', 'Move', 'Delete', 'Scan barcode to verify edition'];
+    const editingControls = ['Edit', 'Lend it', 'More', 'Scan the barcode'];
 
     it.each(['owner', 'editor'] as const)('offers an %s every editing action', async (role) => {
       asRole(role);
@@ -292,7 +299,7 @@ describe('ItemDetailScreen', () => {
 
       for (const label of editingControls) expect(screen.queryByLabelText(label)).toBeNull();
       expect(screen.getByText('Owned')).toBeTruthy();
-      expect(screen.getByText('Edition unverified')).toBeTruthy();
+      expect(screen.getByText('Edition not checked')).toBeTruthy();
     });
 
     it('keeps the editing actions hidden until the role is known', async () => {
@@ -300,7 +307,7 @@ describe('ItemDetailScreen', () => {
       await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
       await screen.findByText('The Matrix');
 
-      expect(screen.queryByLabelText('Delete')).toBeNull();
+      expect(screen.queryByLabelText('More')).toBeNull();
       expect(screen.queryByLabelText('Edit')).toBeNull();
     });
 
@@ -316,8 +323,8 @@ describe('ItemDetailScreen', () => {
         await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
 
         expect(await screen.findByLabelText('Edit')).toBeTruthy();
-        expect(screen.getByText('Edition unverified')).toBeTruthy();
-        expect(screen.queryByLabelText('Scan barcode to verify edition')).toBeNull();
+        expect(screen.getByText('Edition not checked')).toBeTruthy();
+        expect(screen.queryByLabelText('Scan the barcode')).toBeNull();
       });
     });
   });
