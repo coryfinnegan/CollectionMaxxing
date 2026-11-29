@@ -199,10 +199,12 @@ public class ChangeItemEditionTests(ApiFixture api) : ApiTest(api)
     public async Task Mixing_the_edition_fields_with_a_release_or_a_barcode_is_a_bad_request(string body)
     {
         var (library, editor, itemId, releaseId, _) = await OwnedDvdAsync();
+        await ItemSeed.AddPlatformAsync(Db, "Super Nintendo", "SNES"); // a KNOWN platform: the 400 is the exclusivity rule, not an unknown name
 
         var response = await ChangeAsync(editor, library.Id, itemId, await ETagAsync(editor, library.Id, itemId), JsonSerializer.Deserialize<JsonElement>(body));
 
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await ReadJsonAsync(response)).GetProperty("code").GetString().ShouldBe("item.edition_or_release");
         (await ReadItemAsync(itemId)).ReleaseId.ShouldBe(releaseId);
     }
 
@@ -310,6 +312,89 @@ public class ChangeItemEditionTests(ApiFixture api) : ApiTest(api)
         var response = await ChangeCurrentAsync(editor, library.Id, itemId, new { format = "bluray" });
 
         (await ReadJsonAsync(response)).GetProperty("otherCopiesOnRelease").GetInt32().ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task Other_copies_on_the_release_counts_owned_lent_and_missing_but_not_wishlist_or_sold()
+    {
+        var (library, editor, itemId, _, workId) = await OwnedDvdAsync();
+        var bluray = await ItemSeed.AddReleaseAsync(Db, workId: workId, format: ReleaseFormat.Bluray);
+        foreach (var status in new[] { ItemStatus.Owned, ItemStatus.Lent, ItemStatus.Missing, ItemStatus.Wishlist, ItemStatus.Sold })
+        {
+            await TestData.CreateItemAsync(Db, library, bluray, status: status);
+        }
+
+        var response = await ChangeCurrentAsync(editor, library.Id, itemId, new { format = "bluray" });
+
+        (await ReadJsonAsync(response)).GetProperty("otherCopiesOnRelease").GetInt32().ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task Another_works_release_of_the_same_format_is_never_chosen()
+    {
+        var library = await CreateLibraryAsync();
+        var editor = ClientFor(library, LibraryRole.Editor);
+        var strangerBluray = await ItemSeed.AddReleaseAsync(Db, "Some Other Film", format: ReleaseFormat.Bluray); // seeded first: sorts first
+        var releaseId = await ItemSeed.AddReleaseAsync(Db, "The Lion King");
+        var itemId = await TestData.CreateItemAsync(Db, library, releaseId);
+
+        var response = await ChangeCurrentAsync(editor, library.Id, itemId, new { format = "bluray" });
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var newId = (await ReadJsonAsync(response)).GetProperty("releaseId").GetGuid();
+        newId.ShouldNotBe(strangerBluray);
+        (await ReadReleaseAsync(newId)).WorkId.ShouldBe(await ItemSeed.WorkOfAsync(Db, releaseId));
+    }
+
+    [Fact]
+    public async Task Another_librarys_private_release_is_never_chosen_even_for_an_editor_of_both()
+    {
+        var (library, _, itemId, _, workId) = await OwnedDvdAsync();
+        var other = await CreateLibraryAsync();
+        var foreign = await ItemSeed.AddReleaseAsync(Db, workId: workId, format: ReleaseFormat.Bluray, ownerLibraryId: other.Id);
+        await using (var context = Db.CreateContext())
+        {
+            context.LibraryMembers.Add(new LibraryMember(other.Id, library.EditorId, LibraryRole.Editor, DateTimeOffset.UtcNow));
+            await context.SaveChangesAsync();
+        }
+
+        var response = await ChangeCurrentAsync(ClientFor(library, LibraryRole.Editor), library.Id, itemId, new { format = "bluray" });
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var newId = (await ReadJsonAsync(response)).GetProperty("releaseId").GetGuid();
+        newId.ShouldNotBe(foreign);
+        (await ReadReleaseAsync(newId)).OwnerLibraryId.ShouldBe(library.Id, "a private release for this library was made instead");
+        (await ClientFor(library, LibraryRole.Owner).GetAsync(ItemUrl(library.Id, itemId))).StatusCode
+            .ShouldBe(HttpStatusCode.OK, "the library's other members can still read the item");
+    }
+
+    [Theory]
+    [InlineData(200, HttpStatusCode.OK)]
+    [InlineData(201, HttpStatusCode.BadRequest)]
+    public async Task An_edition_is_at_most_200_characters(int length, HttpStatusCode expected)
+    {
+        var (library, editor, itemId, _, _) = await OwnedDvdAsync();
+
+        var response = await ChangeCurrentAsync(editor, library.Id, itemId, new { edition = new string('x', length) });
+
+        response.StatusCode.ShouldBe(expected);
+        if (expected == HttpStatusCode.BadRequest)
+        {
+            (await ReadJsonAsync(response)).GetProperty("code").GetString().ShouldBe("item.edition_too_long");
+        }
+    }
+
+    [Fact]
+    public async Task A_platform_on_a_work_that_is_not_a_game_is_refused()
+    {
+        var (library, editor, itemId, releaseId, _) = await OwnedDvdAsync();
+        await ItemSeed.AddPlatformAsync(Db, "Super Nintendo", "SNES");
+
+        var response = await ChangeCurrentAsync(editor, library.Id, itemId, new { platform = "SNES" });
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await ReadJsonAsync(response)).GetProperty("code").GetString().ShouldBe("item.platform_not_for_kind");
+        (await ReadItemAsync(itemId)).ReleaseId.ShouldBe(releaseId);
     }
 
     [Fact]

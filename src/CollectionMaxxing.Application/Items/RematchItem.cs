@@ -167,6 +167,9 @@ public static class RematchItem
     /// </summary>
     public static class ChangeEdition
     {
+        /// <summary>The release column's width.</summary>
+        public const int MaxEditionLength = 200;
+
         public sealed record Command(Guid LibraryId, Guid Id, string? IfMatch, ReleaseFormat? Format, string? Platform, string? Edition);
 
         public sealed class Handler(
@@ -200,6 +203,11 @@ public static class RematchItem
                         "item.format_does_not_fit", $"A {current.Work.Kind.ToString().ToLowerInvariant()} doesn't come in that format.", "format");
                 }
 
+                if (command.Edition?.Trim().Length > MaxEditionLength)
+                {
+                    return ItemErrors.Invalid("item.edition_too_long", $"An edition can be at most {MaxEditionLength} characters.", "edition");
+                }
+
                 var platformId = origin.PlatformId;
                 if (!string.IsNullOrWhiteSpace(command.Platform))
                 {
@@ -207,6 +215,11 @@ public static class RematchItem
                     if (EditionReleases.PlatformOf(platforms, command.Platform) is not { } named)
                     {
                         return ItemErrors.Invalid("item.platform_unknown", "That platform isn't in the catalog.", "platform");
+                    }
+
+                    if (current.Work.Kind != WorkKind.Game)
+                    {
+                        return ItemErrors.Invalid("item.platform_not_for_kind", "Only games have a platform.", "platform");
                     }
 
                     platformId = named;

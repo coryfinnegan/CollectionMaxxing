@@ -19,9 +19,11 @@ public sealed class EditionReleases(IAppDbContext db, IIdGenerator ids)
         Release origin, ReleaseFormat format, Guid? platformId, string? edition, Guid libraryId, Guid? sessionId, DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        // The query filter already hides other libraries' private releases; global ones come first.
+        // Global releases and this library's own, never another library's: the query filter allows every library the CALLER
+        // belongs to, which is wider than the item's library. Global ones come first.
         var siblings = await db.Releases.AsNoTracking()
-            .Where(r => r.WorkId == origin.WorkId && r.Format == format && r.PlatformId == platformId)
+            .Where(r => r.WorkId == origin.WorkId && r.Format == format && r.PlatformId == platformId
+                && (r.OwnerLibraryId == null || r.OwnerLibraryId == libraryId))
             .OrderBy(r => r.OwnerLibraryId != null).ThenBy(r => r.CreatedAt).ThenBy(r => r.Id)
             .ToListAsync(cancellationToken);
         if (siblings.FirstOrDefault(r => SameEdition(r.Edition, edition)) is { } found)
