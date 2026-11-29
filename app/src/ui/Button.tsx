@@ -1,6 +1,6 @@
 // First: this module needs Unistyles configured before it runs (#305).
 import '@/theme/unistyles';
-import { ActivityIndicator, Pressable, StyleSheet as RNStyleSheet, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
+import { ActivityIndicator, Pressable, type PressableProps } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from './Text';
@@ -17,27 +17,13 @@ type ButtonProps = Omit<PressableProps, 'children'> & {
   haptic?: PressHaptic;
 };
 
-/** The keys that place the button among its neighbors: they belong on the outer wrapper, so `flex: 1` sizes the whole button. */
-const LAYOUT_KEYS = new Set([
-  'flex', 'flexGrow', 'flexShrink', 'flexBasis', 'alignSelf', 'width', 'maxWidth', 'minWidth', 'position', 'top', 'left', 'right', 'bottom', 'zIndex',
-  'margin', 'marginTop', 'marginBottom', 'marginLeft', 'marginRight', 'marginHorizontal', 'marginVertical', 'marginStart', 'marginEnd',
-]);
-
-/** Splits a caller's style: where the button sits goes outside, how it looks (padding, colors, height) stays on the pressable. */
-function splitStyle(style: StyleProp<ViewStyle>): { outer: ViewStyle; inner: ViewStyle } {
-  const flat = RNStyleSheet.flatten(style) ?? {};
-  const outer: Record<string, unknown> = {};
-  const inner: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(flat)) (LAYOUT_KEYS.has(key) ? outer : inner)[key] = value;
-  return { outer: outer as ViewStyle, inner: inner as ViewStyle };
-}
-
 export function Button({ label, variant = 'primary', busy = false, disabled, style, haptic = 'tap', onPress, onPressIn, onPressOut, ...rest }: ButtonProps) {
   const { theme } = useUnistyles();
   const press = usePressFeedback(haptic);
   const isDisabled = disabled || busy;
-  // A style that depends on the press state is the pressable's own; a plain one is split between the wrapper and the pressable.
-  const split = typeof style === 'function' ? null : splitStyle(style);
+  // The caller's layout style (flex, margin, a minimum height) goes on the outer wrapper, so `flex: 1` sizes the whole button. Only a
+  // style that depends on the press state stays on the pressable. The pressable fills the wrapper.
+  const outerStyle = typeof style === 'function' ? null : style;
   const textColor =
     variant === 'primary'
       ? theme.colors.onAccent
@@ -47,7 +33,7 @@ export function Button({ label, variant = 'primary', busy = false, disabled, sty
           ? theme.fixed.white
           : theme.colors.ink;
   return (
-    <Animated.View style={[press.style, split?.outer]}>
+    <Animated.View style={[press.style, outerStyle]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
@@ -72,7 +58,7 @@ export function Button({ label, variant = 'primary', busy = false, disabled, sty
         }}
         style={(state) => [
           styles.button({ variant, disabled: isDisabled, pressed: state.pressed }),
-          typeof style === 'function' ? style(state) : split?.inner,
+          typeof style === 'function' ? style(state) : null,
         ]}
       >
         {busy ? <ActivityIndicator color={textColor} /> : null}

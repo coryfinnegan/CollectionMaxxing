@@ -228,14 +228,14 @@ test.describe('visual', () => {
 
     test('review walk', async ({ page, open }) => {
       await openWalk(page, open);
-      await showMatch(page, 'Suddenly You', 0);
+      await showMatch(page, 'Suddenly You', 2001);
       await expectShot(page, 'review-walk');
     });
 
     test('review walk no cover', async ({ page, open }) => {
       await openWalk(page, open);
       // The engine preselected the 2003 edition, which has no art: the spine strip grows into the cover's place.
-      await expect(page.getByLabel(/^Match 2 of 2: Suddenly You/)).toBeVisible();
+      await expect(page.getByTestId('match-reel')).toHaveAttribute('aria-label', /^Suddenly You.*2003/);
       await expectShot(page, 'review-walk-nocover');
     });
 
@@ -258,7 +258,7 @@ test.describe('visual', () => {
 
     test('review walk wide shelf', async ({ page, open }) => {
       await openWalk(page, open, shelfSnap(WIDE_SHELF, WIDE_SPINES));
-      await showMatch(page, 'Suddenly You', 0);
+      await showMatch(page, 'Suddenly You', 2001);
       await expectShot(page, 'review-walk-wide-shelf');
     });
 
@@ -267,7 +267,7 @@ test.describe('visual', () => {
 
       test('review walk dark', async ({ page, open }) => {
         await openWalk(page, open);
-        await showMatch(page, 'Suddenly You', 0);
+        await showMatch(page, 'Suddenly You', 2001);
         await expectShot(page, 'review-walk-dark');
       });
     });
@@ -544,9 +544,10 @@ async function openWalk(page: Page, open: (path: string) => Promise<void>, snap 
   await page.waitForTimeout(600);
 }
 
-/** Pages the match reel to one match, as a swipe would. */
-async function showMatch(page: Page, title: string, index: number) {
-  await page.getByTestId('match-pages').evaluate((el, i) => el.scrollTo({ left: i * el.clientWidth, behavior: 'instant' as ScrollBehavior }), index);
-  await expect(page.getByLabel(new RegExp(`^Match ${index + 1} of \\d+: ${title}`))).toBeVisible();
+/** Makes the match of that year the one on screen, as a tap on its row under "Other matches" does. */
+async function showMatch(page: Page, title: string, year: number) {
+  const reel = page.getByTestId('match-reel');
+  if (!((await reel.getAttribute('aria-label')) ?? '').includes(String(year))) await page.getByRole('button', { name: `Show ${title}` }).click();
+  await expect(reel).toHaveAttribute('aria-label', new RegExp(`^${title}.*${year}`));
   await page.waitForTimeout(300);
 }

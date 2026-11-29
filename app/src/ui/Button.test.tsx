@@ -57,10 +57,12 @@ describe('Button', () => {
     }
   });
 
-  it("keeps a caller's look (height) on the pressable itself", async () => {
+  it('has the pressable fill the wrapper, so a minimum height on the wrapper is the button height', async () => {
     await renderWithProviders(<Button label="Add" style={{ minHeight: 52 }} onPress={() => undefined} />);
 
-    const style = screen.getByRole('button', { name: 'Add' }).props.style;
-    expect(StyleSheet.flatten(typeof style === 'function' ? style({ pressed: false }) : style).minHeight).toBe(52);
+    const button = screen.getByRole('button', { name: 'Add' });
+    expect(StyleSheet.flatten(button.parent!.props.style).minHeight).toBe(52);
+    const style = button.props.style;
+    expect(StyleSheet.flatten(typeof style === 'function' ? style({ pressed: false }) : style).flexGrow).toBe(1);
   });
 });
