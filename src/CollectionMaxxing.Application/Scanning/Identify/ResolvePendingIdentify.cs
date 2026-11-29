@@ -118,11 +118,7 @@ public sealed class ResolvePendingIdentify(
                 var skip = row.Resolution == CandidateResolution.Pending
                     ? null
                     : await LateShelfRow.FinishAsync(db, resolver, row, answer, cancellationToken);
-                if (skip is not null)
-                {
-                    CandidateSkip.Apply(row, skip);
-                }
-                else
+                if (skip is null)
                 {
                     await autoCommit.TryAddAsync(session, row, job.UserId, currentUser.RoleIn(job.LibraryId), cancellationToken, coverFiles);
                 }

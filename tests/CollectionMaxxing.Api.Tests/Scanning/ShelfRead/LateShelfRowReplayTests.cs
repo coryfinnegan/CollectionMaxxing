@@ -176,6 +176,7 @@ public class LateShelfRowReplayTests(ApiFixture api) : LateShelfRowTestBase(api)
             [Photo(M3Gate.VisionEngine, visionRows), Photo(ServerEngines.Model, serverRows)], truths).Single();
         var expected = evalRow.Items.Select(i => i.Best?.Title).Where(t => t is not null).Select(t => TitleNormalizer.Normalize(t!)).Order().ToList();
 
+        AssertEveryServerReadIsStoodFor(rows);
         shown.ShouldBe(expected, "the app shows the rows the eval shows\n" + string.Join("\n", rows.Select(r =>
             $"{r.Seq} {(r.Source == CandidateSource.PictureServerModel ? "S" : StoredRead.IsUnconfirmed(r.InferredJson) ? "M" : "V")} [{r.VisibleText}] -> {ReleaseTitleOf(r)} {r.Resolution} skip={SkippedBy(r)} why={ReasonOf(r)} box={r.BoxX}")));
         shown.Count.ShouldBeLessThan(phone.Count + serverRows.Count - 10, "far fewer than the 33 rows Review walked");

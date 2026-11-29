@@ -379,6 +379,54 @@ internal static class ShelfSnapSettle
         return skips.TryGetValue(self.Id, out var own) && TheServersToChange(self, picked) ? own : null;
     }
 
+    /// <summary>
+    /// Every read of the server is stood for by exactly one row, unless a person acted to remove it: its own row, or the phone row it was folded into
+    /// (saved skipped as a repeat of that row). When a late answer takes the stand-in phone row's place (it is skipped for a lost place, a repeat of a
+    /// stronger read, or the server's rule), the folded read is the card: the server's skip is cleared and it takes the box and segment of the phone
+    /// row it stood behind. A skip the person made (no <c>AutoDecision</c> beside it) is never cleared, and nor is a read whose stand-in row the
+    /// person set aside. Saves nothing; the caller holds the session's lock.
+    /// </summary>
+    public static async Task RestoreUnrepresentedReadsAsync(IAppDbContext db, ScanSnap snap, CancellationToken cancellationToken)
+    {
+        var rows = await db.ScanCandidates
+            .Where(c => c.SessionId == snap.SessionId && c.SnapId == snap.Id)
+            .OrderBy(c => c.Seq)
+            .ToListAsync(cancellationToken);
+        var phone = rows.Where(c => c.Source is CandidateSource.PictureText or CandidateSource.PictureAppleModel).ToList();
+        var standing = phone.Where(row => !GoneFromTheShelf(row)).Select(ReleaseKeyOf).OfType<PcShelfUpgrade.ReleaseKey>().ToHashSet();
+        var snapSegment = phone.Select(row => row.SegmentId).FirstOrDefault(id => id is not null);
+        foreach (var folded in rows.Where(c => c.Source == CandidateSource.PictureServerModel
+            && SkipReasons.Of(c.Decision, c.AlreadyOwnedCount, CandidateJson.ReadTrace(c.TraceJson)) == SkipReason.Repeat))
+        {
+            if (ReleaseKeyOf(folded) is not { } key || standing.Contains(key))
+            {
+                continue;
+            }
+
+            var behind = phone.FirstOrDefault(row => ReleaseKeyOf(row) == key && BoxOf(row) is not null)
+                ?? phone.FirstOrDefault(row => ReleaseKeyOf(row) == key);
+            var trace = CandidateJson.ReadTrace(folded.TraceJson);
+            folded.Decision = CandidateDecision.Undecided;
+            folded.TraceJson = CandidateJson.Serialize(trace with
+            {
+                Steps = [.. trace.Steps.Where(step => !(step.Provider == RepeatReads.StepName && step.Outcome == SkippedOutcome))],
+                AutoDecision = null,
+            });
+            if (behind is not null)
+            {
+                await TakePlaceAsync(db, folded, behind, behind.SegmentId ?? snapSegment, cancellationToken);
+            }
+        }
+    }
+
+    /// <summary>A phone row the server or the reading took off the shelf (a repeat, a lost place, a fragment, an unfound spine, the server's own rule): it stands for nothing. An owned or wishlisted row still shows its tape.</summary>
+    private static bool GoneFromTheShelf(ScanCandidate row) =>
+        SkipReasons.Of(row.Decision, row.AlreadyOwnedCount, CandidateJson.ReadTrace(row.TraceJson))
+            is SkipReason.Repeat or SkipReason.Place or SkipReason.Fragment or SkipReason.UnfoundSpine or SkipReason.ServerDidNotSee;
+
+    private static PcShelfUpgrade.ReleaseKey? ReleaseKeyOf(ScanCandidate row) =>
+        BestOf(row) is { } best ? PcShelfUpgrade.ReleaseKey.Of(best.Title, best.Year) : null;
+
     /// <summary>Records on a row why the settle keeps it, replacing the reason an earlier settle gave it. Saves nothing.</summary>
     private static void Stamp(ScanCandidate row, string reason)
     {

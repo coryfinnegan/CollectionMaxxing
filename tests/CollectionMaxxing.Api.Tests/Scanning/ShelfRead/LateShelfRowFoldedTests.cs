@@ -264,4 +264,72 @@ public class LateShelfRowFoldedTests(ApiFixture api) : LateShelfRowTestBase(api)
             ReadAs(after, untouched.VisibleText!).Version.ShouldBe(untouched.Version, $"{untouched.VisibleText} was written");
         }
     }
+
+    [Fact]
+    public async Task A_spine_whose_stand_in_row_loses_its_place_to_a_late_read_the_server_left_out_shows_the_servers_read()
+    {
+        Catalog.Answer("EMBER COPPER LETTRS", EmberBook);
+        Catalog.Answer(Ember, EmberBook);
+        Catalog.Answer("Quartz Meridian Tales", Film("Quartz Meridian Tales", "f-quartz"), held: true);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        var model = Full("Quartz Meridian Tales", "film", "vhs", 1995, 0.3);
+        model["unconfirmed"] = true;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Boxed(Read(title: "EMBER COPPER LETTRS"), 0.3), model);
+        await ServerReadsAsync(editor, sessionId, snap, (Ember, ShelfItemKind.Book));
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(ReadAs(rows, "EMBER COPPER LETTRS")).ShouldBe("place", "the late model read is the stronger of the two at that place");
+        SkippedBy(ReadAs(rows, "Quartz Meridian Tales")).ShouldBe("server_read", "a film where the server read only books");
+        var server = rows.Single(r => r.Source == CandidateSource.PictureServerModel);
+        SkippedBy(server).ShouldBeNull("nothing else stands at that spine: the server's read is the card");
+        server.Decision.ShouldBe(CandidateDecision.Undecided);
+        server.BoxX.ShouldBe(0.3, "it takes the place of the row it stood behind");
+        AssertEveryServerReadIsStoodFor(rows);
+    }
+
+    [Fact]
+    public async Task A_folded_read_of_an_owned_release_is_counted_once()
+    {
+        Catalog.Answer(Harbor, HarborFilm);
+        Catalog.Answer("QUILL HARBOR TIDS", HarborFilm);
+        var (editor, sessionId, libraryId) = await StartAsync(autoAdd: true);
+        using var _1 = editor;
+        await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Full("QUILL HARBOR TIDS", "film", "vhs", 1995, 0.3)); // added by itself: the library owns it now
+        (await CountItemsAsync(libraryId)).ShouldBe(1);
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Full("QUILL HARBOR TIDS", "film", "vhs", 1995, 0.3));
+        await ServerReadsAsync(editor, sessionId, snap, (Harbor, ShelfItemKind.Film));
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(rows.Single(r => r.Source == CandidateSource.PictureServerModel)).ShouldBe("repeat", "the server's read is folded into the phone row of the second snap");
+
+        var counters = (await GetSessionAsync(editor, sessionId)).GetProperty("counters");
+
+        counters.GetProperty("captured").GetInt32().ShouldBe(2, "the two phone rows; the folded read is no candidate of its own");
+        counters.GetProperty("owned").GetInt32().ShouldBe(1);
+        counters.GetProperty("skipped").GetInt32().ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_stronger_late_read_of_another_release_at_the_place_of_an_added_row_is_the_one_skipped()
+    {
+        Catalog.Answer("ASHEN LANTRN ROW", Film(Lantern, "f-lantern"));
+        Catalog.Answer("Quartz Meridian Tales", Film("Quartz Meridian Tales", "f-quartz"), held: true);
+        var (editor, sessionId, libraryId) = await StartAsync(autoAdd: true);
+        using var _1 = editor;
+        var model = Full("Quartz Meridian Tales", "film", "vhs", 1995, 0.3);
+        model["unconfirmed"] = true;
+        await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Full("ASHEN LANTRN ROW", "film", "vhs", 1995, 0.3), model);
+        ReadAs(await RowsAsync(sessionId), "ASHEN LANTRN ROW").CreatedItemId.ShouldNotBeNull("the in-time row was added by itself");
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(ReadAs(rows, "ASHEN LANTRN ROW")).ShouldBeNull("the row that became an item is the card");
+        SkippedBy(ReadAs(rows, "Quartz Meridian Tales")).ShouldBe("place", "the late read cannot take the place of a row that was added");
+        (await CountItemsAsync(libraryId)).ShouldBe(1);
+    }
 }

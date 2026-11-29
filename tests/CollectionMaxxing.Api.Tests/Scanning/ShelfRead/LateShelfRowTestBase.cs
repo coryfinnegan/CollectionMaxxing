@@ -192,4 +192,32 @@ public abstract class LateShelfRowTestBase : ShelfReadTest
     protected static string? ReasonOf(ScanCandidate row) => StepsOf(row).Where(s => s.Provider == "shelf_settle").Select(s => s.Outcome).FirstOrDefault();
 
     protected static ScanCandidate ReadAs(List<ScanCandidate> rows, string readAs) => rows.Single(r => r.VisibleText == readAs);
+
+    /// <summary>The release a row shows first, as a key (its title, folded, and its year); null when it shows none.</summary>
+    protected static (string Title, int? Year)? ReleaseOf(ScanCandidate row)
+    {
+        using var json = JsonDocument.Parse(row.AlternativesJson ?? "[]");
+        return json.RootElement.EnumerateArray().FirstOrDefault() is { ValueKind: JsonValueKind.Object } best
+            ? (TitleNormalizer.Normalize(best.GetProperty("title").GetString()), best.TryGetProperty("year", out var year) && year.ValueKind == JsonValueKind.Number ? year.GetInt32() : null)
+            : null;
+    }
+
+    /// <summary>
+    /// The invariant of a settled snap: every release the server read is stood for by as many rows as the server read it, whichever row stands (its own server
+    /// row, or a phone row it was folded into), unless a person set one of them aside (a rejection that is not the server's skip).
+    /// </summary>
+    protected static void AssertEveryServerReadIsStoodFor(List<ScanCandidate> rows)
+    {
+        foreach (var read in rows.Where(r => r.Source == CandidateSource.PictureServerModel && ReleaseOf(r) is not null).GroupBy(r => ReleaseOf(r)!.Value))
+        {
+            var ofThatRelease = rows.Where(r => ReleaseOf(r) == read.Key).ToList();
+            if (ofThatRelease.Any(r => r.Decision == CandidateDecision.Rejected && SkippedBy(r) is null))
+            {
+                continue; // the person set a row aside
+            }
+
+            ofThatRelease.Count(r => SkippedBy(r) is null || SkippedBy(r) is not ("repeat" or "place" or "server_read" or "fragment" or "unfound_spine"))
+                .ShouldBe(read.Count(), $"the server read {read.Key.Title} {read.Count()} time(s): each is stood for by one row ({string.Join(", ", ofThatRelease.Select(r => $"{r.Source}:{r.VisibleText}:{SkippedBy(r)}"))})");
+        }
+    }
 }

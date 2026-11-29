@@ -61,11 +61,19 @@ public static class SessionCounters
 
     private static readonly Func<ScanCandidate, Bucket> BucketOf = BucketRule.Compile();
 
+    /// <summary>
+    /// The trace step that marks a server read a phone row stands in for (saved skipped as a repeat of that row, <c>RepeatReads.StepName</c>). Such a
+    /// row is a read the phone already shows as a card: it is no candidate of its own, so no counter counts it. It counts like any row once it stands again.
+    /// </summary>
+    private static bool IsFolded(ScanCandidate c) =>
+        c.Source == CandidateSource.PictureServerModel && c.Decision == CandidateDecision.Rejected
+        && CandidateJson.ReadTrace(c.TraceJson).Steps.Any(step => step.Provider == "repeat" && step.Outcome == "skipped");
+
     /// <param name="openProvisionals">How many of the session's provisional records still need attention: each counts as one captured segment waiting for review.</param>
     public static SessionCountersDto Count(IEnumerable<ScanCandidate> candidates, int openProvisionals = 0)
     {
         var tally = new Tally();
-        foreach (var candidate in candidates)
+        foreach (var candidate in candidates.Where(c => !IsFolded(c)))
         {
             tally.Add(BucketOf(candidate), 1);
         }
@@ -77,8 +85,16 @@ public static class SessionCounters
     public static async Task<SessionCountersDto> CountAsync(
         IAppDbContext db, Guid sessionId, int openProvisionals, CancellationToken cancellationToken)
     {
+        // The server's rejected reads are few: which of them are folded is read from their trace, and the one query counts the rest.
+        var foldedIds = (await db.ScanCandidates.AsNoTracking()
+            .Where(c => c.SessionId == sessionId && c.Source == CandidateSource.PictureServerModel && c.Decision == CandidateDecision.Rejected)
+            .Select(c => new { c.Id, c.TraceJson })
+            .ToListAsync(cancellationToken))
+            .Where(c => CandidateJson.ReadTrace(c.TraceJson).Steps.Any(step => step.Provider == "repeat" && step.Outcome == "skipped"))
+            .Select(c => c.Id)
+            .ToList();
         var groups = await db.ScanCandidates.AsNoTracking()
-            .Where(c => c.SessionId == sessionId)
+            .Where(c => c.SessionId == sessionId && !foldedIds.Contains(c.Id))
             .GroupBy(BucketRule)
             .Select(g => new { Bucket = g.Key, Count = g.Count() })
             .ToListAsync(cancellationToken);

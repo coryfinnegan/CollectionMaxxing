@@ -16,7 +16,7 @@ internal static class LateShelfRow
 {
     /// <summary>
     /// Finishes <paramref name="row"/>, a phone row of a snap the job has just answered (<paramref name="answer"/>, written onto the row by
-    /// the caller). Returns the step that skips the row (<see cref="RepeatReads.StepName"/>, <see cref="ReadPlaces.StepName"/> or
+    /// the caller). Applies to the row the step that skips it, and returns it (<see cref="RepeatReads.StepName"/>, <see cref="ReadPlaces.StepName"/> or
     /// <see cref="ServerDidNotSee.StepName"/>), or null when it stands (the caller may then add it). Other rows of the snap it changes are
     /// skipped here, saved by the caller. A row that is not a phone row of a snap is left to the caller's other rules (null).
     /// </summary>
@@ -36,13 +36,20 @@ internal static class LateShelfRow
 
         await db.ScanSnaps.Entry(snap).ReloadAsync(cancellationToken);
 
-        var passes = await PassesAsync(db, resolver, row, answer, cancellationToken);
-        if (passes is not null)
+        var step = await PassesAsync(db, resolver, row, answer, cancellationToken)
+            ?? (snap.ServerReadAt is null ? null : await ShelfSnapSettle.SettleAgainAsync(db, snap, row, cancellationToken));
+        if (step is not null)
         {
-            return passes; // it is a repeat of, or lost its place to, another phone read: nothing more to settle for it
+            CandidateSkip.Apply(row, step);
         }
 
-        return snap.ServerReadAt is null ? null : await ShelfSnapSettle.SettleAgainAsync(db, snap, row, cancellationToken);
+        if (snap.ServerReadAt is not null)
+        {
+            // Whatever took a place in this call, every read of the server is still stood for by one row.
+            await ShelfSnapSettle.RestoreUnrepresentedReadsAsync(db, snap, cancellationToken);
+        }
+
+        return step;
     }
 
     /// <summary>
