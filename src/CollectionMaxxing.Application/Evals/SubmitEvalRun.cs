@@ -64,12 +64,15 @@ public static class SubmitEvalRun
             var screened = skipped.ToList(); // what the checks said, before the truth files add their own: the kept readings hold this
             var truthSet = scoring.Prepare(accepted.Select(r => r.PhotoId!).Distinct(StringComparer.Ordinal), skipped);
 
+            var runId = ids.NewId().ToString("N");
+
             // One memo per run, made here and passed down (not injected): what is grounded is known for this run only.
             var memo = new EvalGroundingMemo();
+            var recording = new EvalAnswerRecording(runId, clock.GetUtcNow(), EvalRecordingOrigin.PhoneRun);
             var photos = new List<GroundedPhoto>();
             foreach (var group in accepted.Where(r => truthSet.Listing.ContainsKey(r.PhotoId!)).GroupBy(r => r.PhotoId, StringComparer.Ordinal))
             {
-                photos.AddRange(await scoring.GroundPhotoAsync([.. group], memo, cancellationToken));
+                photos.AddRange(await scoring.GroundPhotoAsync([.. group], memo, cancellationToken, recording: recording));
             }
 
             if (logger.IsEnabled(LogLevel.Information))
@@ -78,13 +81,14 @@ public static class SubmitEvalRun
             }
 
             var run = new EvalRunToScore(
-                ids.NewId().ToString("N"),
-                clock.GetUtcNow(),
+                runId,
+                recording.ReadAt,
                 new EvalDevice(input.Device!.Model!.Trim(), input.Device.OsVersion!.Trim(), input.Device.AppVersion!.Trim(), EvalBuildNumber.FromInput(input.Device, logger)),
                 input.ConfigVersion!.Trim(),
                 input.Partial,
                 input.BaselineNote,
-                photos);
+                photos,
+                Recording: recording);
             var scored = await scoring.ScoreAsync(run, truthSet, skipped, cancellationToken);
             if (scored.IsSuccess)
             {

@@ -53,10 +53,11 @@ test.describe('visual', () => {
     await expectShot(page, 'sold');
   });
 
-  // The item's actions sit below the facts, so these two shoot a taller window to show them: the move that fits where the item is
-  // (I got it on the wishlist; Lend…, Mark as missing and Sold or gave it away on an owned item), then Edit, Move and Delete.
+  // The item view: one action row (the move that fits where the item is, then Edit; or Edit and Lend it), "Your copy" as plain
+  // rows, and More last. The rare actions and Delete live in the More sheet.
   test.describe('item actions', () => {
-    test.use({ viewport: { width: 1280, height: 1000 } });
+    // Phone width, tall enough to hold the whole screen: the action row must fit without crowding.
+    test.use({ viewport: { width: 390, height: 1100 } });
 
     test('item detail wishlist', async ({ page, open }) => {
       await open('/item/c0000000-0000-4000-8000-000000000006');
@@ -66,12 +67,20 @@ test.describe('visual', () => {
     });
 
     test('item detail owned', async ({ page, open }) => {
-      await open('/library');
-      await page.getByRole('link', { name: 'Open The Matrix' }).click();
+      await open('/item/' + matrix);
       await expect(page.getByRole('heading', { name: 'The Matrix' })).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Sold or gave it away' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Lend it' })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible();
       await expectShot(page, 'item-detail-owned');
+    });
+
+    test('item detail more', async ({ page, open }) => {
+      await open('/item/' + matrix);
+      await expect(page.getByRole('heading', { name: 'The Matrix' })).toBeVisible();
+      await page.getByRole('button', { name: 'More', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Sold or gave it away' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Delete', exact: true })).toBeVisible();
+      await expectShot(page, 'item-detail-more');
     });
   });
 
@@ -260,7 +269,7 @@ test.describe('visual', () => {
 
     test('review walk end', async ({ page, open }) => {
       await openWalk(page, open);
-      await page.getByRole('button', { name: 'Add this: Suddenly You' }).click();
+      await page.getByRole('button', { name: 'Add to collection: Suddenly You' }).click();
       await expect(page.getByText('2 of 2', { exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: /^Skip: / })).toBeEnabled();
       // After an answer the answers hold for a moment (a double tap is one answer); this is the next, deliberate tap.
@@ -435,7 +444,9 @@ async function openDeleteToast(page: Page, open: (path: string) => Promise<void>
   await open('/library');
   await page.getByRole('button', { name: 'Grid view' }).click();
   await page.getByRole('button', { name: 'The Matrix, DVD' }).click();
+  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click(); // the confirmation
   await expect(page.getByText('Deleted The Matrix')).toBeVisible();
   await page.getByRole('button', { name: 'Undo' }).scrollIntoViewIfNeeded();
 }

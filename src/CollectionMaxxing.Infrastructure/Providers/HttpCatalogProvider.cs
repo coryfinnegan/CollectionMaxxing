@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CollectionMaxxing.Application.Catalog.Providers;
+using CollectionMaxxing.Application.Evals;
 using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Domain.Identifiers;
 using CollectionMaxxing.Infrastructure.Providers.Caching;
@@ -100,6 +101,11 @@ public abstract class HttpCatalogProvider(HttpClient http, ProviderRuntime runti
             FetchUncoalescedAsync(cacheKey, buildRequest, admit, refreshAuth, cacheNotFound, isEmpty, noRetry, token), ct);
 
         // One place for every way a fetch fails. A 404, an empty answer and a spent quota are answers, not failures.
+        if (result.Status is FetchStatus.Failed or FetchStatus.Denied)
+        {
+            EvalAnswerRecording.Current?.NoteUnanswered(); // an eval re-score counts what no recording can hold
+        }
+
         if (result.Status == FetchStatus.Failed && reportFailure)
         {
             ProviderCalls.ReportFailure();
@@ -118,9 +124,17 @@ public abstract class HttpCatalogProvider(HttpClient http, ProviderRuntime runti
         bool noRetry,
         CancellationToken ct)
     {
+        // An eval re-score serves the answers its run recorded (EvalAnswerRecording). With no recording open, which is every live request, this is null.
+        var recording = EvalAnswerRecording.Current;
+        if (recording is not null && recording.TryGet(Name, cacheKey, out var recorded))
+        {
+            return recorded is null ? FetchResult.NotFound : new FetchResult(FetchStatus.Found, JsonDocument.Parse(recorded));
+        }
+
         var cached = await Runtime.Cache.TryGetAsync(Name, cacheKey, ct);
         if (cached is not null)
         {
+            recording?.Record(Name, cacheKey, cached == ProviderResponseCache.NotFoundPayload ? null : cached, live: false);
             return cached == ProviderResponseCache.NotFoundPayload
                 ? FetchResult.NotFound
                 : new FetchResult(FetchStatus.Found, JsonDocument.Parse(cached));
@@ -159,6 +173,7 @@ public abstract class HttpCatalogProvider(HttpClient http, ProviderRuntime runti
 
                 if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
                 {
+                    recording?.Record(Name, cacheKey, null, live: true);
                     if (cacheNotFound)
                     {
                         await Runtime.Cache.SetAsync(Name, cacheKey, ProviderResponseCache.NotFoundPayload, ct);
@@ -189,6 +204,7 @@ public abstract class HttpCatalogProvider(HttpClient http, ProviderRuntime runti
 
                 var json = JsonDocument.Parse(body); // a malformed body throws JsonException, handled below
                 var empty = isEmpty?.Invoke(json) == true;
+                recording?.Record(Name, cacheKey, body, live: true);
                 if (!empty || cacheNotFound)
                 {
                     await Runtime.Cache.SetAsync(Name, cacheKey, body, ct, lifetime: empty ? ProviderResponseCache.NegativeLifetime : null);
