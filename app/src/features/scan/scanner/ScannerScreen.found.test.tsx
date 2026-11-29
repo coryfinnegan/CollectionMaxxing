@@ -270,17 +270,20 @@ describe('what keeps the camera', () => {
     expect(screen.getByLabelText('Take picture')).toBeTruthy();
   });
 
-  it('still shows "Nice scan!" and buzzes for a shelf-kind snap that turns out to hold one item', async () => {
+  it('shows "Nice scan!" and buzzes for a shelf-kind snap read as one item, while its photo is held and once the camera is back', async () => {
     const ticks: string[] = [];
     setHapticDriver({ tap: () => undefined, mediumTap: () => undefined, longTap: () => undefined, tick: () => void ticks.push('tick'), success: () => undefined, wait: async () => undefined });
     try {
       const { readingDone } = await shelfScanner({ items: [spine('Dune', 0)], flashMs: 5000 });
       await shoot();
-      await act(async () => readingDone());
-      await waitFor(() => expect(screen.queryByTestId('found-photo')).toBeNull()); // the camera is back...
-
-      expect(screen.getByText('Nice scan!')).toBeTruthy(); // ...and the flash was not lost with the photo
+      // The photo is held while the phone reads, and the flash is drawn over it: it is not hidden (and so lost) while the photo is up.
+      await screen.findByTestId('found-photo');
+      expect(screen.getByText('Nice scan!')).toBeTruthy();
       expect(ticks).toContain('tick');
+
+      await act(async () => readingDone());
+      await waitFor(() => expect(screen.queryByTestId('found-photo')).toBeNull()); // one item: the camera is back...
+      expect(screen.getByText('Nice scan!')).toBeTruthy(); // ...and the flash is still there
     } finally {
       setHapticDriver(null);
     }
