@@ -125,6 +125,19 @@ public class PcShelfUpgradeGuardrailsTests
         Decide(server, [Read("MADELINE ROAD HOUSE", "Madeline", WorkKind.Film)]).VisionKept.ShouldBe([true], "one word of three is not two thirds");
     }
 
+    [Fact]
+    public void A_read_with_the_authors_name_printed_beside_a_real_title_stands_when_its_release_shares_no_word_with_the_name()
+    {
+        var server = new[]
+        {
+            Read("Quill Harbor Tides", "Quill Harbor Tides", WorkKind.Book, creator: "Lana Ferguson", creators: ["Lana Ferguson"]),
+        };
+
+        // two of its three words are the name (two thirds), but the match is the book itself: the name is not the title
+        Decide(server, [Read("LANA FERGUSON NOVEL", "Hard Rain", WorkKind.Book)]).VisionKept.ShouldBe([true]);
+        Decide(server, [Read("LANA FERGUSON NOVEL", "Ferguson Rain", WorkKind.Book)]).VisionKept.ShouldBe([false], "the same read, once its release shares a word with the name");
+    }
+
     // ---- G4b: part of a server release
 
     [Fact]
