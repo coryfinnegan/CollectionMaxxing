@@ -2,6 +2,7 @@
 // Driven with the real pipeline against the mock server; the phone's reader is scripted and held so each stage can be looked at.
 import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
 import { AccessibilityInfo } from 'react-native';
+import { setHapticDriver } from '@/lib/haptics';
 import type { CandidateDto } from '@/api/generated/models';
 import { candidate } from '@/features/review/testData';
 import { MOCK_LIBRARY_ID } from '@/mocks/data';
@@ -15,6 +16,7 @@ import { useCardsStore } from '../cards/cardsStore';
 import { stopShelfUploads } from '../pipeline/shelfUpgrade';
 import { FakeShelfFiles, makeKit, readItem, readingOf, resetKit } from '../pipeline/testKit';
 import { ReceiptBar } from '../tray/ReceiptBar';
+import { DEV_CODES } from './devCodes';
 import { ScannerScreen } from './ScannerScreen';
 import { FakeScannerSource } from './ScannerSource';
 
@@ -35,20 +37,23 @@ const gate = () => {
 
 /** Every queue a test made is stopped afterwards, so no timer outlives it. */
 const kitStores: object[] = [];
+const hung: (() => void)[] = [];
 
 /** A scanner whose reader is held (so "reading" can be looked at) and whose server reader never answers (so "about" can). */
-async function shelfScanner({ shelfReader = true, items = three }: { shelfReader?: boolean; items?: ReturnType<typeof readItem>[] } = {}) {
+async function shelfScanner({ shelfReader = true, items = three, flashMs = 50 }: { shelfReader?: boolean; items?: ReturnType<typeof readItem>[]; flashMs?: number } = {}) {
   const kit = makeKit();
   kitStores.push(kit.store);
   const files = new FakeShelfFiles(kit.fs);
   files.enabled = shelfReader;
-  kit.deps.shelf = { ...files.shelf, shrink: () => new Promise(() => undefined) };
+  // The server's read never answers while a test looks at "About N". The upload's 150 s timer must not outlive the test, so each held
+  // upload is failed in afterEach (it then ends as a given-up upload and clears its timer).
+  kit.deps.shelf = { ...files.shelf, shrink: () => new Promise((_, reject) => void hung.push(() => reject(new Error('the test is over')))) };
   const reading = gate();
   kit.reader.hold = reading.hold;
   kit.reader.script(readingOf(items));
   const source = new FakeScannerSource();
   await renderWithProviders(
-    <ScannerScreen libraryId={MOCK_LIBRARY_ID} source={source} pipeline={kit.deps} tuning={tuning} autoSnapTuning={{ flashMs: 50, resize }} />,
+    <ScannerScreen libraryId={MOCK_LIBRARY_ID} source={source} pipeline={kit.deps} tuning={tuning} autoSnapTuning={{ flashMs, resize }} />,
   );
   return { kit, source, readingDone: reading.release };
 }
@@ -65,8 +70,10 @@ beforeEach(() => {
   jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => undefined);
 });
 
-afterEach(() => {
+afterEach(async () => {
   for (const store of kitStores.splice(0)) stopShelfUploads(store);
+  for (const fail of hung.splice(0)) fail();
+  await act(async () => void (await Promise.resolve()));
   resetKit();
   scanMock.reset();
   identifyMock.reset();
@@ -94,7 +101,8 @@ describe('the photo held after a shelf snap', () => {
       kit.store.getState().setShelfUpload(snapId(kit), false);
     });
     expect(await screen.findByText('5 found')).toBeTruthy();
-    expect(screen.getByLabelText('Review 5')).toBeTruthy();
+    // One Review button: the bar is hidden, and the button says what the bar's would (the session's items), not this photo's count.
+    expect(screen.getAllByLabelText('Review 3 items')).toHaveLength(1);
   });
 
   it('outlines each found spine on the photo as the phone reads, and says nothing aloud about the outlines', async () => {
@@ -133,8 +141,26 @@ describe('the photo held after a shelf snap', () => {
 
     expect(await screen.findByText('About 2 found')).toBeTruthy();
     expect(screen.getAllByTestId('found-box', { includeHiddenElements: true })).toHaveLength(2);
-    expect(screen.getByLabelText('Review 2')).toBeTruthy();
     expect(kit.store.getState().snaps[0]!.items).toHaveLength(3); // still queued: only the count and the outlines leave it out
+  });
+
+  it('counts down when the server read moves phone rows to skipped: "About 3 found", then "2 found"', async () => {
+    const { kit, readingDone } = await shelfScanner();
+    await shoot();
+    await screen.findByTestId('found-photo');
+    await act(async () => readingDone());
+    await screen.findByText('About 3 found');
+    await waitFor(() => expect(kit.store.getState().snaps[0]!.shelfUpload).toBe(true));
+    await layOut();
+
+    const skipped = candidate({ source: 'picture_apple_model', localId: three[2]!.localId, decision: 'rejected' });
+    await act(async () => {
+      useCardsStore.setState({ skipped: { [skipped.id]: skipped } });
+      kit.store.getState().setShelfUpload(snapId(kit), false);
+    });
+
+    expect(await screen.findByText('2 found')).toBeTruthy();
+    expect(screen.getAllByTestId('found-box', { includeHiddenElements: true })).toHaveLength(2);
   });
 
   it('goes from "Reading the shelf…" to "3 found", never "About", when the server has no reader', async () => {
@@ -161,22 +187,23 @@ describe('the photo held after a shelf snap', () => {
     expect(screen.queryByTestId('found-photo')).toBeNull();
   });
 
-  it('"Review 3" opens Review', async () => {
+  it('"Review 3 items" opens Review, and is the only Review button on screen', async () => {
     const { readingDone } = await shelfScanner();
     await shoot();
     await screen.findByTestId('found-photo');
     await act(async () => readingDone());
     await screen.findByText('About 3 found');
 
-    fireEvent.press(screen.getByLabelText('Review 3'));
+    expect(screen.getAllByLabelText(/^Review/)).toHaveLength(1);
+    fireEvent.press(screen.getByLabelText('Review 3 items'));
 
     expect(mockRouter.push).toHaveBeenCalledWith('/review');
   });
 
-  it('pauses auto-snap while the photo is held, so a second picture cannot replace it', async () => {
+  it('takes automatic pictures when no photo is held, not while one is, and again after "Keep scanning"', async () => {
     const kit = makeKit();
-    kit.reader.hold = gate().hold;
-    kit.reader.script(readingOf(three));
+    kit.reader.hold = gate().hold; // every read stays "reading": nothing here depends on its answer
+    kit.reader.script(readingOf(three), readingOf(three));
     const source = new FakeScannerSource();
     await renderWithProviders(
       <ScannerScreen
@@ -184,19 +211,52 @@ describe('the photo held after a shelf snap', () => {
         source={source}
         pipeline={kit.deps}
         tuning={tuning}
-        autoSnapConfig={{ ...DEFAULT_AUTO_SNAP_CONFIG, hintAfterMs: 150 }}
+        autoSnapConfig={{ ...DEFAULT_AUTO_SNAP_CONFIG, cooldownMs: 0 }}
         autoSnapTuning={{ flashMs: 50, resize }}
       />,
     );
+    const viewA = { ...STEADY_TEXT_VIEW, viewHash: '0123456789abcdef' };
+    const viewB = { ...STEADY_TEXT_VIEW, viewHash: 'fedcba9876543210' }; // far from A, so the cooldown ends at once
+    const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 60))));
+    const steadyOn = async (view: typeof viewA) => {
+      await act(async () => {
+        for (let i = 0; i < 3; i++) source.signals.emit(view);
+      });
+      await settle();
+    };
+
+    // No photo held: steady frames take a picture by themselves (an automatic one, which never freezes the screen).
+    await steadyOn(viewA);
+    expect(source.captures).toBe(1);
+    expect(screen.queryByTestId('found-photo')).toBeNull();
+
+    // A shutter picture holds its photo; steady frames of a new view take nothing while it is on screen.
     await shoot();
     await screen.findByTestId('found-photo');
-    const taken = source.captures;
-    await act(async () => {
-      for (let i = 0; i < 6; i++) source.signals.emit(STEADY_TEXT_VIEW);
-    });
-    await act(async () => void (await Promise.resolve()));
-    expect(source.captures).toBe(taken);
-    expect(kit.store.getState().snaps).toHaveLength(1);
+    expect(source.captures).toBe(2);
+    await steadyOn(viewB);
+    expect(source.captures).toBe(2);
+    expect(kit.store.getState().snaps).toHaveLength(2);
+
+    // "Keep scanning": the camera and auto-snap are back.
+    await act(async () => void fireEvent.press(screen.getByLabelText('Keep scanning')));
+    await steadyOn(viewB);
+    expect(source.captures).toBe(3);
+  });
+
+  it('reads no barcode behind the held photo, and reads again after "Keep scanning"', async () => {
+    const { source } = await shelfScanner();
+    await shoot();
+    await screen.findByTestId('found-photo');
+
+    await act(async () => source.inject([{ value: DEV_CODES.duneOwned, symbology: 'ean-13' }]));
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 100))));
+    expect(scanMock.barcodeRequests).toHaveLength(0);
+    expect(Object.keys(useCardsStore.getState().byId).length).toBe(0);
+
+    await act(async () => void fireEvent.press(screen.getByLabelText('Keep scanning')));
+    await act(async () => source.inject([{ value: DEV_CODES.duneOwned, symbology: 'ean-13' }]));
+    await waitFor(() => expect(scanMock.barcodeRequests.length).toBeGreaterThan(0));
   });
 });
 
@@ -208,6 +268,22 @@ describe('what keeps the camera', () => {
 
     await waitFor(() => expect(screen.queryByTestId('found-photo')).toBeNull());
     expect(screen.getByLabelText('Take picture')).toBeTruthy();
+  });
+
+  it('still shows "Nice scan!" and buzzes for a shelf-kind snap that turns out to hold one item', async () => {
+    const ticks: string[] = [];
+    setHapticDriver({ tap: () => undefined, mediumTap: () => undefined, longTap: () => undefined, tick: () => void ticks.push('tick'), success: () => undefined, wait: async () => undefined });
+    try {
+      const { readingDone } = await shelfScanner({ items: [spine('Dune', 0)], flashMs: 5000 });
+      await shoot();
+      await act(async () => readingDone());
+      await waitFor(() => expect(screen.queryByTestId('found-photo')).toBeNull()); // the camera is back...
+
+      expect(screen.getByText('Nice scan!')).toBeTruthy(); // ...and the flash was not lost with the photo
+      expect(ticks).toContain('tick');
+    } finally {
+      setHapticDriver(null);
+    }
   });
 
   it('shows no held photo for a cover or a barcode scan', async () => {

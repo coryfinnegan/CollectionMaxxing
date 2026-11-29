@@ -38,6 +38,7 @@ import { DEV_SIX_CODES } from './devCodes';
 import { FakeScannerSource, type ScannerSource } from './ScannerSource';
 import { ScannerControls } from './ScannerControls';
 import { ScannerSearch } from './ScannerSearch';
+import { reviewButtonLabel } from '../cards/copy';
 import { FoundPanel, FoundPhoto } from './FoundShot';
 import { useFoundShot } from './useFoundShot';
 import { TransientHint } from './TransientHint';
@@ -137,7 +138,9 @@ export function ScannerScreen({
     () => (boundScan?.kind === 'cover' ? { candidateId: boundScan.candidateId, onDone: boundScan.onDone } : undefined),
     [boundScan],
   );
-  const session = useScanSession({ libraryId, sources, tuning, sessionBody: body, boundCapture, active });
+  // A shelf photo held on screen (#872). While it is, nothing is read behind it: no barcode (the session is not active) and no automatic picture.
+  const found = useFoundShot({ deps: pipeline, enabled: !!pipeline && !boundCover });
+  const session = useScanSession({ libraryId, sources, tuning, sessionBody: body, boundCapture, active: active && !found.shot });
   const { counters } = useSessionCounters(libraryId, session.sessionId);
   const [flash, setFlash] = useState(false);
   const reduceMotion = useReduceMotion();
@@ -172,8 +175,7 @@ export function ScannerScreen({
     [pictures.enabled, pictures.snapWith, pictures.recognition, photoImport, importCodes],
   );
   const photos = usePhotoImport(importDeps);
-  // A shelf photo held on screen (#872). Auto-snap sits out while it is: a second automatic picture must not replace the one being looked at.
-  const found = useFoundShot({ deps: pipeline, enabled: pictures.enabled && !boundCover });
+  // Auto-snap sits out while a photo is held: a second automatic picture must not replace the one being looked at.
   const autoSnap = useAutoSnap({
     source,
     // A bound cover is one deliberate framing: the shutter takes it, auto-snap sits out.
@@ -230,13 +232,13 @@ export function ScannerScreen({
           </View>
         ) : null}
 
-        {found.shot ? (
-          <FoundPhoto uri={found.shot.uri} size={found.shot.size} boxes={found.shot.rows} />
-        ) : (
-          <View pointerEvents="none" style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+        {/* The held photo (if any) fills the middle; "Nice scan!" is drawn over it either way, so a snap that gives the camera back keeps its flash. */}
+        <View pointerEvents="box-none" style={foundStyles.middle}>
+          {found.shot ? <FoundPhoto uri={found.shot.uri} size={found.shot.size} boxes={found.shot.rows} /> : null}
+          <View pointerEvents="none" style={foundStyles.flash}>
             <NiceScanFlash visible={session.showNiceScan || autoSnap.flash} reduceMotion={reduceMotion} />
           </View>
-        )}
+        </View>
 
         {devSource ? (
           <View style={{ alignItems: 'center', gap: spacing.sm, paddingBottom: spacing.sm }}>
@@ -244,10 +246,10 @@ export function ScannerScreen({
               label="Scan these 6 codes"
               variant="onDark"
               onPress={() => devSource.inject(DEV_SIX_CODES)}
-              style={{ backgroundColor: fixed.scrim }}
+              style={() => ({ backgroundColor: fixed.scrim })}
             />
             {pictures.enabled ? (
-              <Button label="Snap a fixture shelf" variant="onDark" onPress={pictures.replayFixture} style={{ backgroundColor: fixed.scrim }} />
+              <Button label="Snap a fixture shelf" variant="onDark" onPress={pictures.replayFixture} style={() => ({ backgroundColor: fixed.scrim })} />
             ) : null}
           </View>
         ) : null}
@@ -284,6 +286,8 @@ export function ScannerScreen({
             <FoundPanel
               phase={found.shot.phase}
               count={found.shot.rows.length}
+              reviewLabel={reviewButtonLabel(session.items + pictures.items)}
+              reviewDisabled={session.items + pictures.items === 0}
               onKeepScanning={found.release}
               onReview={() => {
                 found.release(); // coming back from Review, the camera is there again
@@ -321,26 +325,32 @@ export function ScannerScreen({
           </View>
         ) : null}
         <AutoCommitSnackbar libraryId={libraryId} />
-        <View style={{ paddingBottom: insets.bottom, backgroundColor: colors.surface }}>
-          <ReceiptBar
-            online={session.online}
-            items={session.items + pictures.items}
-            processing={session.processing + pictures.processing}
-            problem={session.problem}
-            notice={session.notice ?? pictures.notice}
-            counters={counters}
-            queued={queued}
-            onReview={() => router.push('/review')}
-          />
+        <View style={{ paddingBottom: insets.bottom, backgroundColor: found.shot ? undefined : colors.surface }}>
+          {found.shot ? null : (
+            <ReceiptBar
+              online={session.online}
+              items={session.items + pictures.items}
+              processing={session.processing + pictures.processing}
+              problem={session.problem}
+              notice={session.notice ?? pictures.notice}
+              counters={counters}
+              queued={queued}
+              onReview={() => router.push('/review')}
+            />
+          )}
         </View>
       </View>
     </View>
   );
 }
 
-const foundStyles = StyleSheet.create({ backdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: fixed.black } });
+const foundStyles = StyleSheet.create({
+  backdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: fixed.black },
+  middle: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  flash: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center' },
+});
 
-const sheetStyles =Unistyles.create((theme) => ({
+const sheetStyles = Unistyles.create((theme) => ({
   wrap: { paddingHorizontal: theme.spacing.lg, paddingBottom: theme.spacing.sm },
 }));
 

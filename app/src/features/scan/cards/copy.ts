@@ -219,10 +219,5 @@ export function foundLine(phase: FoundPhase, count: number): string {
 
 export const KEEP_SCANNING_LABEL = 'Keep scanning';
 
-/** "Review 5" on the frozen photo's button; a bare "Review" when nothing was found. */
-export function reviewFoundLabel(count: number): string {
-  return count > 0 ? `Review ${count}` : 'Review';
-}
-
 /** Card slide: none when Reduce Motion is on. */
 export const slideDuration = (reduceMotion: boolean) => (reduceMotion ? 0 : 220);

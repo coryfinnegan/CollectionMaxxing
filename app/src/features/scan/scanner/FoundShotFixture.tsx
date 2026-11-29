@@ -7,7 +7,7 @@ import '@/theme/unistyles';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { getSnapStore } from '../pipeline/snapStore';
-import { ReceiptBar } from '../tray/ReceiptBar';
+import { reviewButtonLabel } from '../cards/copy';
 import { FoundPanel, FoundPhoto } from './FoundShot';
 
 const nop = () => undefined;
@@ -19,8 +19,7 @@ export function FoundShotFixture() {
   return (
     <View style={styles.screen}>
       <FoundPhoto uri={snap.stillUri} size={{ width: snap.width, height: snap.height }} boxes={boxes} />
-      <FoundPanel phase="final" count={boxes.length} onKeepScanning={nop} onReview={nop} />
-      <ReceiptBar online items={45} processing={14} problem={null} notice={null} counters={{ captured: 45, added: 2, toReview: 45, owned: 3, skipped: 0 }} onReview={nop} />
+      <FoundPanel phase="final" count={boxes.length} reviewLabel={reviewButtonLabel(45)} onKeepScanning={nop} onReview={nop} />
     </View>
   );
 }

@@ -234,7 +234,7 @@ test.describe('visual', () => {
       await open('/scan-found');
       await expect(page.getByText('4 found', { exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Keep scanning' })).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Review 4', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Review 45 items', exact: true })).toBeVisible();
       await expect(page.getByTestId('found-box')).toHaveCount(4);
       await expectShot(page, 'scan-found');
     });

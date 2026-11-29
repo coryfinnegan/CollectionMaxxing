@@ -8,7 +8,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { Rect } from '@/native/cm-vision';
 import { announceForScreenReader } from '@/lib/a11y/announce';
 import { Button, Text } from '@/ui';
-import { foundLine, KEEP_SCANNING_LABEL, reviewFoundLabel, type FoundPhase } from '../cards/copy';
+import { foundLine, KEEP_SCANNING_LABEL, type FoundPhase } from '../cards/copy';
 import { boxOverlay, type Size } from '../detail/overlay';
 
 /** The photo, drawn contained in the space between the controls and the buttons, with each box outlined in the lit style. */
@@ -42,7 +42,23 @@ export function FoundPhoto({ uri, size, boxes }: { uri: string; size: Size | und
 }
 
 /** The count line and the two buttons. Both work from the first moment: nothing here waits for a read. */
-export function FoundPanel({ phase, count, onKeepScanning, onReview }: { phase: FoundPhase; count: number; onKeepScanning(): void; onReview(): void }) {
+export function FoundPanel({
+  phase,
+  count,
+  reviewLabel,
+  reviewDisabled = false,
+  onKeepScanning,
+  onReview,
+}: {
+  phase: FoundPhase;
+  /** How many this photo found: the line above the buttons. */
+  count: number;
+  /** The bar's own Review label (it counts the whole scan), so the one Review button says what Review will show. */
+  reviewLabel: string;
+  reviewDisabled?: boolean;
+  onKeepScanning(): void;
+  onReview(): void;
+}) {
   const line = foundLine(phase, count);
   // VoiceOver ignores live regions: say the line whenever it changes.
   useEffect(() => {
@@ -58,7 +74,7 @@ export function FoundPanel({ phase, count, onKeepScanning, onReview }: { phase: 
           <Button label={KEEP_SCANNING_LABEL} variant="onDark" onPress={onKeepScanning} />
         </View>
         <View style={styles.cell}>
-          <Button label={reviewFoundLabel(count)} onPress={onReview} />
+          <Button label={reviewLabel} onPress={onReview} disabled={reviewDisabled} />
         </View>
       </View>
     </View>
