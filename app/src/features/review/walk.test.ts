@@ -4,6 +4,7 @@ import type { Place } from './placement';
 import { candidate, release } from './testData';
 import {
   answerWalk,
+  captionFor,
   confident,
   currentOf,
   emptyWalk,
@@ -13,6 +14,7 @@ import {
   orderRows,
   progressLabel,
   progressOf,
+  rememberPhotos,
   shelfOrder,
   shelfPosition,
   stillReadingLine,
@@ -29,6 +31,8 @@ const owned = () => candidate({ release: release(5, 'Heat'), alreadyOwnedCount: 
 const pending = () => candidate({ resolution: 'pending' });
 
 const box = (x: number, y = 0.1, width = 0.05, height = 0.8) => ({ x, y, width, height });
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = new Date(2026, 10, 29, 12).getTime();
 const at = (snapId: string, takenAt: number, b?: ReturnType<typeof box>): Place => ({ snapId, takenAt, how: b ? 'phone' : 'unmarked', ...(b ? { box: b } : {}) });
 
 describe('the rows that need you', () => {
@@ -122,7 +126,21 @@ describe('shelf order', () => {
       [c!.id]: at('first', 1, box(0.6)),
       [d!.id]: at('first', 1, box(0.1)),
     };
-    expect(orderRows([a!, b!, c!, d!, e!], places).map((r) => r.id)).toEqual([d!.id, c!.id, b!.id, a!.id, e!.id]);
+    // The photo taken last comes first (#874).
+    expect(orderRows([a!, b!, c!, d!, e!], places).map((r) => r.id)).toEqual([a!.id, d!.id, c!.id, b!.id, e!.id]);
+  });
+
+  it('walks the newer of two photos a week apart first, each photo in shelf order', () => {
+    const week = 7 * DAY;
+    const [oldA, oldB, newA, newB] = [serverRead(), serverRead(), serverRead(), serverRead()];
+    const places = {
+      [oldA!.id]: at('old', NOW - week, box(0.1)),
+      [oldB!.id]: at('old', NOW - week, box(0.5)),
+      [newA!.id]: at('new', NOW, box(0.6)),
+      [newB!.id]: at('new', NOW, box(0.2)),
+    };
+    const ids = walkQueue([oldA!, oldB!, newA!, newB!], emptyDraft(), places).map((r) => r.id);
+    expect(ids).toEqual([newB!.id, newA!.id, oldA!.id, oldB!.id]);
   });
 
   it('names a row its place on the shelf for VoiceOver', () => {
@@ -143,10 +161,35 @@ describe('the walk', () => {
   it('adds a late row at the end, never before the card on screen', () => {
     let walk = joinWalk(emptyWalk(), ['a', 'b']);
     walk = answerWalk(walk, { id: 'a', kind: 'accepted' });
-    walk = joinWalk(walk, ['z', 'b']);
+    walk = joinWalk(walk, ['b', 'z']);
     expect(walk.order).toEqual(['a', 'b', 'z']);
     expect(currentOf(walk, always, exists)).toBe('b');
     expect(progressOf(walk, always, 'b')).toEqual({ index: 2, total: 3 });
+  });
+
+  it('puts a new photo in front of the cards not yet seen, never before the answered ones or the card on screen', () => {
+    let walk = joinWalk(emptyWalk(), ['o1', 'o2', 'o3']);
+    walk = answerWalk(walk, { id: 'o1', kind: 'accepted' });
+    walk = { ...walk, place: 'o2' };
+    walk = joinWalk(walk, ['n1', 'n2', 'o1', 'o2', 'o3']);
+    expect(walk.order).toEqual(['o1', 'o2', 'n1', 'n2', 'o3']);
+    expect(currentOf(walk, always, exists)).toBe('o2');
+    expect(progressOf(walk, always, 'o2')).toEqual({ index: 2, total: 5 });
+    // After o2 is answered the new photo is next, and the count is the same cards in the same order.
+    walk = answerWalk(walk, { id: 'o2', kind: 'skipped' });
+    expect(currentOf(walk, always, exists)).toBe('n1');
+    expect(progressOf(walk, always, 'n1')).toEqual({ index: 3, total: 5 });
+  });
+
+  it('puts a late row of the newest photo among the cards not yet seen, leaving the answered ones and the one on screen where they are', () => {
+    let walk = joinWalk(emptyWalk(), ['n1', 'n2', 'o1']);
+    walk = answerWalk(walk, { id: 'n1', kind: 'accepted' });
+    walk = { ...walk, place: 'n2' };
+    const before = walk.order.slice(0, 2);
+    walk = joinWalk(walk, ['n1', 'n2', 'n3', 'o1']);
+    expect(walk.order.slice(0, 2)).toEqual(before);
+    expect(walk.order).toEqual(['n1', 'n2', 'n3', 'o1']);
+    expect(currentOf(walk, always, exists)).toBe('n2');
   });
 
   it('brings back the last card and its answer on Undo', () => {
@@ -175,5 +218,44 @@ describe('the walk', () => {
     expect(stillReadingLine(0)).toBeNull();
     expect(stillReadingLine(1)).toBe('Still reading 1 photo. Its finds join the end.');
     expect(stillReadingLine(2)).toBe('Still reading 2 photos. Their finds join the end.');
+  });
+});
+
+describe('where an older photo begins (#874)', () => {
+  const [oldA, oldB, newA] = [serverRead(), serverRead(), serverRead()];
+  const places = {
+    [newA!.id]: at('new', NOW - 60 * 60 * 1000, box(0.1)),
+    [oldA!.id]: at('old', NOW - 7 * DAY, box(0.1)),
+    [oldB!.id]: at('old', NOW - 7 * DAY, box(0.5)),
+  };
+  const order = [newA!.id, oldA!.id, oldB!.id];
+
+  it('names the date on the first card of a photo older than 12 hours, and on no other card', () => {
+    expect(captionFor(newA!.id, order, places, NOW)).toBeNull();
+    expect(captionFor(oldA!.id, order, places, NOW)).toMatch(/^From .*22/);
+    expect(captionFor(oldA!.id, order, places, NOW)).toMatch(/Nov/);
+    expect(captionFor(oldB!.id, order, places, NOW)).toBeNull();
+  });
+
+  it('says nothing for a photo from the last 12 hours, or for a row with no photo', () => {
+    const recent = { [newA!.id]: at('new', NOW - 11 * 60 * 60 * 1000, box(0.1)) };
+    expect(captionFor(newA!.id, [newA!.id], recent, NOW)).toBeNull();
+    expect(captionFor('loose', ['loose'], {}, NOW)).toBeNull();
+    expect(captionFor('seeded', ['seeded'], { seeded: at('placeholder', 1) }, NOW)).toBeNull();
+  });
+
+  it('notes the photo of each card while it is known, so the caption survives the row losing its receipt', () => {
+    const walk = joinWalk(emptyWalk(), order);
+    const noted = rememberPhotos(walk, places);
+    expect(noted.seen?.[oldA!.id]).toEqual({ snapId: 'old', takenAt: NOW - 7 * DAY });
+    expect(rememberPhotos(noted, places)).toBe(noted);
+    expect(captionFor(oldA!.id, order, { ...noted.seen }, NOW)).toMatch(/^From /);
+    expect(captionFor(oldB!.id, order, { ...noted.seen }, NOW)).toBeNull();
+  });
+
+  it('keeps the caption on the same card when the walk is undone back across the boundary', () => {
+    // The first card of the old photo is the first of it in the walk's order, answered or not.
+    expect(captionFor(oldA!.id, order, places, NOW)).not.toBeNull();
+    expect(captionFor(oldB!.id, order, places, NOW)).toBeNull();
   });
 });

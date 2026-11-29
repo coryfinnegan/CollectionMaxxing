@@ -17,6 +17,7 @@ const model = (): CardModel => ({
   initialIndex: 0,
   serverSkipped: false,
   position: null,
+  from: null,
   photo: null,
   cropUri: null,
 });

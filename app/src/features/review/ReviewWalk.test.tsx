@@ -497,6 +497,90 @@ describe('the answers', () => {
   });
 });
 
+describe('the newest photo first (#874)', () => {
+  const WEEK = 7 * 24 * 60 * 60 * 1000;
+  /** Two photos a week apart: the old one holds Emma and Persuasion, the new one Sanditon. Photos are seeded without a still. */
+  const twoPhotos = () => {
+    const emma = serverRead('Emma', 2);
+    const persuasion = serverRead('Persuasion', 3);
+    const sanditon = serverRead('Sanditon', 4);
+    seed([emma, persuasion, sanditon]);
+    seedPhoto([{ row: emma }, { row: persuasion }], { still: false, snapId: 'old', createdAt: Date.now() - WEEK });
+    seedPhoto([{ row: sanditon }], { still: false, snapId: 'new', createdAt: Date.now() });
+    return { emma, persuasion, sanditon };
+  };
+  const FROM = /^From /;
+
+  it('walks the photo taken last first, and says where the older photo begins on its first card only', async () => {
+    twoPhotos();
+    await open();
+    await onCard(/^Sanditon/);
+    expect(screen.getByText('1 of 3')).toBeTruthy();
+    expect(screen.queryByText(FROM)).toBeNull();
+    await press('Skip: Sanditon');
+    await onCard(/^Emma/);
+    expect(screen.getByText('2 of 3')).toBeTruthy();
+    expect(screen.getByText(FROM)).toBeTruthy();
+    await press('Skip: Emma');
+    await onCard(/^Persuasion/);
+    expect(screen.getByText('3 of 3')).toBeTruthy();
+    expect(screen.queryByText(FROM)).toBeNull();
+  });
+
+  it('steps back across the boundary with Undo, the caption going and coming with its card', async () => {
+    twoPhotos();
+    await open();
+    await onCard(/^Sanditon/);
+    await press('Skip: Sanditon');
+    await onCard(/^Emma/);
+    expect(screen.getByText(FROM)).toBeTruthy();
+    await press('Undo the last answer');
+    await onCard(/^Sanditon/);
+    expect(screen.queryByText(FROM)).toBeNull();
+    expect(screen.getByText('1 of 3')).toBeTruthy();
+    await press('Skip: Sanditon');
+    await onCard(/^Emma/);
+    expect(screen.getByText(FROM)).toBeTruthy();
+    expect(screen.getByText('2 of 3')).toBeTruthy();
+  });
+
+  it('keeps the card a walk was left on when a newer photo arrives, and walks the new photo next', async () => {
+    const emma = serverRead('Emma', 2);
+    const persuasion = serverRead('Persuasion', 3);
+    seed([emma, persuasion]);
+    seedPhoto([{ row: emma }, { row: persuasion }], { still: false, snapId: 'old', createdAt: Date.now() - WEEK });
+    // What a killed app left on the phone: Emma answered, Persuasion on screen.
+    const storage = new MemoryKeyValueStore();
+    createWalkStore({ storage }).getState().update(SESSION, () => ({ order: [emma.id, persuasion.id], stack: [{ id: emma.id, kind: 'skipped' }], place: persuasion.id, ended: false }));
+    setWalkStore(createWalkStore({ storage }));
+    await open();
+    await onCard(/^Persuasion/);
+    expect(screen.getByText('2 of 2')).toBeTruthy();
+    // A newer photo's row arrives: the card on screen does not move, and the count takes it in.
+    const sanditon = serverRead('Sanditon', 4);
+    await act(async () => {
+      getPipelineStore().getState().addSnap({
+        snapId: 'new',
+        libraryId: MOCK_LIBRARY_ID,
+        trigger: 'shutter',
+        createdAt: Date.now(),
+        thumbUri: 'file:///thumb.jpg',
+        phase: 'read',
+        sent: true,
+        sessionId: SESSION,
+        items: [{ localId: 'new-0', text: 't', title: 't', payload: { localId: 'new-0' } as never, candidateId: sanditon.id }],
+        unreadableCount: 0,
+      });
+      useCardsStore.getState().merge([sanditon], { announce: false });
+    });
+    expect(await screen.findByText('2 of 3')).toBeTruthy();
+    expect((await match()).props.accessibilityLabel).toMatch(/^Persuasion/);
+    await press('Skip: Persuasion');
+    await onCard(/^Sanditon/);
+    expect(screen.getByText('3 of 3')).toBeTruthy();
+  });
+});
+
 describe('late rows and server skips', () => {
   it('adds a late row to the end of the walk, never before the card on screen', async () => {
     const a = serverRead('Emma', 2);

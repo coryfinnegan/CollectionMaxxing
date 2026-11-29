@@ -39,6 +39,8 @@ export type CardModel = {
   serverSkipped: boolean;
   /** Its place on the shelf, from the left. */
   position: number | null;
+  /** "From 22 Nov", on the first card of a photo older than 12 hours. */
+  from: string | null;
   /** "Photo 2 of 3", when the walk spans more than one photo. */
   photo: { index: number; count: number } | null;
   /** The crop to fall back on when the still is gone: the phone's own, else the server's. */
@@ -213,6 +215,11 @@ export function WalkCard({
           {reading ? (
             <Text variant="caption" tone="muted" accessibilityLiveRegion="polite">
               {reading}
+            </Text>
+          ) : null}
+          {model.from ? (
+            <Text variant="caption" tone="muted">
+              {model.from}
             </Text>
           ) : null}
           {model.photo && model.place?.still ? (
