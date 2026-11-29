@@ -275,11 +275,13 @@ export class SnapPipeline {
   /** The crop of one item, kept on the phone. The read does not wait for it. */
   private makeCrop(snapId: string, still: Still, item: ReadItem) {
     const key = boxKey(snapId, item.localId);
-    if (this.crops.get(key) && sameBox(this.crops.get(key)?.box, item.box)) return;
+    // A piece the guard left boxless marks no place: no crop of it, and no box kept (the row has a title and lines, not a spot on the photo).
+    const box = item.boxless ? undefined : item.box;
+    if (this.crops.get(key) && sameBox(this.crops.get(key)?.box, box)) return;
     const task = (async () => {
-      const made = item.box ? await this.deps.crops.thumb(still, item.box).catch(() => undefined) : undefined;
+      const made = box ? await this.deps.crops.thumb(still, box).catch(() => undefined) : undefined;
       const cropUri = made ? trackPicture(made, snapId) : undefined;
-      const saved = await this.deps.snaps.saveItem(snapId, { localId: item.localId, text: item.text, box: item.boxless ? undefined : item.box }, cropUri);
+      const saved = await this.deps.snaps.saveItem(snapId, { localId: item.localId, text: item.text, box }, cropUri);
       // The store keeps its own copy of the crop, so the one that was made is deleted; with no copy it is the only one and stays
       // for the receipt, unless the snap is gone already.
       if (cropUri && (saved?.cropUri || !this.deps.snaps.get(snapId))) await discardPicture(cropUri);
@@ -287,7 +289,7 @@ export class SnapPipeline {
       if (uri) this.deps.store.getState().setThumb(snapId, item.localId, uri);
       return uri;
     })().catch(() => undefined);
-    this.crops.set(key, { box: item.box, task });
+    this.crops.set(key, { box, task });
   }
 
   /** Re-reads snaps the app was killed in the middle of, from the still the snap store kept. */
