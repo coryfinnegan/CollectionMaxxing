@@ -16,7 +16,7 @@ import { FakeScannerSource } from '../scanner/ScannerSource';
 import { MemoryKeyValueStore } from '../tray/trayStore';
 import { ownArtworkUrl } from './artStep';
 import { MAX_VERIFY_BYTES, quadJsonOf } from './coverVerify';
-import { createPipelineStore } from './pipelineStore';
+import { createPipelineStore, getPipelineStore } from './pipelineStore';
 import { SnapPipeline } from './SnapPipeline';
 import { makeKit, PHOTO, readItem, readingOf, resetKit } from './testKit';
 
@@ -38,8 +38,19 @@ const open = async (kit: ReturnType<typeof makeKit>, source = new FakeScannerSou
   );
   return source;
 };
+// A shelf snap now holds its photo on screen with the status bar hidden (#872). These tests are about the queue and the bar, so the
+// helper lets the photo go ("Keep scanning") once the snap exists; the held photo has its own tests (scanner/ScannerScreen.found).
 const shutter = async () => {
+  const before = getPipelineStore().getState().snaps.length;
   await fireEvent.press(screen.getByLabelText('Take picture'));
+  try {
+    await waitFor(() => expect(getPipelineStore().getState().snaps.length).toBeGreaterThan(before), { timeout: 800 });
+  } catch {
+    return; // no snap came of it (a barcode in view, or nothing read)
+  }
+  await act(async () => void (await Promise.resolve()));
+  const keep = screen.queryByLabelText('Keep scanning');
+  if (keep) await act(async () => void fireEvent.press(keep));
 };
 const gate = () => {
   let release: () => void = () => undefined;
