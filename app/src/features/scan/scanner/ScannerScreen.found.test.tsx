@@ -116,6 +116,16 @@ describe('the photo held after a shelf snap', () => {
     for (const box of screen.getAllByTestId('found-box', { includeHiddenElements: true })) expect(box.props.importantForAccessibility).toBe('no-hide-descendants');
   });
 
+  it('counts a row the phone sent with no box (a wide leftover piece) but outlines only the boxed ones (#884)', async () => {
+    const { readingDone } = await shelfScanner({ items: [...three, readItem('Hold On')] });
+    await shoot();
+    await screen.findByTestId('found-photo');
+    await act(async () => readingDone());
+    await screen.findByText('About 4 found');
+    await layOut();
+    expect(screen.getAllByTestId('found-box', { includeHiddenElements: true })).toHaveLength(3);
+  });
+
   it('announces the count line to VoiceOver as it changes', async () => {
     const { readingDone } = await shelfScanner();
     await shoot();

@@ -258,12 +258,12 @@ describe('real shelf photos', () => {
    */
   const confidence = (text: string) => (/^[\x20-\x7E]+$/.test(text) ? 0.9 : 0.5);
 
-  /** The items the Vision pipeline makes of the photo's lines, and how many truth titles come out as an item's title. */
+  /** The items the Vision pipeline makes of the photo's lines, and how many truth titles come out as an item's title. The guard on the pieces (#884) is off: these counts pin the splitter, and guardPieces.test.ts owns the guard. */
   async function read(id: string, local: typeof T) {
     const photo = photos[id];
     const text = photo.lines.map((l) => line(l.text, l.x, l.y, l.width, l.height, confidence(l.text)));
     const vision = new RecordingVision({ [STILL.uri]: { text, rectangles: [] } });
-    const engine = new VisionPipelineEngine({ vision, settings: () => ({ ...S, local }), newId: testIds });
+    const engine = new VisionPipelineEngine({ vision, settings: () => ({ ...S, local: { ...local, guardMinTall: Infinity } }), newId: testIds });
     const { items } = await engine.read(STILL, () => {}, { shotKind: 'shelf_segment' });
     const found = photo.truth.filter((t) => [t.title, ...(t.alsoTitled ?? [])].some((v) => items.some((i) => has(i.title, v)))).length;
     return { items: items.length, found, truth: photo.truth.length };
@@ -374,7 +374,7 @@ describe('real shelf photos', () => {
     it('accept-shelf-04 finds "And Now, Back to You" with the cut: "AND NOW," stays with "BACK TO YOU", not with TARAH DEWITT', async () => {
       const titlesWith = async (local: typeof T) => {
         const vision = new RecordingVision({ [STILL.uri]: { text: linesOf('accept-shelf-04'), rectangles: [] } });
-        const engine = new VisionPipelineEngine({ vision, settings: () => ({ ...S, local }), newId: testIds });
+        const engine = new VisionPipelineEngine({ vision, settings: () => ({ ...S, local: { ...local, guardMinTall: Infinity } }), newId: testIds });
         return (await engine.read(STILL, () => {}, { shotKind: 'shelf_segment' })).items.map((i) => i.title);
       };
       expect((await titlesWith(WITHOUT_ROWS)).some((t) => has(t, 'And Now, Back to You'))).toBe(true);

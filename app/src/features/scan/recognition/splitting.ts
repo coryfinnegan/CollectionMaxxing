@@ -13,6 +13,8 @@ export interface Piece {
   box: Rect;
   /** Set for an item lying flat in a stack, whose title may run over several lines. Absent: the title is the best single line. */
   title?: string;
+  /** Set by `guardPieces` on a piece too wide to be one spine: it keeps its card, but its box marks no place, so the item goes out with none. */
+  boxless?: true;
 }
 
 export interface Split {
@@ -23,7 +25,7 @@ export interface Split {
 
 const readingOrder = (a: TextLine, b: TextLine) => a.box.y - b.box.y || a.box.x - b.box.x;
 
-function piece(lines: TextLine[], box?: Rect): Piece {
+export function piece(lines: TextLine[], box?: Rect): Piece {
   const ordered = [...lines].sort(readingOrder);
   return { lines: ordered, box: box ?? union(ordered.map((l) => l.box)) };
 }
@@ -56,7 +58,7 @@ function byRectangles(lines: TextLine[], rectangles: Rect[], tuning: LocalTuning
 
 const isTall = (l: TextLine) => bottom(l.box) - l.box.y > l.box.width;
 
-interface Column {
+export interface Column {
   box: Rect;
   lines: TextLine[];
 }
@@ -80,7 +82,7 @@ function besideTaller(l: TextLine, column: Column, tuning: LocalTuning): boolean
  * width with it. A tall line that is the shorter line beside one of the column's lines joins it too, without widening the column, so the
  * lines that overlap the short line only (the next spine's author below it) do not follow it in.
  */
-function columnsOf(columnLines: TextLine[], tuning: LocalTuning): Column[] {
+export function columnsOf(columnLines: TextLine[], tuning: LocalTuning): Column[] {
   const columns: Column[] = [];
   for (const l of [...columnLines].sort((a, b) => a.box.x - b.box.x)) {
     const last = columns[columns.length - 1];
