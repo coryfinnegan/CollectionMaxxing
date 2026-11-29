@@ -188,7 +188,7 @@ export function useReview({
   }, [sessionId, walkStore]);
 
   /**
-   * Add this: the row is in the draft at once and the server hears now (the same PATCH the commit sends, moved earlier), so a
+   * Add to collection: the row is in the draft at once and the server hears now (the same PATCH the commit sends, moved earlier), so a
    * late server read cannot skip a row the person already accepted. Offline, or refused, it stays in the draft and goes at Add.
    */
   const accept = useCallback(

@@ -260,7 +260,7 @@ test.describe('visual', () => {
 
     test('review walk end', async ({ page, open }) => {
       await openWalk(page, open);
-      await page.getByRole('button', { name: 'Add this: Suddenly You' }).click();
+      await page.getByRole('button', { name: 'Add to collection: Suddenly You' }).click();
       await expect(page.getByText('2 of 2', { exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: /^Skip: / })).toBeEnabled();
       // After an answer the answers hold for a moment (a double tap is one answer); this is the next, deliberate tap.
