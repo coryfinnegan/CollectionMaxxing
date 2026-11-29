@@ -152,4 +152,39 @@ public class LateServerRowTests(ApiFixture api) : LateShelfRowTestBase(api)
         SkippedBy(ReadAs(rows, TuscanVision)).ShouldBeNull();
         SkippedBy(rows.Single(r => r.Source == CandidateSource.PictureServerModel)).ShouldBe("repeat", "the exact repeat of the release is the one rule that was there before");
     }
+
+    private static ProviderRelease SouthernBest => CookBook("The Best of Southern Living Cookbook: Over 500 Of Our All-time Favorite Recipes", "b-sl-best", 2017, "The Editors of Southern Living");
+
+    private static ProviderRelease SouthernChristmas => CookBook("Southern Living Christmas Cookbook", "b-sl-xmas", 2008, "Oxmoor House");
+
+    [Fact]
+    public async Task The_boxed_vision_row_stands_in_for_a_server_read_in_place_of_a_boxless_model_row_and_no_second_card_comes_back_after_a_late_settle()
+    {
+        const string Vision = "Che Southern Living Cookbok";
+        const string Model = "The Southern Living Cookbook";
+        Catalog.Answer(Vision, SouthernBest);
+        Catalog.Answer(Model, SouthernChristmas);
+        Catalog.Answer("ASHEN LANTERN ROW", CookBook("Ashen Lantern Row", "b-lantern", 2001), held: true);
+        var (editor, sessionId) = await ArrangeAsync();
+        using var _1 = editor;
+        var model = Read(title: Model, kind: "book");
+        model["unconfirmed"] = true; // the phone model's own read: no box
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", VisionRead(Vision, 0.1), model, VisionRead("ASHEN LANTERN ROW", 0.6));
+        Reader.Answer = _ => new([new ShelfReadItem(Model, "Oxmoor House", ShelfItemKind.Book)], ShelfReadStatus.Ok);
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        var read = await RowsAsync(sessionId);
+        SkippedBy(ReadAs(read, Vision)).ShouldBeNull("the boxed Vision row is the card for the server's read");
+        SkippedBy(read.Single(r => r.Source != CandidateSource.PictureServerModel && r.VisibleText == Model)).ShouldBe("server_read", "the boxless model row is left out");
+        SkippedBy(read.Single(r => r.Source == CandidateSource.PictureServerModel)).ShouldBe("repeat", "the server's read is folded into the Vision row");
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        var cards = rows.Where(r => SkippedBy(r) is null && r.Resolution != CandidateResolution.Pending).ToList();
+        cards.Select(r => r.BoxX).OrderBy(x => x).ToList().ShouldBe([0.1, 0.6], "two books, two cards, each with a box: the folded read did not come back as a card of its own");
+        SkippedBy(rows.Single(r => r.Source == CandidateSource.PictureServerModel)).ShouldBe("repeat");
+        AssertEveryServerReadIsStoodFor(rows, 0, ("Southern Living Christmas Cookbook", Vision));
+    }
 }

@@ -97,6 +97,14 @@ internal static class ShelfSnapSettle
                 : vision.Where((_, j) => visionReads[j].Release == key && !decision.VisionKept[j]).FirstOrDefault()
                     ?? vision.Where((_, j) => visionReads[j].Release == key).FirstOrDefault()
                     ?? model.Where((_, j) => modelReads[j].Release == key).FirstOrDefault();
+            if (same is not null && model.Contains(same) && (TheServersToChange(same, picked) || LeftOutByTheServer(same)))
+            {
+                // D4: the phone model's row (no box of its own, mostly) is not the stand-in when a boxed Vision row the rule left out is the same item:
+                // that row is the card, with its box, and the model row is left out (it already is, in a later settle). A model row the person acted on stays the stand-in.
+                same = vision.Where((row, j) => !decision.VisionKept[j] && visionReads[j].Box is not null && PcShelfUpgrade.SameItem(serverReads[i], visionReads[j]))
+                    .FirstOrDefault() ?? same;
+            }
+
             if (same is null)
             {
                 added.Add(server[i]); // unconfirmed: had a Vision row named its release, that row would be the row
@@ -233,6 +241,10 @@ internal static class ShelfSnapSettle
     internal static bool SkippedByTheReading(ScanCandidate row) =>
         SkipReasons.Of(row.Decision, row.AlreadyOwnedCount, CandidateJson.ReadTrace(row.TraceJson))
             is SkipReason.Repeat or SkipReason.Place or SkipReason.Fragment or SkipReason.UnfoundSpine;
+
+    /// <summary>A row the server left out because its own read did not see it (<see cref="ServerDidNotSee"/>), and nobody has touched since.</summary>
+    internal static bool LeftOutByTheServer(ScanCandidate row) =>
+        SkipReasons.Of(row.Decision, row.AlreadyOwnedCount, CandidateJson.ReadTrace(row.TraceJson)) == SkipReason.ServerDidNotSee;
 
     /// <summary>A row the person rejected (a rejection with no server <c>AutoDecision</c> beside it): it holds no place on the shelf against a read that answers later.</summary>
     internal static bool RejectedByAPerson(ScanCandidate row) =>
@@ -503,12 +515,16 @@ internal static class ShelfSnapSettle
             .ToListAsync(cancellationToken);
         var phone = rows.Where(c => c.Source is CandidateSource.PictureText or CandidateSource.PictureAppleModel).ToList();
         var standing = phone.Where(row => !GoneFromTheShelf(row)).Select(ReleaseKeyOf).OfType<PcShelfUpgrade.ReleaseKey>().ToHashSet();
+        // A row that stands and is the same item as a folded read stands for it too, whatever release it names (the stand-in pairing of the settle).
+        var standingReads = phone.Where(row => !GoneFromTheShelf(row) && BestOf(row) is not null)
+            .Select(row => ShelfReadOf(row, StoredRead.From(row).Facts, new Dictionary<Guid, WorkKind>())).ToList();
         var snapSegment = phone.Select(row => row.SegmentId).FirstOrDefault(id => id is not null);
         var standingBoxes = phone.Where(row => !GoneFromTheShelf(row)).Select(BoxOf).OfType<ReadBox>().ToList();
         foreach (var folded in rows.Where(c => c.Source == CandidateSource.PictureServerModel
             && SkipReasons.Of(c.Decision, c.AlreadyOwnedCount, CandidateJson.ReadTrace(c.TraceJson)) == SkipReason.Repeat))
         {
-            if (ReleaseKeyOf(folded) is not { } key || standing.Contains(key))
+            if (ReleaseKeyOf(folded) is not { } key || standing.Contains(key)
+                || standingReads.Any(read => PcShelfUpgrade.SameItem(ShelfReadOf(folded, StoredRead.From(folded).Facts, new Dictionary<Guid, WorkKind>()), read)))
             {
                 continue;
             }
