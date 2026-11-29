@@ -4,7 +4,7 @@
 import { asFilmIn, correctFormat, coverFormat, hasFilmFormat, measureShape, type CoverFormatInput, type FormatCue, type ShapeMeasure } from './coverFormat';
 import { coverKind, type CueKind } from './coverKind';
 import { DEFAULT_COVER_FORMAT_TUNING } from './defaults';
-import { productCodeOf } from './productCode';
+import { productCodeOf, productCodesOf } from './productCode';
 import type { ReadItem } from './types';
 
 export interface CoverCue {
@@ -12,6 +12,8 @@ export interface CoverCue {
   kind?: CueKind;
   /** The game product code the cover's text prints (ADR-031); it goes only on a game read, or one that has no kind yet. */
   productCode?: string;
+  /** Two or more different codes the text prints, when no one of them can be chosen (never beside `productCode`). */
+  productCodes?: string[];
 }
 
 /** The cue the still gives, or nothing. The same input as the format cue: the still's size, Vision's rectangles and Vision's text lines. */
@@ -19,8 +21,14 @@ export function coverCue(input: CoverFormatInput): CoverCue | undefined {
   const format = coverFormat(input);
   const kind = coverKind(input.lines, input.tuning);
   const productCode = productCodeOf(input.lines);
-  return format || kind || productCode
-    ? { ...(format ? { format } : {}), ...(kind ? { kind } : {}), ...(productCode ? { productCode } : {}) }
+  const productCodes = productCode ? [] : productCodesOf(input.lines);
+  return format || kind || productCode || productCodes.length > 0
+    ? {
+        ...(format ? { format } : {}),
+        ...(kind ? { kind } : {}),
+        ...(productCode ? { productCode } : {}),
+        ...(productCodes.length > 0 ? { productCodes } : {}),
+      }
     : undefined;
 }
 
@@ -111,6 +119,13 @@ function withProductCode(item: ReadItem, productCode: string): ReadItem {
   return game.productCode === productCode ? game : { ...game, productCode };
 }
 
+/** The same rule for the codes of a cover that printed several: only a game, or an "other", takes them, and a read with a code of its own keeps it. */
+function withProductCodes(item: ReadItem, productCodes: string[]): ReadItem {
+  if (item.kind !== 'game' && item.kind !== 'other') return item;
+  const game = item.kind === 'game' ? item : asKind(item, 'game');
+  return game.productCode || game.productCodes ? game : { ...game, productCodes };
+}
+
 /**
  * The item as the cover says it is.
  * - A format logo is explicit and beats every kind cue (the rules for it are `correctFormat`'s).
@@ -122,7 +137,8 @@ function withProductCode(item: ReadItem, productCode: string): ReadItem {
  */
 export function correctRead(item: ReadItem, cue: CoverCue): ReadItem {
   const corrected = correctKindAndFormat(item, cue);
-  return cue.productCode ? withProductCode(corrected, cue.productCode) : corrected;
+  if (cue.productCode) return withProductCode(corrected, cue.productCode);
+  return cue.productCodes ? withProductCodes(corrected, cue.productCodes) : corrected;
 }
 
 function correctKindAndFormat(item: ReadItem, cue: CoverCue): ReadItem {

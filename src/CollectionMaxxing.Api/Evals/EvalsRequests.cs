@@ -42,7 +42,8 @@ public sealed record EvalReadItem(
     string? ProductCode = null,
     ItemBox? Box = null,
     bool? Unconfirmed = null,
-    IReadOnlyList<string>? Lines = null);
+    IReadOnlyList<string>? Lines = null,
+    IReadOnlyList<string>? ProductCodes = null);
 
 /// <summary>
 /// Reads an engine as its API name only (<c>apple_model</c>, <c>fm_text</c> or <c>vision_pipeline</c>). The stock enum converter would also take a number
