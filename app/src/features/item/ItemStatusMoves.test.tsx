@@ -52,6 +52,9 @@ async function openItem(title: string) {
   return id;
 }
 
+/** The rare moves live under More. */
+const openMore = async () => fireEvent.press(await screen.findByLabelText('More'));
+
 describe('moving an item between the library, the wishlist and sold', () => {
   it('offers I got it on a wishlist item, and one tap makes it owned today with an Undo toast', async () => {
     await openItem('Blade Runner');
@@ -64,7 +67,7 @@ describe('moving an item between the library, the wishlist and sold', () => {
     expect(patch.body).toEqual({ status: 'owned', acquiredOn: localDateString() });
     expect(entryOf('Blade Runner').item.status).toBe('owned');
     // It is owned now, so the screen offers what an owned item offers.
-    expect(await screen.findByLabelText('Mark as missing')).toBeTruthy();
+    expect(await screen.findByLabelText('Lend it')).toBeTruthy();
     expect(screen.queryByLabelText('I got it')).toBeNull();
   });
 
@@ -83,6 +86,7 @@ describe('moving an item between the library, the wishlist and sold', () => {
   it('moves an owned item to Sold, with a toast that says so and an Undo that brings it back', async () => {
     await openItem('Dune');
 
+    await openMore();
     await fireEvent.press(await screen.findByLabelText('Sold or gave it away'));
 
     expect(await screen.findByText('Moved to Sold')).toBeTruthy();
@@ -96,6 +100,7 @@ describe('moving an item between the library, the wishlist and sold', () => {
 
   it('marks an owned item as missing, and a missing item can be found again', async () => {
     await openItem('Dune');
+    await openMore();
     await fireEvent.press(await screen.findByLabelText('Mark as missing'));
     expect(await screen.findByText('Marked as missing')).toBeTruthy();
     expect((await patches())[0].body).toEqual({ status: 'missing' });
@@ -130,30 +135,24 @@ describe('moving an item between the library, the wishlist and sold', () => {
     expect(entryOf('GoldenEye 007').item.lentTo).toBe('Sam');
   });
 
-  it('opens the existing lend form from Lend… on an owned item', async () => {
-    const id = await openItem('Dune');
-
-    await fireEvent.press(await screen.findByLabelText('Lend…'));
-
-    expect(mockRouter.push).toHaveBeenCalledWith({ pathname: '/item/[id]/edit', params: { id, status: 'lent' } });
-  });
-
-  it('shows the moves that fit and no others', async () => {
+  it('shows the moves that fit and no others: the action row first, the rare ones under More', async () => {
+    const names = ['I got it', 'Found it', 'Got it back', 'Edit', 'Lend it', 'Mark as missing', 'Sold or gave it away'];
     const offered = async (title: string) => {
       const view = await renderWithProviders(<ItemDetailScreen id={idOf(title)} />);
       await screen.findByText('Status');
-      const names = ['I got it', 'Found it', 'Got it back', 'Lend…', 'Mark as missing', 'Sold or gave it away'].filter(
-        (name) => screen.queryByLabelText(name) !== null,
-      );
+      await screen.findByLabelText('More');
+      const inRow = names.filter((name) => screen.queryByLabelText(name) !== null);
+      await fireEvent.press(screen.getByLabelText('More'));
+      const underMore = names.filter((name) => !inRow.includes(name) && screen.queryByLabelText(name) !== null);
       await view.unmount();
-      return names;
+      return { inRow, underMore };
     };
 
-    expect(await offered('Blade Runner')).toEqual(['I got it']);
-    expect(await offered('Dune')).toEqual(['Lend…', 'Mark as missing', 'Sold or gave it away']);
-    expect(await offered('Pong')).toEqual(['Found it']);
-    expect(await offered('Tetris')).toEqual(['Got it back']);
-    expect(await offered('GoldenEye 007')).toEqual(['Got it back']);
+    expect(await offered('Blade Runner')).toEqual({ inRow: ['I got it', 'Edit'], underMore: [] });
+    expect(await offered('Dune')).toEqual({ inRow: ['Edit', 'Lend it'], underMore: ['Mark as missing', 'Sold or gave it away'] });
+    expect(await offered('Pong')).toEqual({ inRow: ['Found it', 'Edit'], underMore: [] });
+    expect(await offered('Tetris')).toEqual({ inRow: ['Got it back', 'Edit'], underMore: [] });
+    expect(await offered('GoldenEye 007')).toEqual({ inRow: ['Got it back', 'Edit'], underMore: [] });
   });
 
   it('shows a viewer none of the moves: they would be refused', async () => {
@@ -162,7 +161,7 @@ describe('moving an item between the library, the wishlist and sold', () => {
       const view = await renderWithProviders(<ItemDetailScreen id={idOf(title)} />);
       await screen.findByText('Status');
       await waitFor(() => expect(screen.queryByLabelText('Edit')).toBeNull());
-      for (const name of ['I got it', 'Found it', 'Got it back', 'Lend…', 'Mark as missing', 'Sold or gave it away']) {
+      for (const name of ['I got it', 'Found it', 'Got it back', 'Lend it', 'More', 'Mark as missing', 'Sold or gave it away']) {
         expect(screen.queryByLabelText(name)).toBeNull();
       }
       await view.unmount();

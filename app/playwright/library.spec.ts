@@ -112,7 +112,9 @@ test.describe('library', () => {
     await page.getByRole('button', { name: 'Grid view' }).click();
     await expect(page.getByRole('button', { name: 'The Matrix, DVD' })).toBeVisible();
     await page.getByRole('button', { name: 'The Matrix, DVD' }).click();
+    await page.getByRole('button', { name: 'More', exact: true }).click();
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click(); // the confirmation
 
     await expect(page.getByText('Deleted The Matrix')).toBeVisible();
     await expect(page.getByRole('button', { name: 'The Matrix, DVD' })).toHaveCount(0);
@@ -124,7 +126,9 @@ test.describe('library', () => {
   test('deleting from the table view also shows Undo, and Undo restores the item', async ({ page, open }) => {
     await open('/library');
     await page.getByRole('link', { name: 'Open The Matrix' }).click();
+    await page.getByRole('button', { name: 'More', exact: true }).click();
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click(); // the confirmation
 
     await expect(page.getByText('Deleted The Matrix')).toBeVisible();
     await expect(page.getByRole('link', { name: 'Open The Matrix' })).toHaveCount(0);
