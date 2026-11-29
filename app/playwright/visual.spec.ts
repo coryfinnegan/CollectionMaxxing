@@ -256,6 +256,20 @@ test.describe('visual', () => {
       await expectShot(page, 'review-walk-end');
     });
 
+    // The owner's first complaint (#868): a long title and creator line ran off the edge. The seed's words are swapped in the page for
+    // long ones (the seed is shared), so the picture proves the wrap: three lines for the title, two for the creators, cut with an ellipsis.
+    test('review walk long title', async ({ page, open }) => {
+      await openWalk(page, open);
+      await showMatch(page, 'Suddenly You', 2001);
+      await page.getByTestId('match-facts').evaluate((facts) => {
+        const [title, creators] = Array.from(facts.children) as HTMLElement[];
+        title!.textContent = 'The Extraordinarily Long and Winding Title of a Book That Would Run Straight Off the Edge of a Phone Screen and Then Keep Going';
+        creators!.textContent = 'Lisa Kleypas, Another Very Long Contributor Name, A Third Contributor With a Long Name, A Fourth Contributor';
+      });
+      await page.waitForTimeout(300);
+      await expectShot(page, 'review-walk-long-title');
+    });
+
     test('review walk wide shelf', async ({ page, open }) => {
       await openWalk(page, open, shelfSnap(WIDE_SHELF, WIDE_SPINES));
       await showMatch(page, 'Suddenly You', 2001);

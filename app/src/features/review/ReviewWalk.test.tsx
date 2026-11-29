@@ -22,6 +22,7 @@ import { makeQueryClient, renderWithProviders } from '@/test/render';
 import { createProvisionalOutbox, setProvisionalOutbox } from './provisionals';
 import { ReviewScreen } from './ReviewScreen';
 import { ANSWER_LOCK_MS } from './ReviewWalk';
+import { BAND_HEIGHT } from './placement';
 import { candidate, release } from './testData';
 import { createWalkStore, getWalkStore, setWalkStore } from './walkStore';
 
@@ -180,6 +181,13 @@ describe('the photo', () => {
     expect(await screen.findByTestId('walk-band')).toBeTruthy();
     expect(screen.queryByTestId('walk-box')).toBeNull();
     expect(screen.getByText("Found in this photo. The server didn't mark where.")).toBeTruthy();
+    // The photo fills the band (center cropped): it is at least as large as the band both ways, so no bars show beside it.
+    const layer = screen.getByTestId('walk-band').children[0] as unknown as { props: { style: object } };
+    const image = StyleSheet.flatten(layer.props.style) as { width: number; height: number; left: number; top: number };
+    expect(image.width).toBeGreaterThanOrEqual(390);
+    expect(image.height).toBeGreaterThanOrEqual(BAND_HEIGHT);
+    expect(image.left).toBeLessThanOrEqual(0);
+    expect(image.top).toBeLessThanOrEqual(0);
   });
 
   it('shows no band when the still is gone, or when no photo is known', async () => {
@@ -358,6 +366,8 @@ describe('the answers', () => {
     const row = serverRead('Emma', 2);
     seed([row, confident()]);
     await open();
+    // The button reads "Skip", not only its accessibility label.
+    expect(await screen.findByText('Skip')).toBeTruthy();
     await press('Skip: Emma');
     await waitFor(() => expect(onServer(row.id).decision).toBe('rejected'));
     expect(await screen.findByText('Skipped · 1')).toBeTruthy();
@@ -385,6 +395,20 @@ describe('the answers', () => {
     await onCard(/^Persuasion/);
     expect(screen.queryByRole('header', { name: 'Fix it' })).toBeNull();
     expect(screen.getByLabelText('Add this: Persuasion')).toBeTruthy();
+  });
+
+  it('skips an owned row without rejecting it on the server: it is left out of the add, as Leave it was', async () => {
+    const heat = owned();
+    seed([serverRead('Emma', 2), heat]);
+    await open();
+    await press('Add this: Emma');
+    expect(await screen.findByText('1 you own. Not added.')).toBeTruthy();
+    await press('Check the 1 you own');
+    expect(await screen.findByText('Skip')).toBeTruthy();
+    await press('Skip: Heat');
+    expect(await screen.findByText("That's everything that needed you.")).toBeTruthy();
+    expect(onServer(heat.id).decision).toBe('undecided');
+    expect(screen.queryByText(/^Skipped · /)).toBeNull();
   });
 
   it('opens the search and the extras with Fix it', async () => {
