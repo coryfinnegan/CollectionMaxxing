@@ -8,6 +8,7 @@ import { creatorOf } from './creators';
 import { type CoverFormatTuning, DEFAULT_COVER_FORMAT_TUNING, DEFAULT_MULTI_COVER_TUNING, MAX_SPINE_LINES, type RecognitionSettings } from './defaults';
 import { readLines, readTiles, tilesTouching, withTiles } from './lines';
 import { multipleCovers } from './multiCover';
+import { guardPieces } from './guardPieces';
 import { productCodeOf, productCodesOf } from './productCode';
 import { shelfKind } from './shelfKind';
 import { namedElsewhere, shelfTitleOf } from './shelfTitle';
@@ -63,13 +64,13 @@ export class VisionPipelineEngine implements RecognitionEngine {
     // Several covers lying side by side are an item each; whatever lies outside them is a shelf as it always was.
     const several = multipleCovers(lines, wide, still, settings.local);
     let shelfLines = several?.rest ?? lines;
-    let rest = splitIntoPieces(shelfLines, rectangles, settings.splitting, settings.local);
+    let rest = this.guarded(splitIntoPieces(shelfLines, rectangles, settings.splitting, settings.local), settings);
     // A spine whose biggest print is a name printed on other spines (a series' author) may stack its title in flat words the passes missed: only
     // the tiles that spine touches are read once more, and only the lines they add in new places are kept (lines.ts). No such spine, no read.
     const extra = await this.tileLines(still, shelfLines, rest, several?.covers.map((c) => c.lines) ?? [], settings);
     if (extra.length > shelfLines.length) {
       shelfLines = extra;
-      rest = splitIntoPieces(shelfLines, rectangles, settings.splitting, settings.local);
+      rest = this.guarded(splitIntoPieces(shelfLines, rectangles, settings.splitting, settings.local), settings);
     }
     // A cover goes in as a plain piece (its lines and box); its title and kind ride beside it, since a piece's own `title` is a stack band's text.
     const covers = (several?.covers ?? []).map((c) => ({ piece: { lines: c.lines, box: c.box } satisfies Piece, read: { title: c.title, kind: c.kind } }));
@@ -88,6 +89,11 @@ export class VisionPipelineEngine implements RecognitionEngine {
       true,
     );
     return { ...reading, ...(printKind ? { printKind } : {}), ...(covers.length > 0 ? { coverCount: covers.length } : {}) };
+  }
+
+  /** The shelf's own pieces, mended (guardPieces.ts): never a cover, which is made apart from them. */
+  private guarded(split: Split, settings: RecognitionSettings): Split {
+    return { ...split, pieces: guardPieces(split.pieces, settings.local) };
   }
 
   /**
@@ -152,6 +158,7 @@ export class VisionPipelineEngine implements RecognitionEngine {
         ...(productCodes.length > 0 ? { productCodes } : {}),
         kind: cover?.kind ?? 'other',
         box: p.box,
+        ...(p.boxless ? { boxless: true as const } : {}),
         order,
         confidence: 'low',
       };

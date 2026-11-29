@@ -95,6 +95,22 @@ describe('a snap leaves no picture file behind once it is stored', () => {
     expect(snap!.items.every((i) => i.thumbUri && kit.fs.live().includes(i.thumbUri))).toBe(true);
   });
 
+  it('makes no crop and stores no box for a piece the guard left boxless, so no row shows a crop of a place it never marked (#884)', async () => {
+    const kit = makeKit();
+    const wide = readItem('Hold On', { box: { x: 0.1, y: 0.3, width: 0.6, height: 0.2 }, boxless: true });
+    kit.reader.script(readingOf([dune, wide]));
+    await new SnapPipeline(kit.deps).onSnap(await kit.snapEvent());
+    await waitFor(() => expect(kit.snaps.list()[0]?.items.find((i) => i.localId === dune.localId)?.cropUri).toBeTruthy());
+
+    const stored = kit.snaps.list()[0]!.items;
+    const row = stored.find((i) => i.localId === wide.localId);
+    expect(row).toBeDefined();
+    expect(row?.box).toBeUndefined();
+    expect(row?.cropUri).toBeUndefined();
+    expect(kit.crops.made).toEqual([dune.box]);
+    expect(kit.store.getState().snaps[0]!.items.find((i) => i.localId === wide.localId)?.thumbUri).toBeUndefined();
+  });
+
   it('keeps nothing of a picture that found nothing, or that could not be read', async () => {
     const kit = makeKit();
     kit.reader.script(readingOf([]));

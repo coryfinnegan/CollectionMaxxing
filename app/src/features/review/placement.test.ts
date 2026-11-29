@@ -47,6 +47,13 @@ describe('placeOf', () => {
     expect(place?.how).toBe('unmarked');
     expect(place?.box).toBeUndefined();
     expect(place?.still).toBeDefined();
+    expect(place?.phoneRow).toBeUndefined();
+  });
+
+  it('marks a phone row with no box as its own, so the line does not blame the server', () => {
+    const place = placeOf(candidate({ id: 'row-1' }), { snaps: [receipt()], stored: [stored({ items: [{ localId: 'local-1', text: 'Dune' }] })] });
+    expect(place?.how).toBe('unmarked');
+    expect(place?.phoneRow).toBe(true);
   });
 
   it('has no still when the phone cleaned it up, and no place at all for a barcode', () => {

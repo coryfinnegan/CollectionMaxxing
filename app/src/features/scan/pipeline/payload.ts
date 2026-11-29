@@ -1,7 +1,7 @@
 // What goes to /identify: JSON text and fields only. A crop or a path never appears in a request; a read's box goes as a position (where on the
 // picture it sits), so two reads of one release in different places stay two items.
 import type { FallbackReason, IdentifyItem, IdentifyRequest, ScanEngine } from '@/api/generated/models';
-import { toIdentifyItem, toItemBox } from '../recognition/mapping';
+import { sentBoxOf, toIdentifyItem } from '../recognition/mapping';
 import type { EngineName, FellBackFrom, ReadItem } from '../recognition/types';
 import type { PicItem, PicSnap } from './pipelineStore';
 
@@ -19,7 +19,7 @@ export function toScanEngine(engine: EngineName): ScanEngine {
 export function identifyItemOf(item: ReadItem): IdentifyItem {
   const out = toIdentifyItem(item);
   if (item.format) out.format = item.format;
-  const box = toItemBox(item.box);
+  const box = sentBoxOf(item);
   if (box) out.box = box;
   return out;
 }

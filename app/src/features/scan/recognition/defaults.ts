@@ -277,6 +277,26 @@ export interface LocalTuning {
   creatorMaxWords: number;
   /** A Vision line with fewer letters than this is not an author either. */
   creatorMinLetters: number;
+  /** The guard on the shelf's pieces (guardPieces.ts) runs only when the photo has at least this many tall pieces (height over width)... */
+  guardMinTall: number;
+  /** ...whose median width is at most this share of the photo: wider means game boxes or covers, which are never fused. */
+  guardMaxMedianWidth: number;
+  /** A piece in the spines' row is wide when it is wider than this many median widths, or wider than `guardWideShare` of the photo. */
+  guardWideFactor: number;
+  guardWideShare: number;
+  /** A wide piece whose widest line is wider than this share of its own width is a pile band, left alone. */
+  guardWideLine: number;
+  /** A wide piece re-splits into at least this many columns of its tall lines, each at least `guardMinColumnWidth` wide. */
+  guardMinColumns: number;
+  guardMinColumnWidth: number;
+  /** Two pieces are in one band when the vertical gap between them is at most this share of the taller one. */
+  guardBand: number;
+  /** Two pieces of one band merge when they overlap across by at least this share of the narrower. */
+  guardOverlap: number;
+  /** A merge may not make a piece wider than this many median widths. */
+  guardWidthCap: number;
+  /** Two tall pieces of one band merge when their centers are closer than this share of the median distance between neighbouring centers. */
+  guardPitch: number;
 }
 
 export interface RecognitionSettings extends RecognitionConfig {
@@ -393,6 +413,17 @@ export const DEFAULT_LOCAL_TUNING: LocalTuning = {
   stickerCodeDigits: 5,
   creatorMaxWords: 5,
   creatorMinLetters: 3,
+  guardMinTall: 3,
+  guardMaxMedianWidth: 0.15,
+  guardWideFactor: 2.5,
+  guardWideShare: 0.5,
+  guardWideLine: 0.6,
+  guardMinColumns: 2,
+  guardMinColumnWidth: 0.02,
+  guardBand: 0.25,
+  guardOverlap: 0.35,
+  guardWidthCap: 1.5,
+  guardPitch: 0.5,
 };
 
 /**

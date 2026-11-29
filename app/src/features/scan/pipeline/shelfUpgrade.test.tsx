@@ -19,7 +19,7 @@ import { MemoryKeyValueStore } from '../tray/trayStore';
 import { routeSessionMessage, mergeSnapshotIntoCards } from '../session/sessionApi';
 import { pictureLines } from './lines';
 import { restPipelineApi } from './pipelineApi';
-import { FIRST_OFFLINE_WAIT_MS, SHELF_MAX_TRIES, SHELF_TIMEOUT_MS, stopShelfUploads } from './shelfUpgrade';
+import { FIRST_DROP_RETRY_MS, FIRST_OFFLINE_WAIT_MS, SHELF_MAX_TRIES, SHELF_TIMEOUT_MS, stopShelfUploads } from './shelfUpgrade';
 import { SnapPipeline } from './SnapPipeline';
 import { FakeShelfFiles, makeKit, readItem, readingOf, resetKit } from './testKit';
 
@@ -376,6 +376,35 @@ describe('when the server cannot answer', () => {
     await settled(kit);
   });
 
+  it('tries again 5 seconds after the first dropped send, then 30 seconds after the second (#873)', async () => {
+    const kit = shelfKit();
+    kit.reader.script(readingOf([dune]));
+    server.use(http.post(/read-shelf$/, () => HttpResponse.error(), { once: true }));
+    server.use(http.post(/read-shelf$/, () => HttpResponse.error(), { once: true }));
+    await kit.pipeline.onSnap(await shelfShot(kit));
+    await waitFor(() => expect(kit.files.reads).toHaveLength(1));
+    await waitFor(() => expect(kit.fs.strays()).toEqual([]));
+
+    kit.advance(FIRST_DROP_RETRY_MS - 1);
+    await kit.pipeline.flush();
+    expect(kit.files.reads).toHaveLength(1); // not yet: nothing was prepared again
+
+    kit.advance(1);
+    await kit.pipeline.flush(); // the first retry fails as well
+    await waitFor(() => expect(kit.files.reads).toHaveLength(2));
+    await waitFor(() => expect(kit.fs.strays()).toEqual([]));
+    expect(shelfMock.requests).toHaveLength(0);
+
+    kit.advance(FIRST_OFFLINE_WAIT_MS - 1);
+    await kit.pipeline.flush();
+    expect(kit.files.reads).toHaveLength(2);
+
+    kit.advance(1);
+    await kit.pipeline.flush();
+    await waitFor(() => expect(shelfMock.requests).toHaveLength(1));
+    await settled(kit);
+  });
+
   it('gives up after the client timeout, quietly', async () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
     try {
@@ -715,7 +744,7 @@ describe('retries, the connection and the photo', () => {
     await kit.pipeline.onSnap(await shelfShot(kit));
     await waitFor(() => expect(kit.files.shrinks).toHaveLength(1));
     for (let tick = 0; tick < 5; tick += 1) {
-      kit.advance(5_000);
+      kit.advance(900); // under the first retry (5 s)
       await kit.pipeline.flush();
       await new Promise((resolve) => setTimeout(resolve, 20));
     }

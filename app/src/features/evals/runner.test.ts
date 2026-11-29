@@ -413,6 +413,19 @@ describe('the eval runner', () => {
       expect(vision?.items.map((i) => i.title)).toEqual(['Spine one', 'Spine two', 'Flat book']);
     });
 
+    it('sends a piece the guard left boxless with no box, as the scanner does, and still records its piece and lines (#884)', async () => {
+      const spines = Array.from({ length: 6 }, (_, i) => line(`Book ${i}`, 0.05 + i * 0.1, 0.1, 0.05, 0.6));
+      const strips = [line('Hold', 0.115, 0.3, 0.03, 0.01), line('Hold', 0.415, 0.3, 0.03, 0.01)];
+      const kit = makeKit({ photos: 1, scenes: { 'photo-001': { text: [...spines, ...strips] } } });
+      await kit.runner.start();
+      const vision = results().find((r) => r.engine === 'vision_pipeline');
+      expect(vision?.items).toHaveLength(7);
+      expect(vision?.items.filter((i) => i.box === undefined)).toHaveLength(1);
+      expect(vision?.items.filter((i) => i.box !== undefined)).toHaveLength(6);
+      expect(vision?.ocrPieces).toHaveLength(7);
+      expect(vision?.ocrLines).toHaveLength(8);
+    });
+
     it('keeps the OCR record inside what the server accepts: boxes 0 to 1, text up to 200 characters, 1000 lines', async () => {
       const many = Array.from({ length: 1010 }, (_, i) => line(`Line ${i}`, i / 1200, 0.1, 0.0005, 0.02));
       many.push(line('x'.repeat(300), -0.0004, -0.0002, 1.0003, 1.0001));
