@@ -131,7 +131,8 @@ public class ShelfReadSurvivesDropTests(ApiFixture api) : ShelfReadTest(api)
 
         (await next).StatusCode.ShouldBe(HttpStatusCode.OK);
         Reader.MostAtOnce.ShouldBe(1);
-        (await ServerReadAtAsync(snaps[0])).ShouldNotBeNull();
+        // The first read gives the reader's turn back before its own save, and nobody waits for it any more: it is stored a moment later.
+        await UntilAsync(async () => await ServerReadAtAsync(snaps[0]) is not null);
         (await ServerReadAtAsync(snaps[1])).ShouldNotBeNull();
     }
 
