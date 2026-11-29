@@ -266,7 +266,10 @@ internal static class ShelfSnapSettle
             best?.Title,
             best?.Year,
             best is not null && kinds.TryGetValue(best.ReleaseId, out var kind) ? kind : null,
-            BoxOf(row));
+            BoxOf(row),
+            facts.LineList,
+            facts.Creator,
+            best?.Creators);
     }
 
     internal static StoredAlternative? BestOf(ScanCandidate row) =>

@@ -42,9 +42,20 @@ public static partial class PcShelfUpgrade
     /// <summary>
     /// One read of the shelf as the rule sees it: the title it was read as (the text it was searched with), the kind it was read as,
     /// and its best release (title, year and kind), each null when there is none. A read with no best release title found nothing.
-    /// <paramref name="Box"/> is where the read sits on the photo; null when the phone sent none.
+    /// <paramref name="Box"/> is where the read sits on the photo; null when the phone sent none. The guardrails (<see cref="Decide"/>) also
+    /// read <paramref name="Lines"/> (the lines of the spine's piece, as OCR read them), <paramref name="ReadCreator"/> (the creator the read
+    /// named) and <paramref name="BestCreators"/> (the creators of its best release); each is null or empty when there are none.
     /// </summary>
-    public sealed record ShelfRead(string? ReadTitle, WorkKind? ReadKind, string? BestTitle, int? BestYear, WorkKind? BestKind, ReadBox? Box = null)
+    public sealed record ShelfRead(
+        string? ReadTitle,
+        WorkKind? ReadKind,
+        string? BestTitle,
+        int? BestYear,
+        WorkKind? BestKind,
+        ReadBox? Box = null,
+        IReadOnlyList<string>? Lines = null,
+        string? ReadCreator = null,
+        IReadOnlyList<string>? BestCreators = null)
     {
         /// <summary>The release its best option names; null when it found none.</summary>
         public ReleaseKey? Release => ReleaseKey.Of(BestTitle, BestYear);
@@ -71,13 +82,23 @@ public static partial class PcShelfUpgrade
         }
 
         var families = server.Select(read => FamilyOf(read.BestKind ?? read.ReadKind)).OfType<KindFamily>().ToHashSet();
+        var leading = LeadingFamilies(server);
+        var banner = BannerWordsOf(vision);
+        var names = ServerCreatorNames(server);
         var confirmed = server.Select(read => read.Release is { } key && vision.Any(other => other.Release == key)).ToList();
         bool InServerFamily(ShelfRead read) => FamilyOf(read.BestKind) is { } family && families.Contains(family);
+        bool InLeadingFamily(ShelfRead read) => FamilyOf(read.BestKind) is { } family && leading.Contains(family);
+
+        // The per-read test and its guardrails (#877: G1 leading family, G4c real title words, G2a banner words, G4a a creator's name,
+        // G4b part of a server release). The copies (R2) after it keep the family test they always had: some server read names it.
         var kept = vision.Select(read =>
                 read.BestTitle is not null
-                && (DistinctWords(read.ReadTitle).Count >= MinVisionWords || IsTitleRunTogether(read))
-                && InServerFamily(read)
-                && !server.Any(serverRead => SameItem(serverRead, read)))
+                && (RealDistinctWords(read.ReadTitle) >= MinVisionWords || IsTitleRunTogether(read))
+                && InLeadingFamily(read)
+                && !server.Any(serverRead => SameItem(serverRead, read))
+                && !IsBannerOnly(read, banner)
+                && !IsServersCreatorName(read, names)
+                && !IsPartOfServerRelease(read, server))
             .ToList();
         KeepCopies(server, vision, kept, InServerFamily);
         return new Decision(confirmed, kept);
