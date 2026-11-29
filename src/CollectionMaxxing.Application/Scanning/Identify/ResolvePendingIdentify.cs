@@ -113,8 +113,10 @@ public sealed class ResolvePendingIdentify(
             }
             else if (job.ProofItemId is null)
             {
-                // A phone row of a shelf snap ends as it would have had the catalogue answered it inside identify's budget: the places and
-                // repeats of its photo, and, when the server has read the snap, the server-first settle. Only a row that stands is added.
+                // A row of a shelf snap ends as it would have had the catalogue answered it inside the request's budget: for a phone row, the
+                // places and repeats of its photo; for it and for a row of the server's own read that is not an exact repeat (checked above),
+                // the server-first settle when the server has read the snap, so a phone row that is now the same item as a late server row
+                // is left out and lends it its box. Only a row that stands is added.
                 var skip = row.Resolution == CandidateResolution.Pending
                     ? null
                     : await LateShelfRow.FinishAsync(db, resolver, row, answer, cancellationToken);
