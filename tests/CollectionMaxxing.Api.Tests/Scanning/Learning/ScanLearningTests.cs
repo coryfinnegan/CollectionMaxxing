@@ -249,11 +249,79 @@ public class ScanLearningTests(ApiFixture api) : UpcScanTest(api, dailyLimit: 10
         (await SessionExistsAsync(committed)).ShouldBeTrue();
     }
 
-    private async Task AddSnapAndRowAsync(Guid libraryId, Guid sessionId, DateTimeOffset snapAt, DateTimeOffset rowAt)
+    [Fact]
+    public async Task A_session_kept_alive_only_by_a_snap_from_yesterday_is_kept()
+    {
+        var now = new DateTimeOffset(2025, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        var library = await CreateLibraryAsync();
+        var session = await TestData.CreateScanSessionAsync(Db, library);
+        await using (var context = Db.CreateContext())
+        {
+            await Age(context, session, now.AddDays(-20), ScanSessionStatus.Open);
+        }
+        await AddSnapAndRowAsync(library.Id, session, snapAt: now.AddDays(-1), rowAt: now.AddDays(-8));
+
+        await RunCleanUpAsync(now);
+
+        (await SessionExistsAsync(session)).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_session_kept_alive_only_by_a_server_read_from_yesterday_is_kept()
+    {
+        var now = new DateTimeOffset(2025, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        var library = await CreateLibraryAsync();
+        var session = await TestData.CreateScanSessionAsync(Db, library);
+        await using (var context = Db.CreateContext())
+        {
+            await Age(context, session, now.AddDays(-20), ScanSessionStatus.Open);
+        }
+        await AddSnapAndRowAsync(library.Id, session, snapAt: now.AddDays(-12), rowAt: now.AddDays(-8), serverReadAt: now.AddDays(-1));
+
+        await RunCleanUpAsync(now);
+
+        (await SessionExistsAsync(session)).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_session_kept_alive_only_by_a_row_from_yesterday_is_kept()
+    {
+        var now = new DateTimeOffset(2025, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        var library = await CreateLibraryAsync();
+        var session = await TestData.CreateScanSessionAsync(Db, library);
+        await using (var context = Db.CreateContext())
+        {
+            await Age(context, session, now.AddDays(-20), ScanSessionStatus.Open);
+        }
+        await AddSnapAndRowAsync(library.Id, session, snapAt: now.AddDays(-12), rowAt: now.AddDays(-1));
+
+        await RunCleanUpAsync(now);
+
+        (await SessionExistsAsync(session)).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_session_whose_newest_snap_is_exactly_seven_days_old_is_kept()
+    {
+        var now = new DateTimeOffset(2025, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        var library = await CreateLibraryAsync();
+        var session = await TestData.CreateScanSessionAsync(Db, library);
+        await using (var context = Db.CreateContext())
+        {
+            await Age(context, session, now.AddDays(-20), ScanSessionStatus.Open);
+        }
+        await AddSnapAndRowAsync(library.Id, session, snapAt: now.AddDays(-7), rowAt: now.AddDays(-8));
+
+        await RunCleanUpAsync(now);
+
+        (await SessionExistsAsync(session)).ShouldBeTrue();
+    }
+
+    private async Task AddSnapAndRowAsync(Guid libraryId, Guid sessionId, DateTimeOffset snapAt, DateTimeOffset rowAt, DateTimeOffset? serverReadAt = null)
     {
         var snapId = Guid.CreateVersion7();
         await using var context = Db.CreateContext();
-        context.ScanSnaps.Add(new ScanSnap { Id = snapId, LibraryId = libraryId, SessionId = sessionId, Trigger = SnapTrigger.Auto, Engine = ScanEngine.AppleModel, CreatedAt = snapAt });
+        context.ScanSnaps.Add(new ScanSnap { Id = snapId, LibraryId = libraryId, SessionId = sessionId, Trigger = SnapTrigger.Auto, Engine = ScanEngine.AppleModel, CreatedAt = snapAt, ServerReadAt = serverReadAt });
         await context.SaveChangesAsync();
         context.ScanCandidates.Add(new ScanCandidate
         {
