@@ -147,6 +147,11 @@ public class PhotoUploadTests : PhotoTest
         {
             await context.ScanSessions.IgnoreQueryFilters().Where(s => s.Id == sessionId)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.CreatedAt, DateTimeOffset.UtcNow.AddDays(-8)));
+            // The cleanup ages a session by its last activity (#870): its rows and snaps are as old as it is.
+            await context.ScanCandidates.IgnoreQueryFilters().Where(c => c.SessionId == sessionId)
+                .ExecuteUpdateAsync(c => c.SetProperty(x => x.CreatedAt, DateTimeOffset.UtcNow.AddDays(-8)));
+            await context.ScanSnaps.IgnoreQueryFilters().Where(n => n.SessionId == sessionId)
+                .ExecuteUpdateAsync(n => n.SetProperty(x => x.CreatedAt, DateTimeOffset.UtcNow.AddDays(-8)));
         }
 
         using (var scope = Factory.Services.CreateScope())
@@ -175,6 +180,11 @@ public class PhotoUploadTests : PhotoTest
         {
             await context.ScanSessions.IgnoreQueryFilters().Where(s => s.Id == quiet || s.Id == done)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.CreatedAt, DateTimeOffset.UtcNow.AddDays(-40)));
+            // The cleanup ages a session by its last activity (#870): its rows and snaps are as old as it is.
+            await context.ScanCandidates.IgnoreQueryFilters().Where(c => c.SessionId == quiet || c.SessionId == done)
+                .ExecuteUpdateAsync(c => c.SetProperty(x => x.CreatedAt, DateTimeOffset.UtcNow.AddDays(-40)));
+            await context.ScanSnaps.IgnoreQueryFilters().Where(n => n.SessionId == quiet || n.SessionId == done)
+                .ExecuteUpdateAsync(n => n.SetProperty(x => x.CreatedAt, DateTimeOffset.UtcNow.AddDays(-40)));
         }
 
         using (var scope = Factory.Services.CreateScope())
