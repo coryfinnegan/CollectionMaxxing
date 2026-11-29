@@ -8,7 +8,7 @@ import { ApiError } from '@/lib/http';
 import { prepareSnapPhoto, type Resizer } from '@/features/scan/autosnap/snapPhoto';
 import { discardPicture, trackPicture } from '@/features/scan/pictureFiles';
 import type { RecognitionSettings } from '@/features/scan/recognition/defaults';
-import { toItemBox } from '@/features/scan/recognition/mapping';
+import { sentBoxOf } from '@/features/scan/recognition/mapping';
 import { modelSchemaFor } from '@/features/scan/recognition/modelSchema';
 import { type EngineName, type OcrReading, type ReadItem, type ReadOptions, type RecognitionEngine, type SnapReading, type Still } from '@/features/scan/recognition/types';
 import type { ShotKind } from '@/features/scan/shotkind/shotKind';
@@ -162,7 +162,7 @@ const ENGINES: readonly { engine: EngineName; step: EvalStep }[] = [
 ];
 
 const toItem = (item: ReadItem, engine: EngineName, segmentId: string): EvalReadItem => {
-  const box = toItemBox(item.box);
+  const box = sentBoxOf(item);
   return {
     localId: item.localId,
     text: item.text,

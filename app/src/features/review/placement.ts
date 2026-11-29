@@ -16,6 +16,8 @@ export interface Place {
   /** The stored still, when the phone still has it. */
   still?: { uri: string; width: number; height: number };
   box?: Rect;
+  /** Set when the row is the phone's own read (not the server's): the phone chose to leave the place unmarked, which is not the server's failure. */
+  phoneRow?: true;
   how: PlaceHow;
   /** The phone's stored crop of this item. */
   cropUri?: string;
@@ -41,7 +43,7 @@ export function placeOf(c: CandidateDto, ctx: PlaceContext): Place | null {
     const item = receipt.items.find((i) => i.candidateId === c.id || (!!c.localId && i.localId === c.localId))!;
     const snap = find(receipt.snapId);
     const stored = snap?.items.find((i) => i.localId === item.localId);
-    return placed(receipt.snapId, receipt.createdAt, snap, stored?.box, asRect(c.box), stored?.cropUri);
+    return placed(receipt.snapId, receipt.createdAt, snap, stored?.box, asRect(c.box), stored?.cropUri, true);
   }
   // A server row: its segment names the photo it was read from.
   const segment = c.segmentId ? ctx.snaps.find((s) => s.segmentId === c.segmentId) : undefined;
@@ -50,12 +52,12 @@ export function placeOf(c: CandidateDto, ctx: PlaceContext): Place | null {
   const kept = c.localId ? [...ctx.stored].reverse().find((s) => s.items.some((i) => i.localId === c.localId)) : undefined;
   if (kept) {
     const stored = kept.items.find((i) => i.localId === c.localId);
-    return placed(kept.snapId, kept.createdAt, kept, stored?.box, asRect(c.box), stored?.cropUri);
+    return placed(kept.snapId, kept.createdAt, kept, stored?.box, asRect(c.box), stored?.cropUri, true);
   }
   return null;
 }
 
-function placed(snapId: string, takenAt: number, snap: StoredSnap | undefined, phoneBox: Rect | undefined, serverBox: Rect | undefined, cropUri?: string): Place {
+function placed(snapId: string, takenAt: number, snap: StoredSnap | undefined, phoneBox: Rect | undefined, serverBox: Rect | undefined, cropUri?: string, phoneRow = false): Place {
   const box = phoneBox ?? serverBox;
   return {
     snapId,
@@ -64,11 +66,15 @@ function placed(snapId: string, takenAt: number, snap: StoredSnap | undefined, p
     ...(box ? { box } : {}),
     how: phoneBox ? 'phone' : serverBox ? 'server' : 'unmarked',
     ...(cropUri ? { cropUri } : {}),
+    ...(phoneRow && !box ? { phoneRow: true as const } : {}),
   };
 }
 
 /** The line under a photo whose place on it is not known. */
 export const UNMARKED_LINE = "Found in this photo. The server didn't mark where.";
+
+/** The line under a photo for a phone row that has no box: the phone left it unmarked on purpose, so nothing is said of the server. */
+export const PHONE_UNMARKED_LINE = 'Found in this photo.';
 
 /** A box taller than 2.5 times its width is a spine: it is turned to read. A wide, short box (a flat stack, a cover) is not. */
 export function isTall(box: Rect, still: Size): boolean {

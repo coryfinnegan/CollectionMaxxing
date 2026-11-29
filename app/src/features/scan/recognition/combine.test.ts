@@ -1,5 +1,5 @@
 import type { Rect } from '@/native/cm-vision';
-import { addableItems, enrichedItems, isSameItem, shelfReading, titleCoverage } from './combine';
+import { addableItems, enrichedItems, isSameItem, mergedPieces, shelfReading, titleCoverage } from './combine';
 import { DEFAULT_LOCAL_TUNING as T } from './defaults';
 import { printedWords } from './printSupport';
 import type { ReadItem } from './types';
@@ -399,5 +399,20 @@ describe('shelfReading: the shelf\'s print only decides which model-only reads a
   it('adds every model read when there is no print', () => {
     const out = shelfReading([visionDune()], [item('The Matrix', 1)], T, undefined);
     expect(out.map((i) => i.title)).toEqual(['DUNE FRANK HERBERT', 'The Matrix']);
+  });
+});
+
+describe('a piece the guard sent with no box (#884)', () => {
+  const wide = item('Hold On', 0, { box: { x: 0.1, y: 0.3, width: 0.6, height: 0.2 }, boxless: true });
+  const model = (title: string, x: number) => item(title, 1, { box: { x, y: 0.3, width: 0.1, height: 0.2 }, localId: `model-${title}` });
+
+  it('is dropped when it holds several of the model reads, as a wide piece was before the guard', () => {
+    const reads = [model('Dune', 0.12), model('Emma', 0.3), model('Ulysses', 0.5)];
+    expect([...mergedPieces([wide], reads, T)]).toEqual([0]);
+    expect([...mergedPieces([{ ...wide, boxless: undefined }], reads, T)]).toEqual([0]);
+  });
+
+  it('is not the same item as a model read elsewhere on the photo just because the titles agree', () => {
+    expect(isSameItem(model('Hold On', 0.8), wide, T)).toBe(false);
   });
 });

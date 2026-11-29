@@ -17,7 +17,7 @@ import { Button, Text } from '@/ui';
 import { motionMs } from '@/ui/motion';
 import { groupOf } from './grouping';
 import { COVER_WIDTH, COVER_WIDTH_LARGE_TEXT, LARGE_TEXT_SCALE, MatchReel, type MatchOption } from './MatchReel';
-import { isTall, UNMARKED_LINE, type Place } from './placement';
+import { isTall, PHONE_UNMARKED_LINE, UNMARKED_LINE, type Place } from './placement';
 import { keepable } from './provisionals';
 import { ScanBarcodeButton, SnapCoverButton } from './ReviewList';
 import { CandidateFields, titleOf, type Review } from './RowSheets';
@@ -243,7 +243,7 @@ export function WalkCard({
 
         <Animated.View style={[styles.body, slideStyle]}>
           {place && !still ? <Text tone="muted">{PHOTO_GONE}</Text> : null}
-          {place?.still && !place.box ? <Text tone="muted">{UNMARKED_LINE}</Text> : null}
+          {place?.still && !place.box ? <Text tone="muted">{place.phoneRow ? PHONE_UNMARKED_LINE : UNMARKED_LINE}</Text> : null}
           {showing.serverSkipped ? <Text tone="muted">{SERVER_SKIPPED_LINE}</Text> : null}
           {fixing && review.canAdd ? null : still && box && !ownPicture ? <SpineStrip still={still} box={box} max={stripMax} /> : null}
           {fixing && review.canAdd ? null : !still && showing.cropUri ? <CropStrip title={title} uri={showing.cropUri} /> : null}

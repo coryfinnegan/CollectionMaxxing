@@ -258,12 +258,15 @@ describe('real shelf photos', () => {
    */
   const confidence = (text: string) => (/^[\x20-\x7E]+$/.test(text) ? 0.9 : 0.5);
 
+  /** The guard on the pieces (#884) runs in the phone's own configuration (`T`); the legacy "before" and "without" configurations switch it off, since they pin the splitter's older rules. */
+  const legacy = (local: typeof T) => (local === T ? local : { ...local, guardMinTall: Infinity });
+
   /** The items the Vision pipeline makes of the photo's lines, and how many truth titles come out as an item's title. */
   async function read(id: string, local: typeof T) {
     const photo = photos[id];
     const text = photo.lines.map((l) => line(l.text, l.x, l.y, l.width, l.height, confidence(l.text)));
     const vision = new RecordingVision({ [STILL.uri]: { text, rectangles: [] } });
-    const engine = new VisionPipelineEngine({ vision, settings: () => ({ ...S, local }), newId: testIds });
+    const engine = new VisionPipelineEngine({ vision, settings: () => ({ ...S, local: legacy(local) }), newId: testIds });
     const { items } = await engine.read(STILL, () => {}, { shotKind: 'shelf_segment' });
     const found = photo.truth.filter((t) => [t.title, ...(t.alsoTitled ?? [])].some((v) => items.some((i) => has(i.title, v)))).length;
     return { items: items.length, found, truth: photo.truth.length };
@@ -285,8 +288,9 @@ describe('real shelf photos', () => {
     // with it now, not as an item of its own (the #637 describe below owns that).
     'accept-shelf-04': { before: { items: 24, found: 16 }, after: { items: 42, found: 26 } },
     // Upright rows with no pile. The two rows of "Indian FOR Everyone" were two items, each read alone, and are one spine now (items 19 to
-    // 18, found 14 to 15); splitting.test.ts owns the rule.
-    'accept-shelf-01': { before: { items: 19, found: 14 }, after: { items: 18, found: 15 } },
+    // 18, found 14 to 15); splitting.test.ts owns the rule. The guard on the pieces then merged "THE Staub COOKBOOK" with its subtitle "MODERN
+    // RECIPES FOR CLASSIC CAST IRON" (items 18 to 17, found 15; #884, guardPiecesEngine.test.ts).
+    'accept-shelf-01': { before: { items: 19, found: 14 }, after: { items: 17, found: 15 } },
     'accept-shelf-02': { before: { items: 17, found: 15 }, after: { items: 17, found: 15 } },
   };
 
@@ -304,9 +308,9 @@ describe('real shelf photos', () => {
     expect(after.items).toBeGreaterThan(before.items);
   });
 
-  // Upright rows with no pile: the split changes only where the two rows of one title were two items (accept-shelf-01 has one such title).
+  // Upright rows with no pile: the split changes only where the two rows of one title were two items (accept-shelf-01 has one such title), and, with the guard (#884), where a title and its subtitle were two pieces (accept-shelf-01: the Staub cookbook).
   it.each([
-    ['accept-shelf-01', 1],
+    ['accept-shelf-01', 2],
     ['accept-shelf-02', 0],
   ])('%s: finds no fewer truth titles than before, and reads %i fewer items', async (id, joined) => {
     const before = await read(id, WITHOUT_PILES);
@@ -339,8 +343,9 @@ describe('real shelf photos', () => {
     // accept-shelf-04 (40 to 39) fell as the small "A COURT OF" of 2 and 1 hardcovers of A Court of Silver Flames joined their subtitles.
     // The leftover cut (splitting.ts leftoverPieces, #759) then adds 5 titles over the three photos and loses none: shelf-01 14 to 16 (items 38 to 41:
     // Broken Rival and "Rose in Chains" stand as spines of their own), shelf-02 24 to 26 (items 42 to 44) and accept-shelf-04 25 to 26 (items 39 to 42).
+    // The guard on the pieces (#884) then merged "CARISSA BROADBENT" with "The Serpent & the Wings of Night" on shelf-01 (items 41 to 40).
     const ROW_COUNTS: Record<string, { without: { items: number; found: number }; with: { items: number; found: number } }> = {
-      'shelf-01': { without: { items: 32, found: 11 }, with: { items: 41, found: 16 } },
+      'shelf-01': { without: { items: 32, found: 11 }, with: { items: 40, found: 16 } },
       'shelf-02': { without: { items: 26, found: 17 }, with: { items: 44, found: 26 } },
       'accept-shelf-04': { without: { items: 32, found: 19 }, with: { items: 42, found: 26 } },
     };
@@ -374,7 +379,7 @@ describe('real shelf photos', () => {
     it('accept-shelf-04 finds "And Now, Back to You" with the cut: "AND NOW," stays with "BACK TO YOU", not with TARAH DEWITT', async () => {
       const titlesWith = async (local: typeof T) => {
         const vision = new RecordingVision({ [STILL.uri]: { text: linesOf('accept-shelf-04'), rectangles: [] } });
-        const engine = new VisionPipelineEngine({ vision, settings: () => ({ ...S, local }), newId: testIds });
+        const engine = new VisionPipelineEngine({ vision, settings: () => ({ ...S, local: legacy(local) }), newId: testIds });
         return (await engine.read(STILL, () => {}, { shotKind: 'shelf_segment' })).items.map((i) => i.title);
       };
       expect((await titlesWith(WITHOUT_ROWS)).some((t) => has(t, 'And Now, Back to You'))).toBe(true);

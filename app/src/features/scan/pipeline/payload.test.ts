@@ -127,3 +127,11 @@ describe('the shelf kind the picture printed', () => {
     expect(identifyRequestOf(snapOf(read('THE SECRET HISTORY')))).not.toHaveProperty('printKind');
   });
 });
+
+describe('a read the guard marked boxless (#884)', () => {
+  it('goes out with no box, though the phone still holds its geometry', () => {
+    const item = read('Hold On', { box: { x: 0.1, y: 0.3, width: 0.6, height: 0.2 }, boxless: true });
+    expect(identifyItemOf(item)).not.toHaveProperty('box');
+    expect(picItemOf(item).payload).not.toHaveProperty('box');
+  });
+});
