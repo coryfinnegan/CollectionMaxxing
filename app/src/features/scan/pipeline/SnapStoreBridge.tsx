@@ -13,11 +13,13 @@ import { createDevicePipelineDeps } from './device';
 import { getPipelineStore } from './pipelineStore';
 import type { PipelineDeps } from './SnapPipeline';
 import { resumeShelfUploads, runShelfUploads, stopShelfUploads } from './shelfUpgrade';
+import { useWarmReaderOnForeground } from './useWarmReader';
 
 export function SnapStoreBridge({ makeDeps = createDevicePipelineDeps }: { makeDeps?: (libraryId: string) => PipelineDeps } = {}) {
   useEffect(() => registerLocalDataClearer(clearPipelineData), []);
   const store = getPipelineStore();
   const active = useActiveLibraryId().libraryId ?? null;
+  useWarmReaderOnForeground(active !== null); // the bridge lives in the signed-in tree: the app coming forward wakes the reader (#873)
   const waiting = useStore(store, (s) => s.snaps.some((n) => n.libraryId === active && n.shelfUpload));
 
   useEffect(() => {

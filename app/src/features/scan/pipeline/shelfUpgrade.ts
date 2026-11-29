@@ -26,7 +26,9 @@ export const SHELF_MAX_TRIES = 3;
 const DEFAULT_WAIT_MS = 5_000;
 const MIN_WAIT_MS = 1_000;
 const MAX_WAIT_MS = 60_000;
-/** With no connection the next try waits this long, doubling to the cap. */
+/** The first try after a dropped send comes this soon: a request that went away is often the phone's, not the server's (#873). */
+export const FIRST_DROP_RETRY_MS = 5_000;
+/** With no connection the second try waits this long, doubling to the cap (60 s, 120 s ...). */
 export const FIRST_OFFLINE_WAIT_MS = 30_000;
 const MAX_OFFLINE_WAIT_MS = 5 * 60_000;
 
@@ -254,10 +256,11 @@ export class ShelfUpgrades {
   /** A send that never reached the server does not count as a try. */
   private waitForConnection(snapId: string): Outcome {
     this.tries.set(snapId, Math.max(0, (this.tries.get(snapId) ?? 1) - 1));
-    // Back off (30 s, 60 s, ... 5 min) so the photo is not shrunk and re-encoded again with every flush while there is no connection.
+    // Back off (5 s, 30 s, 60 s, ... 5 min) so the photo is not shrunk and re-encoded again with every flush while there is no connection.
     const waits = (this.waits.get(snapId) ?? 0) + 1;
     this.waits.set(snapId, waits);
-    this.retryAt.set(snapId, this.now() + Math.min(MAX_OFFLINE_WAIT_MS, FIRST_OFFLINE_WAIT_MS * 2 ** (waits - 1)));
+    const wait = waits === 1 ? FIRST_DROP_RETRY_MS : FIRST_OFFLINE_WAIT_MS * 2 ** (waits - 2);
+    this.retryAt.set(snapId, this.now() + Math.min(MAX_OFFLINE_WAIT_MS, wait));
     return 'wait';
   }
 
