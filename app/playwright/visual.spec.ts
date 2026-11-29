@@ -221,6 +221,25 @@ test.describe('visual', () => {
     });
   });
 
+  // After a shelf snap (#872): the photo stays on screen with each found spine outlined, the count, the two buttons and the bar.
+  // The drawn shelf goes into the phone's snap store before the app starts, as in the walk below; its seeded spines are the outlines.
+  test.describe('held shelf photo seeded', () => {
+    test.use({ viewport: { width: 390, height: 844 } });
+
+    test('scan found', async ({ page, open }) => {
+      const snap = shelfSnap();
+      await page.addInitScript((stored) => {
+        localStorage.setItem('snap-store\\snap-store-v1', JSON.stringify([{ ...stored, createdAt: Date.now() }]));
+      }, snap);
+      await open('/scan-found');
+      await expect(page.getByText('4 found', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Keep scanning' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Review 45 items', exact: true })).toBeVisible();
+      await expect(page.getByTestId('found-box')).toHaveCount(4);
+      await expectShot(page, 'scan-found');
+    });
+  });
+
   // Review one at a time on a phone (#833): the seeded rows' two cards that need you, each lit on a drawn shelf photo, then the end.
   // The photo is synthetic (drawn spines, no one's shelf) and goes into the phone's snap store before the app starts.
   test.describe('review walk seeded', () => {

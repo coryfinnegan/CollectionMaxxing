@@ -56,7 +56,7 @@ export function ReceiptBar({
         </Text>
       ) : null}
       <View style={styles.row}>
-        <Text variant="label" accessibilityLiveRegion="polite" numberOfLines={1} style={styles.status}>
+        <Text variant="label" accessibilityLiveRegion="polite" style={styles.status}>
           {status}
         </Text>
         {!online ? (
