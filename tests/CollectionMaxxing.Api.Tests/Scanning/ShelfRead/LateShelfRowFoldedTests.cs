@@ -332,4 +332,24 @@ public class LateShelfRowFoldedTests(ApiFixture api) : LateShelfRowTestBase(api)
         SkippedBy(ReadAs(rows, "Quartz Meridian Tales")).ShouldBe("place", "the late read cannot take the place of a row that was added");
         (await CountItemsAsync(libraryId)).ShouldBe(1);
     }
+
+    [Fact]
+    public async Task A_late_read_stands_when_the_person_rejected_the_row_that_held_its_place_while_it_was_pending()
+    {
+        Catalog.Answer("ASHEN LANTRN ROW", Film(Lantern, "f-lantern"));
+        Catalog.Answer("ASHEN LANTERN ROW", Film(Lantern, "f-lantern"), held: true);
+        var (editor, sessionId, _) = await StartAsync(autoAdd: false);
+        using var _1 = editor;
+        await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", Boxed(Read(title: "ASHEN LANTRN ROW"), 0.3), Boxed(Read(title: "ASHEN LANTERN ROW"), 0.3));
+        var inTime = ReadAs(await RowsAsync(sessionId), "ASHEN LANTRN ROW");
+        (await DecideAsync(editor, sessionId, inTime.Id, new { decision = "rejected" })).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(ReadAs(rows, "ASHEN LANTERN ROW")).ShouldBeNull("a row the person rejected holds no place: the late read is the card");
+        ReadAs(rows, "ASHEN LANTRN ROW").Decision.ShouldBe(CandidateDecision.Rejected, "the person's rejection stays");
+        SkippedBy(ReadAs(rows, "ASHEN LANTRN ROW")).ShouldBeNull("it is still the person's rejection, not the server's skip");
+    }
 }

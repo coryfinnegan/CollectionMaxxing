@@ -215,6 +215,10 @@ internal static class ShelfSnapSettle
         SkipReasons.Of(row.Decision, row.AlreadyOwnedCount, CandidateJson.ReadTrace(row.TraceJson))
             is SkipReason.Repeat or SkipReason.Place or SkipReason.Fragment or SkipReason.UnfoundSpine;
 
+    /// <summary>A row the person rejected (a rejection with no server <c>AutoDecision</c> beside it): it holds no place on the shelf against a read that answers later.</summary>
+    internal static bool RejectedByAPerson(ScanCandidate row) =>
+        row.Decision == CandidateDecision.Rejected && CandidateJson.ReadTrace(row.TraceJson).AutoDecision != CandidateDecision.Rejected;
+
     /// <summary>A row the server skipped for any reason of its own (the server's read, a repeat, a place, a fragment, an unfound spine).</summary>
     internal static bool IsSkipped(ScanCandidate row) =>
         SkipReasons.Of(row.Decision, row.AlreadyOwnedCount, CandidateJson.ReadTrace(row.TraceJson)) is not null;
