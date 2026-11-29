@@ -173,14 +173,15 @@ describe('the photo', () => {
     expect(screen.queryByText("Found in this photo. The server didn't mark where.")).toBeNull();
   });
 
-  it('shows the whole photo with nothing lit when the place is not known, and says so', async () => {
+  it('shows the whole photo with nothing lit when a phone row has no box, and says only that it was found in the photo', async () => {
     const row = serverRead('Emma', 2);
     seed([row]);
     seedPhoto([{ row }]);
     await open();
     expect(await screen.findByTestId('walk-band')).toBeTruthy();
     expect(screen.queryByTestId('walk-box')).toBeNull();
-    expect(screen.getByText("Found in this photo. The server didn't mark where.")).toBeTruthy();
+    expect(screen.getByText('Found in this photo.')).toBeTruthy();
+    expect(screen.queryByText("Found in this photo. The server didn't mark where.")).toBeNull();
     // The photo fills the band (center cropped): it is at least as large as the band both ways, so no bars show beside it.
     const layer = screen.getByTestId('walk-band').children[0] as unknown as { props: { style: object } };
     const image = StyleSheet.flatten(layer.props.style) as { width: number; height: number; left: number; top: number };
