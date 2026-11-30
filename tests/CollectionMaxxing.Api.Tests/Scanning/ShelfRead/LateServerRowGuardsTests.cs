@@ -76,6 +76,42 @@ public class LateServerRowGuardsTests(ApiFixture api) : LateShelfRowTestBase(api
         AssertEveryServerReadIsStoodFor(rows);
     }
 
+    private static readonly string[] Bases = ["Quill Harbor Tides", "Amber Fox Lane", "Marble Owl Cove", "Tidal Beacon Hill", "Copper Lamp Garden", "Silver Moth Parade"];
+
+    private static readonly int[][] Orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+
+    /// <summary>One phone read (V) and two late server reads of its spine (S1 the same item under another release, S2 the phone's own release), answered in each of the six orders.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    public async Task Two_late_server_rows_and_a_late_phone_row_of_one_spine_end_the_same_in_every_order(int order)
+    {
+        var bas = Bases[order]; // each order gets its own made-up titles, so the local catalogue of one never leaks into another
+        var misread = bas[..^1].ToUpperInvariant();
+        var annual = bas + " Annual";
+        Catalog.Answer(misread, CookBook(bas, "b-v-" + order, 2001), held: true);
+        Catalog.Answer(annual, CookBook(annual, "b-s1-" + order, 1990), held: true);
+        Catalog.Answer(bas, CookBook(bas, "b-v-" + order, 2001), held: true);
+        var (editor, sessionId) = await ReadAsync([VisionRead(misread, 0.3)], annual, bas);
+        using var _1 = editor;
+        var rows = await RowsAsync(sessionId);
+        string[] roles = [misread, annual, bas];
+        (string, CandidateSource)[] keys = [(misread, CandidateSource.PictureText), (annual, CandidateSource.PictureServerModel), (bas, CandidateSource.PictureServerModel)];
+
+        await AnswerInOrderAsync(rows, [.. Orders[order].Select(i => keys[i])]);
+
+        var after = await RowsAsync(sessionId);
+        after.ShouldAllBe(r => r.Resolution != CandidateResolution.Pending);
+        var cards = after.Where(r => SkippedBy(r) is null && r.Decision != CandidateDecision.Rejected).Select(r => r.BoxX).OrderBy(x => x).ToList();
+        var detail = string.Join(" | ", roles.Select((title, i) => $"{new[] { "V", "S1", "S2" }[i]}={SkippedBy(after.Single(r => r.VisibleText == title)) ?? "card"}@{after.Single(r => r.VisibleText == title).BoxX}"));
+        cards.ShouldBe([null, 0.3], $"two server reads, two cards, one of them at the spine, whichever answers first: order {string.Join(",", Orders[order].Select(i => new[] { "V", "S1", "S2" }[i]))}: {detail}");
+        AssertEveryServerReadIsStoodFor(after);
+    }
+
     private const string Harbor = "Quill Harbor Tides";
     private const string HarborMisread = "QUILL HARBOR TIDS";
 

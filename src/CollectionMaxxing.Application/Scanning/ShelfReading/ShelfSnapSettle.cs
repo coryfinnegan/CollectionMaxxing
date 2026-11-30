@@ -427,7 +427,11 @@ internal static class ShelfSnapSettle
         {
             if (serverRow.BoxX is null && !IsSkipped(serverRow) && !skips.ContainsKey(serverRow.Id) && (place.BoxFrom is not null || place.SegmentId is not null))
             {
-                await TakePlaceAsync(db, serverRow, place.BoxFrom, place.SegmentId, cancellationToken);
+                // A box another server row that stands already holds is not lent again: two cards never light one spine.
+                var heldByAServerRow = place.BoxFrom is not null && BoxOf(place.BoxFrom) is { } box
+                    && rows.Any(other => other.Source == CandidateSource.PictureServerModel && !ReferenceEquals(other, serverRow) && !IsSkipped(other)
+                        && !skips.ContainsKey(other.Id) && BoxOf(other) is { } held && held.SamePlaceAs(box));
+                await TakePlaceAsync(db, serverRow, heldByAServerRow ? null : place.BoxFrom, place.SegmentId, cancellationToken);
             }
         }
 
