@@ -1657,7 +1657,7 @@ namespace CollectionMaxxing.Infrastructure.Migrations
 
                             t.HasCheckConstraint("ck_scan_candidates_box", "(box_x is null and box_y is null and box_w is null and box_h is null) or (box_x is not null and box_y is not null and box_w is not null and box_h is not null and box_x between 0 and 1 and box_y between 0 and 1 and box_w between 0 and 1 and box_h between 0 and 1)");
 
-                            t.HasCheckConstraint("ck_scan_candidates_box_source", "\"box_source\" in ('ocr', 'rect')");
+                            t.HasCheckConstraint("ck_scan_candidates_box_source", "\"box_source\" in ('ocr', 'rect', 'server')");
 
                             t.HasCheckConstraint("ck_scan_candidates_copies", "copies >= 1");
 
