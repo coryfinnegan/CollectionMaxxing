@@ -226,7 +226,7 @@ internal static class ShelfSnapSettle
     }
 
     /// <summary>Whether a row that stands shows its read in the same place as <paramref name="box"/>: that box is not for lending, or two cards would light one spine.</summary>
-    private static bool HeldByAStandingRow(ReadBox box, IEnumerable<ReadBox> standing) => standing.Any(other => other.SamePlaceAs(box));
+    internal static bool HeldByAStandingRow(ReadBox box, IEnumerable<ReadBox> standing) => standing.Any(other => other.SamePlaceAs(box));
 
     internal static ReadBox? BoxOf(ScanCandidate row) =>
         row.BoxX is { } x && row.BoxY is { } y && row.BoxW is { } w && row.BoxH is { } h ? new ReadBox(x, y, w, h) : null;
@@ -554,7 +554,7 @@ internal static class ShelfSnapSettle
     }
 
     /// <summary>A phone row the server or the reading took off the shelf (a repeat, a lost place, a fragment, an unfound spine, the server's own rule): it stands for nothing. An owned or wishlisted row still shows its tape.</summary>
-    private static bool GoneFromTheShelf(ScanCandidate row) =>
+    internal static bool GoneFromTheShelf(ScanCandidate row) =>
         SkipReasons.Of(row.Decision, row.AlreadyOwnedCount, CandidateJson.ReadTrace(row.TraceJson))
             is SkipReason.Repeat or SkipReason.Place or SkipReason.Fragment or SkipReason.UnfoundSpine or SkipReason.ServerDidNotSee;
 

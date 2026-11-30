@@ -38,11 +38,24 @@ public sealed class ShelfReaderOptions
     /// <summary>The token cap of the second turn.</summary>
     public int SecondLookMaxTokens { get; set; } = 900;
 
+    /// <summary>
+    /// After the titles are read, ask the model once more where each listed title is (a third turn after the second look), so a card can light its spine. A
+    /// boxes turn that fails, times out or is nonsense gives no boxes and never fails the read.
+    /// </summary>
+    public bool BoxesTurn { get; set; } = true;
+
+    /// <summary>The token cap of the boxes turn: about 43 tokens an item, so a 45-spine shelf needs about 2000.</summary>
+    public int BoxesMaxTokens { get; set; } = 2500;
+
+    /// <summary>The boxes turn's own share of the time: it starts a clock of its own after the titles (which keep <see cref="TimeoutSeconds"/>); about 0.6 s an item.</summary>
+    public int BoxesTimeoutSeconds { get; set; } = 60;
+
     /// <summary>True for an absolute http or https address.</summary>
     internal static bool IsHttpUrl(string value) =>
         Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";
 
     internal static bool IsValid(ShelfReaderOptions o) =>
         (string.IsNullOrWhiteSpace(o.Endpoint) || IsHttpUrl(o.Endpoint))
-        && o.MaxTokens > 0 && o.MaxLongEdge > 0 && o.TimeoutSeconds > 0 && o.MaxRepeats > 0 && o.SecondLookMaxTokens > 0;
+        && o.MaxTokens > 0 && o.MaxLongEdge > 0 && o.TimeoutSeconds > 0 && o.MaxRepeats > 0 && o.SecondLookMaxTokens > 0
+        && o.BoxesMaxTokens > 0 && o.BoxesTimeoutSeconds > 0;
 }

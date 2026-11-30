@@ -153,7 +153,7 @@ public static class EvalCombination
             var row = !IsShelfShot(truth) ? Combine(server, vision, shelf: false)
                 : server.Outcome != Ok ? phoneRows.GetValueOrDefault(server.PhotoId) ?? Combine(server, vision, shelf: true)
                 : ServerFirst(server, vision, phoneRows.GetValueOrDefault(server.PhotoId));
-            rows.Add(row with { Engine = ServerEngines.Vision, TimedOut = null }); // the server_model row reports its own timeouts
+            rows.Add(row with { Engine = ServerEngines.Vision, TimedOut = null, ReaderBoxes = null }); // the server_model row reports its own timeouts
         }
 
         return rows;

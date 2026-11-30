@@ -178,9 +178,11 @@ internal static class ShelfReadEndpoint
         }
 
         // From here the read belongs to the server, not the request: once the picture has arrived whole, the phone going away does not stop it (#873).
-        var work = ReadOutlivingTheRequestAsync(scopes, currentUser, new ReadShelfSnap.Command(id, snapId, file), lifetime.ApplicationStopping, cancellationToken);
-        ObserveAfterDrop(work, logger, clock, cancellationToken);
-        var result = await work.WaitAsync(cancellationToken);
+        // The answer is the titles: the reader's boxes turn runs after it, in this same server-owned task, and the rows gain their boxes when it lands.
+        var answered = new TaskCompletionSource<Domain.Common.Result<ShelfReadAnswer>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = ReadOutlivingTheRequestAsync(scopes, currentUser, new ReadShelfSnap.Command(id, snapId, file), answered, logger, lifetime.ApplicationStopping, cancellationToken);
+        ObserveAfterDrop(answered.Task, logger, clock, cancellationToken);
+        var result = await answered.Task.WaitAsync(cancellationToken);
         if (result.IsSuccess)
         {
             LogOutcome(logger, "ok", StatusCodes.Status200OK, result.Value.ItemsRead, clock);
@@ -206,17 +208,37 @@ internal static class ShelfReadEndpoint
     /// ends, which may be before the read does. The caller is copied into the new scope. Only the API stopping cancels the work; the request's token
     /// is passed as <c>dropped</c>, which ends a wait for the reader's turn and nothing else.
     /// </summary>
-    private static async Task<Domain.Common.Result<ShelfReadAnswer>> ReadOutlivingTheRequestAsync(
-        IServiceScopeFactory scopes, ICurrentUser caller, ReadShelfSnap.Command command, CancellationToken stopping, CancellationToken dropped)
+    private static async Task ReadOutlivingTheRequestAsync(
+        IServiceScopeFactory scopes, ICurrentUser caller, ReadShelfSnap.Command command,
+        TaskCompletionSource<Domain.Common.Result<ShelfReadAnswer>> answered, ILogger logger, CancellationToken stopping, CancellationToken dropped)
     {
         await using var scope = scopes.CreateAsyncScope();
-        if (caller.UserId is { } userId)
+        try
         {
-            scope.ServiceProvider.GetRequiredService<CurrentUser>().Initialize(userId, [.. caller.Memberships]);
-        }
+            if (caller.UserId is { } userId)
+            {
+                scope.ServiceProvider.GetRequiredService<CurrentUser>().Initialize(userId, [.. caller.Memberships]);
+            }
 
-        var handler = scope.ServiceProvider.GetRequiredService<ReadShelfSnap.Handler>();
-        return await handler.HandleAsync(command, stopping, dropped);
+            var handler = scope.ServiceProvider.GetRequiredService<ReadShelfSnap.Handler>();
+            var result = await handler.HandleAsync(command, stopping, dropped);
+            answered.TrySetResult(result);
+
+            // The scope stays until the boxes turn is over: it holds the database context the rows are written through. It never fails the read.
+            if (result.IsSuccess && result.Value.BoxesAfterwards is { } afterwards)
+            {
+                await afterwards(stopping);
+            }
+        }
+#pragma warning disable CA1031 // Before the answer, a failure is the request's; after it, nothing may escape this task.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            if (!answered.TrySetException(exception))
+            {
+                logger.LogWarning("The shelf read's boxes turn failed ({Failure}); the rows have no boxes.", exception.GetType().Name);
+            }
+        }
     }
 
     /// <summary>

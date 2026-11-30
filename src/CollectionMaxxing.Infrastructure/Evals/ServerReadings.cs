@@ -13,7 +13,7 @@ namespace CollectionMaxxing.Infrastructure.Evals;
 /// <summary>
 /// Reads the golden photos with the server's own shelf reader for the eval rows (ADR-033). The picture goes through the still maker, then the reader. The
 /// answer is kept in <c>reader-cache/&lt;photo sha256&gt;-&lt;settings sha256&gt;.json</c> in <c>Evals:ResultsPath</c> (settings: the model, the prompt and the
-/// reader's token, picture-size and repeat limits), so a re-ground never reads a photo twice, while a new model, prompt, setting or picture reads again. A
+/// reader's token, picture-size, repeat and boxes-turn limits), so a re-ground never reads a photo twice, while a new model, prompt, setting or picture reads again. A
 /// read that failed (unavailable, timed out) is not kept. Reads are taken one at a time: the reader has one slot, and each read takes its turn at
 /// <see cref="ShelfReadGate"/>, the queue the scanner's own shelf reads wait in, so the two never read at once.
 /// </summary>
@@ -91,7 +91,11 @@ public sealed class ServerReadings(
             {
                 var started = time.GetTimestamp();
                 result = await reader.ReadAsync(still, cancellationToken);
-                elapsed = (long)time.GetElapsedTime(started).TotalMilliseconds;
+                elapsed = (long)time.GetElapsedTime(started).TotalMilliseconds; // the titles' time: the boxes turn is extra, and measured nowhere else
+                if (result.Locate is { } locate && result.Status == ShelfReadStatus.Ok)
+                {
+                    result = result.WithBoxes(await locate(cancellationToken)); // never fails: no boxes on any trouble
+                }
             }
             if (result.Status == ShelfReadStatus.Off)
             {
@@ -156,7 +160,7 @@ public sealed class ServerReadings(
             return null;
         }
 
-        var key = JsonSerializer.Serialize(new { ReaderVersion = readerVersion, settings.Model, settings.Prompt, settings.MaxTokens, settings.MaxLongEdge, settings.MaxRepeats, settings.SecondLook, settings.SecondLookMaxTokens });
+        var key = JsonSerializer.Serialize(new { ReaderVersion = readerVersion, settings.Model, settings.Prompt, settings.MaxTokens, settings.MaxLongEdge, settings.MaxRepeats, settings.SecondLook, settings.SecondLookMaxTokens, settings.BoxesTurn, settings.BoxesMaxTokens, settings.BoxesTimeoutSeconds });
         return Path.Combine(Path.GetFullPath(evals.Value.ResultsPath), CacheFolder, Hex(SHA256.HashData(picture)) + "-" + Hex(Sha(key)) + ".json");
     }
 
