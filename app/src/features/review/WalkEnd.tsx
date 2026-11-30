@@ -22,7 +22,7 @@ import { moreToCheckLabel } from './walk';
 export type EndCounts = {
   /** Ready rows that matched by themselves. */
   confident: number;
-  /** Rows the person answered Add this on. */
+  /** Rows the person answered Add to collection on. */
   picked: number;
   /** Rows already in the library and not ticked. */
   owned: number;

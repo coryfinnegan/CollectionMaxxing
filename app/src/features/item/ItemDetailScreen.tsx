@@ -1,13 +1,16 @@
-// Item detail: cover, facts, location breadcrumb, other copies, and Edit / Move / Delete (with Undo). Beside them, the move
-// that fits where the item is (I got it, Found it, Got it back, Mark as missing, Sold or gave it away): one tap, one PATCH, with Undo.
+// Item detail (#896): a header band, one action row of at most two buttons (the move that fits where the item is, then Edit; or
+// Edit and Lend it), "Your copy" as plain rows, the other copies, and a More sheet with the rare actions and Delete (which asks first).
+// A move is one tap, one PATCH, with Undo.
 // First: this module needs Unistyles configured before it runs (#305).
 import '@/theme/unistyles';
+import { useQuery } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { listTags } from '@/api/generated/tags/tags';
 import type { ItemDetailDto, UpdateItemRequest } from '@/api/generated/models';
-import { completenessLabels, conditionLabels, formatLabels, kindLabels, statusLabels } from '@/features/library/labels';
+import { formatLabels, statusLabels } from '@/features/library/labels';
 import { isInCollection } from '@/features/library/statuses';
 import { flattenTree } from '@/features/locations/tree';
 import { useActiveLibraryId, useLocationsList } from '@/features/locations/useLocations';
@@ -15,17 +18,20 @@ import { LibraryLoading } from '@/features/onboarding/LibraryLoading';
 import { useMyRole } from '@/features/me/useMyRole';
 import { boundScanStore } from '@/features/review/boundScan';
 import { useReduceMotion } from '@/lib/a11y/useReduceMotion';
+import { localDateString } from '@/lib/dates';
 import { ApiError } from '@/lib/http';
 import { useGoBackOr } from '@/lib/navigation';
 import { friendlyError } from '@/lib/problem';
-import { Button, Card, Cover, EmptyState, FormatBadge, ListRow, LoadingState, Screen, Sheet, Snackbar, Text } from '@/ui';
+import { Button, Cover, EmptyState, ListRow, LoadingState, Screen, Sheet, Snackbar, Text } from '@/ui';
 import { sharedCoverTag } from '@/ui/motion';
 import { breadcrumb } from './breadcrumb';
 import { headerThemeFromCover } from './coverColor';
+import { DeleteSheet, LendSheet, MoreSheet } from './ItemSheets';
 import { movesFor, patchFor, restoreOf, STATUS_MOVES, type StatusMoveName } from './statusMoves';
 import { UndoSnackbar } from './UndoSnackbar';
 import { useCoverAccent } from './useCoverAccent';
 import { useItemDetail, useItemMutations, useUndoStore } from './useItem';
+import { YourCopy } from './YourCopy';
 
 const MOVE_TOAST_MS = 10_000;
 
@@ -55,6 +61,16 @@ function Detail({ libraryId, id }: { libraryId: string; id: string }) {
   const leave = useGoBackOr('/library');
   const setDeleted = useUndoStore((s) => s.setDeleted);
   const [moving, setMoving] = useState(false);
+  const [lending, setLending] = useState(false);
+  /** The sheet under the More button: its rows, or the Delete confirmation that follows them. */
+  const [menu, setMenu] = useState<'more' | 'delete' | null>(null);
+  // Tag names are the library's; the item itself carries only ids. Shared with the table's cache key.
+  const tags = useQuery({
+    queryKey: ['library-tags', libraryId],
+    queryFn: async () => (await listTags(libraryId)).data as { items: { id: string; name: string }[] },
+    select: (data) => data.items,
+    enabled: (detail?.item.tagIds.length ?? 0) > 0,
+  });
   const [message, setMessage] = useState<string | null>(null);
   const [done, setDone] = useState<DoneMove | null>(null);
   useEffect(() => {
@@ -125,6 +141,24 @@ function Detail({ libraryId, id }: { libraryId: string; id: string }) {
     );
   };
 
+  // Lend it: the same one PATCH as the edit form sends (status, borrower, the local day), saved at once, with Undo.
+  const lend = (name: string) => {
+    setMessage(null);
+    setDone(null);
+    const patch: UpdateItemRequest = { status: 'lent', lentTo: name, lentOn: localDateString() };
+    const restore = restoreOf(item, patch);
+    update.mutate(
+      { id, data: patch, etag },
+      {
+        onSuccess: (response) => {
+          setLending(false);
+          setDone({ message: `Lent to ${name}`, restore, etag: response.headers.get('etag') });
+        },
+        onError: (e) => setMessage(friendlyError(e)),
+      },
+    );
+  };
+
   const undoMove = () => {
     if (!done?.etag) return;
     setMessage(null);
@@ -155,47 +189,34 @@ function Detail({ libraryId, id }: { libraryId: string; id: string }) {
     );
   };
 
+  const canScan = canEdit && Platform.OS !== 'web' && !item.editionVerified;
+  const scan = () => {
+    boundScanStore.getState().bind({ libraryId, itemId: id, title, kind: 'itemBarcode' });
+    router.push('/scanner');
+  };
+  const heroText = header ? styles.heroText(header.text) : undefined;
+  const tagNames = (tags.data ?? []).filter((tag) => item.tagIds.includes(tag.id)).map((tag) => tag.name);
+
   return (
     <Screen title={title} showTitleOnPhone subtitle={facts} subtitleVariant="mono">
       <View style={styles.heroBand(header?.background ?? theme.colors.surface)} testID="Detail header">
         <Cover title={title} uri={coverUri} width={160} sharedTag={sharedCoverTag(reduceMotion, id)} />
-        <FormatBadge label={`${kindLabels[work.kind]} · ${formatLabels[release.format]}`} />
-        {item.editionVerified ? null : (
-          <>
-            <FormatBadge label="Edition unverified" />
-            {canEdit && Platform.OS !== 'web' ? (
-              <Button
-                label="Scan barcode to verify edition"
-                onPress={() => {
-                  boundScanStore.getState().bind({ libraryId, itemId: id, title, kind: 'itemBarcode' });
-                  router.push('/scanner');
-                }}
-              />
-            ) : null}
-          </>
-        )}
         {work.creators.length ? (
-          <Text variant="caption" tone="muted" style={header ? { color: header.text } : undefined}>
+          <Text variant="caption" tone="muted" style={heroText}>
             {work.creators.join(', ')}
           </Text>
         ) : null}
       </View>
 
-      <Card>
-        <Fact label="Status" value={statusLabels[item.status]} />
-        {item.status === 'lent' && item.lentTo ? <Fact label="Lent to" value={item.lentTo} /> : null}
-        <Fact label="Condition" value={item.condition ? conditionLabels[item.condition] : 'Not set'} />
-        <Fact label="Completeness" value={item.completeness ? completenessLabels[item.completeness] : 'Not set'} />
-        <Fact label="Location" value={breadcrumb(locations, item.locationId)} />
-        <Fact label="Acquired" value={item.acquiredOn ?? 'Not set'} />
-      </Card>
-
-      <Card>
-        <Text variant="heading">Notes</Text>
-        <Text>{item.notes ?? 'None'}</Text>
-      </Card>
-
-      {otherCopies.length > 0 ? <Text tone="muted">{`${copiesInLibrary} ${copiesInLibrary === 1 ? 'copy' : 'copies'} of this work`}</Text> : null}
+      {item.editionVerified ? null : (
+        <View style={styles.edition}>
+          <Text variant="caption" tone="muted">
+            Edition not checked
+          </Text>
+          {/* While More is open its own Scan the barcode row is the one on screen. */}
+          {canScan && !menu ? <Button label="Scan the barcode" variant="secondary" style={styles.inline} onPress={scan} /> : null}
+        </View>
+      )}
 
       {message ? (
         <Text tone="danger" accessibilityRole="alert">
@@ -204,27 +225,19 @@ function Detail({ libraryId, id }: { libraryId: string; id: string }) {
       ) : null}
 
       {/* Viewers look; only owners and editors change things (the server refuses the rest with a 403). */}
-      {canEdit && (moves.primary || item.status === 'owned') ? (
+      {canEdit && !lending ? (
         <View style={styles.actions}>
           {moves.primary ? (
-            <Button label={STATUS_MOVES[moves.primary].label} haptic="commit" busy={update.isPending} onPress={() => runMove(moves.primary!)} />
+            <Button label={STATUS_MOVES[moves.primary].label} haptic="commit" style={styles.fill} busy={update.isPending} onPress={() => runMove(moves.primary!)} />
           ) : null}
-          {item.status === 'owned' ? (
-            <Button label="Lend…" variant="secondary" onPress={() => router.push({ pathname: '/item/[id]/edit', params: { id, status: 'lent' } })} />
-          ) : null}
-          {moves.more.map((name) => (
-            <Button key={name} label={STATUS_MOVES[name].label} variant="secondary" disabled={update.isPending} onPress={() => runMove(name)} />
-          ))}
+          <Button label="Edit" variant={moves.primary ? 'secondary' : 'primary'} style={styles.fill} onPress={() => router.push(`/item/${id}/edit`)} />
+          {item.status === 'owned' ? <Button label="Lend it" variant="secondary" style={styles.fill} onPress={() => setLending(true)} /> : null}
         </View>
       ) : null}
 
-      {canEdit ? (
-        <View style={styles.actions}>
-          <Button label="Edit" variant={moves.primary ? 'secondary' : 'primary'} onPress={() => router.push(`/item/${id}/edit`)} />
-          <Button label="Move" variant="secondary" onPress={() => setMoving(!moving)} />
-          <Button label="Delete" variant="danger" haptic="commit" onPress={del} busy={remove.isPending} />
-        </View>
-      ) : null}
+      {canEdit && lending ? <LendSheet busy={update.isPending} onLend={lend} onClose={() => setLending(false)} /> : null}
+
+      <YourCopy item={item} kind={work.kind} locations={locations} tagNames={tagNames} canEdit={canEdit} onMove={() => setMoving(true)} />
 
       {canEdit && moving ? (
         <Sheet title="Move to" onClose={() => setMoving(false)}>
@@ -240,37 +253,55 @@ function Detail({ libraryId, id }: { libraryId: string; id: string }) {
         </Sheet>
       ) : null}
 
-      <OtherCopies copies={otherCopies} locations={locations} onOpen={(copyId) => router.push(`/item/${copyId}`)} />
+      <OtherCopies
+        copies={otherCopies}
+        count={copiesInLibrary}
+        locations={locations}
+        onOpen={(copyId) => router.push(`/item/${copyId}`)}
+      />
+
+      {canEdit && menu === null ? <Button label="More" variant="secondary" onPress={() => setMenu('more')} /> : null}
+      {canEdit && menu === 'more' ? (
+        <MoreSheet
+          moves={moves.more}
+          canScan={canScan}
+          disabled={update.isPending}
+          onMove={(name) => {
+            setMenu(null);
+            runMove(name);
+          }}
+          onScan={() => {
+            setMenu(null);
+            scan();
+          }}
+          onDelete={() => setMenu('delete')}
+          onClose={() => setMenu(null)}
+        />
+      ) : null}
+      {canEdit && menu === 'delete' ? <DeleteSheet title={title} busy={remove.isPending} onDelete={del} onKeep={() => setMenu(null)} /> : null}
+
       {done ? <Snackbar message={done.message} actionLabel={done.etag ? 'Undo' : undefined} onAction={undoMove} /> : null}
       <UndoSnackbar />
     </Screen>
   );
 }
 
-function Fact({ label, value }: { label: string; value: string }) {
-  return (
-    <View style={styles.fact}>
-      <Text tone="muted" style={styles.factLabel}>
-        {label}
-      </Text>
-      <Text style={styles.factValue}>{value}</Text>
-    </View>
-  );
-}
-
 function OtherCopies({
   copies,
+  count,
   locations,
   onOpen,
 }: {
   copies: ItemDetailDto['otherCopies'];
+  count: number;
   locations: Parameters<typeof breadcrumb>[0];
   onOpen: (itemId: string) => void;
 }) {
   if (copies.length === 0) return null;
   return (
-    <View style={styles.copies}>
+    <View style={styles.copies} testID="Other copies">
       <Text variant="heading">Also in your library</Text>
+      <Text tone="muted">{`${count} ${count === 1 ? 'copy' : 'copies'} of this work`}</Text>
       {copies.map((copy) => (
         <ListRow
           key={copy.itemId}
@@ -292,9 +323,11 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.radius.lg,
     backgroundColor,
   }),
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm },
-  fact: { flexDirection: 'row', gap: theme.spacing.md },
-  factLabel: { width: 110 },
-  factValue: { flex: 1 },
+  heroText: (color: string) => ({ color }),
+  edition: { alignItems: 'center', gap: theme.spacing.sm },
+  inline: { flexGrow: 0 },
+  // The buttons of the action row share its width equally; a lone one takes it all.
+  fill: { flex: 1 },
+  actions: { flexDirection: 'row', gap: theme.spacing.sm },
   copies: { gap: theme.spacing.sm },
 }));

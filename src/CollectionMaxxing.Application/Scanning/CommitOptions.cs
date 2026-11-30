@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using CollectionMaxxing.Application.Catalog;
 using CollectionMaxxing.Application.Common;
 using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Domain.Catalog.Matching;
@@ -55,6 +56,8 @@ internal sealed record ResolvedReleases(Dictionary<Guid, Guid> ForCandidate, IRe
 
 internal sealed class EditedReleases(IAppDbContext db, IIdGenerator ids)
 {
+    private readonly EditionReleases store = new(db, ids);
+
     public async Task<ResolvedReleases> ResolveAsync(
         ScanSession session, IReadOnlyList<ScanCandidate> accepted, DateTimeOffset now, CancellationToken cancellationToken,
         AnswerLookups? lookups = null)
@@ -114,17 +117,17 @@ internal sealed class EditedReleases(IAppDbContext db, IIdGenerator ids)
                     && ReleaseFormats.Fits(read, kind)
                         ? read
                         : origin.Format);
-            var platformId = PlatformOf(platforms, candidate.EditedPlatform) ?? origin.PlatformId;
+            var platformId = EditionReleases.PlatformOf(platforms, candidate.EditedPlatform) ?? origin.PlatformId;
             var edition = candidate.EditedEdition ?? origin.Edition;
-            if (format == origin.Format && platformId == origin.PlatformId && SameEdition(edition, origin.Edition))
+            if (format == origin.Format && platformId == origin.PlatformId && EditionReleases.SameEdition(edition, origin.Edition))
             {
                 continue;
             }
 
-            var key = (origin.WorkId, format, platformId, NormalEdition(edition));
+            var key = (origin.WorkId, format, platformId, EditionReleases.NormalEdition(edition));
             if (!added.TryGetValue(key, out var releaseId))
             {
-                releaseId = await FindOrAddAsync(session, origin, format, platformId, edition, now, cancellationToken);
+                releaseId = await store.FindOrAddAsync(origin, format, platformId, edition, session.LibraryId, session.Id, now, cancellationToken);
                 added[key] = releaseId;
             }
 
@@ -134,60 +137,4 @@ internal sealed class EditedReleases(IAppDbContext db, IIdGenerator ids)
 
         return new ResolvedReleases(result, [.. origins]);
     }
-
-    private async Task<Guid> FindOrAddAsync(
-        ScanSession session, Release origin, ReleaseFormat format, Guid? platformId, string? edition, DateTimeOffset now, CancellationToken cancellationToken)
-    {
-        // The query filter already hides other libraries' private releases; global ones come first.
-        var siblings = await db.Releases.AsNoTracking()
-            .Where(r => r.WorkId == origin.WorkId && r.Format == format && r.PlatformId == platformId)
-            .OrderBy(r => r.OwnerLibraryId != null).ThenBy(r => r.CreatedAt).ThenBy(r => r.Id)
-            .ToListAsync(cancellationToken);
-        if (siblings.FirstOrDefault(r => SameEdition(r.Edition, edition)) is { } found)
-        {
-            return found.Id;
-        }
-
-        // One an earlier read of this request added is no row until the save, but it is the release this read means too.
-        var unsaved = db.Releases.Local
-            .Where(r => r.WorkId == origin.WorkId && r.Format == format && r.PlatformId == platformId
-                && (r.OwnerLibraryId == null || r.OwnerLibraryId == session.LibraryId) && SameEdition(r.Edition, edition))
-            .OrderBy(r => r.OwnerLibraryId != null)
-            .FirstOrDefault();
-        if (unsaved is not null)
-        {
-            return unsaved.Id;
-        }
-
-        var release = new Release
-        {
-            Id = ids.NewId(),
-            WorkId = origin.WorkId,
-            Format = format,
-            PlatformId = platformId,
-            Edition = string.IsNullOrWhiteSpace(edition) ? null : edition.Trim(),
-            CoverAssetId = origin.CoverAssetId, // a corrected edition shows the same picture
-            Source = ReleaseSource.User,
-            OwnerLibraryId = session.LibraryId,
-            CreatedBySessionId = session.Id, // so undoing this commit can remove it again
-            // The provider's cover address travels with it, so the commit's cover step fetches what the origin hasn't yet.
-            ProviderPayloadsJson = origin.CoverAssetId is null ? origin.ProviderPayloadsJson : null,
-            CreatedAt = now,
-        };
-        db.Releases.Add(release);
-        return release.Id;
-    }
-
-    /// <summary>The platform row a typed platform name means, or null when none does (the release's own platform then stays).</summary>
-    private static Guid? PlatformOf(List<Platform> platforms, string? name)
-    {
-        var canonical = PlatformNames.Canonicalize(name);
-        return canonical is null
-            ? null
-            : platforms.FirstOrDefault(p => PlatformNames.Canonicalize(p.Name) == canonical || PlatformNames.Canonicalize(p.ShortName) == canonical)?.Id;
-    }
-
-    private static string NormalEdition(string? edition) => (edition ?? string.Empty).Trim().ToUpperInvariant();
-
-    private static bool SameEdition(string? a, string? b) => NormalEdition(a) == NormalEdition(b);
 }

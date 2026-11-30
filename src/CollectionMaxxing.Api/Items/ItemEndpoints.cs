@@ -1,6 +1,7 @@
 using CollectionMaxxing.Api.Auth;
 using CollectionMaxxing.Api.Libraries;
 using CollectionMaxxing.Api.Problems;
+using CollectionMaxxing.Application.Catalog;
 using CollectionMaxxing.Application.Common;
 using CollectionMaxxing.Application.Items;
 using CollectionMaxxing.Domain.Common;
@@ -27,6 +28,8 @@ public static class ItemEndpoints
         services.AddScoped<RestoreItem.Handler>();
         services.AddScoped<RematchItem.Handler>();
         services.AddScoped<RematchItem.UpgradeFromBarcode.Handler>();
+        services.AddScoped<RematchItem.ChangeEdition.Handler>();
+        services.AddScoped<EditionReleases>();
         services.AddScoped<BulkItems.Handler>();
         services.AddScoped<RestoreItems.Handler>();
         services.AddScoped<GetStats.Handler>();
@@ -79,12 +82,13 @@ public static class ItemEndpoints
             .ProducesProblem(StatusCodes.Status404NotFound)
             .RequireLibraryRole(LibraryRole.Editor);
 
-        // Swap the release, keep the copy data.
+        // Swap the release, keep the copy data. With format, platform or edition: move to the sibling release that has them (If-Match).
         library.MapPost("/items/{id:guid}:rematch", Rematch)
             .WithName("RematchItem").WithTags("Items")
             .Produces<ItemDto>()
             .ProducesValidationProblem()
             .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status412PreconditionFailed)
             .RequireLibraryRole(LibraryRole.Editor);
 
         library.MapPost("/items:bulk", Bulk)
@@ -205,12 +209,35 @@ public static class ItemEndpoints
         RematchItemRequest body,
         RematchItem.Handler handler,
         RematchItem.UpgradeFromBarcode.Handler upgrade,
+        RematchItem.ChangeEdition.Handler changeEdition,
         HttpContext http,
         CancellationToken cancellationToken)
     {
         if (body is { ReleaseId: not null, Barcode: not null })
         {
             return ItemErrors.Invalid("item.release_or_barcode", "Send a release or a barcode, not both.", "barcode").ToItemProblem();
+        }
+
+        if (body.ChangesEdition())
+        {
+            if (body.ReleaseId is not null || body.Barcode is not null)
+            {
+                return ItemErrors.Invalid(
+                    "item.edition_or_release", "Send a format, platform or edition on its own, not with a release or a barcode.", "releaseId")
+                    .ToItemProblem();
+            }
+
+            // Required, as on PATCH: a missing header never matches, so it is a 412 too.
+            var changed = await changeEdition.HandleAsync(
+                new RematchItem.ChangeEdition.Command(libraryId, id, http.Request.Headers.IfMatch.ToString(), body.Format, body.Platform, body.Edition),
+                cancellationToken);
+            if (!changed.IsSuccess)
+            {
+                return changed.Error!.ToItemProblem();
+            }
+
+            SetETag(http, changed.Value.Version);
+            return TypedResults.Ok(changed.Value.Value);
         }
 
         if (body.Barcode is not null)
