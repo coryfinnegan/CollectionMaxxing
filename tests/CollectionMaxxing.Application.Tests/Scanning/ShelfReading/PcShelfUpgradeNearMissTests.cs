@@ -176,4 +176,14 @@ public class PcShelfUpgradeNearMissTests
 
         Places([ratio], [Read("MICHAEL RUHLMAN", "Charcuterie", box: Box(0.4))]).ShouldBe([null]);
     }
+
+    [Fact]
+    public void A_donor_the_title_pairing_used_does_not_lend_again_by_a_creators_name()
+    {
+        var memoir = Read("MICHAEL RUHLMAN COOKBOOK", "Michael Ruhlman Cookbook"); // the donor's words are its title
+        var ratio = Read("RATIO", "Ratio", creators: ["Michael Ruhlman"]); // and also its creator's name
+        var donor = Read("MICHAEL RUHLMAN", "Charcuterie", box: Box(0.4));
+
+        Places([memoir, ratio], [donor]).ShouldBe([0, null], "one donor, one place");
+    }
 }

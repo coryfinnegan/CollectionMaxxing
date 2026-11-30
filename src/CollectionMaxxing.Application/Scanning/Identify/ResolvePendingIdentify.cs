@@ -106,9 +106,11 @@ public sealed class ResolvePendingIdentify(
                 // itself (UnfoundSpines), so a row the job settles ends where the request would have left it.
                 CandidateSkip.Apply(row, UnfoundSpines.StepName);
             }
-            else if (job.ProofItemId is null && await ServerReadRepeat.IsRepeatAsync(db, row, cancellationToken))
+            else if (job.ProofItemId is null && await ServerReadRepeat.IsRepeatAsync(db, row, cancellationToken)
+                && ShelfSnapSettle.TheServersToChange(row, await ShelfSnapSettle.PickedAsync(db, [row], cancellationToken)))
             {
-                // A server shelf read whose release a phone row of the snap already shows: that row is the row, never a second item.
+                // A server shelf read whose release a phone row of the snap already shows: that row is the row, never a second item. A row the
+                // person acted on is theirs: it is left as it is, and the settle below decides about the phone row instead.
                 CandidateSkip.Apply(row, RepeatReads.StepName);
             }
             else if (job.ProofItemId is null)

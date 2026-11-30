@@ -42,7 +42,7 @@ public class LateServerRowGuardsTests(ApiFixture api) : LateShelfRowTestBase(api
     private async Task AnswerInOrderAsync(List<ScanCandidate> rows, params (string Title, CandidateSource Source)[] order)
     {
         Guid IdOf((string Title, CandidateSource Source) key) => rows.Single(r => r.VisibleText == key.Title && (r.Source == CandidateSource.PictureServerModel) == (key.Source == CandidateSource.PictureServerModel)).Id;
-        await SetRunAfterAsync(order.Select(IdOf), "2100-01-01");
+        await SetRunAfterAsync(rows.Select(r => r.Id), "2100-01-01"); // no other job of the snap runs, whatever it is still held for
         foreach (var key in order)
         {
             Catalog.Open(key.Title);
@@ -74,5 +74,97 @@ public class LateServerRowGuardsTests(ApiFixture api) : LateShelfRowTestBase(api
         cards.Count(r => r.VisibleText is Ember or "EMBER COPPER LETTRS").ShouldBe(1, "Ember keeps a card: its folded read is brought back");
         cards.Count(r => r.VisibleText is Ladders or "EMBER COPPER LADDERS").ShouldBe(1);
         AssertEveryServerReadIsStoodFor(rows);
+    }
+
+    private const string Harbor = "Quill Harbor Tides";
+    private const string HarborMisread = "QUILL HARBOR TIDS";
+
+    private static ProviderRelease HarborOf2001 => CookBook(Harbor, "b-harbor-2001", 2001, "Ines Carver");
+
+    [Fact]
+    public async Task A_pending_server_row_the_person_edited_is_not_skipped_when_the_job_answers_it()
+    {
+        Catalog.Answer(HarborMisread, HarborOf2001, held: true);
+        Catalog.Answer(Harbor, HarborOf2001, held: true);
+        var (editor, sessionId) = await ReadAsync([VisionRead(HarborMisread, 0.3)], Harbor);
+        using var _1 = editor;
+        var rows = await RowsAsync(sessionId);
+        var server = rows.Single(r => r.Source == CandidateSource.PictureServerModel);
+        (await DecideAsync(editor, sessionId, server.Id, new { edition = "Large Print" })).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        await AnswerInOrderAsync(rows, (HarborMisread, CandidateSource.PictureText), (Harbor, CandidateSource.PictureServerModel));
+
+        var after = await RowsAsync(sessionId);
+        var edited = after.Single(r => r.Source == CandidateSource.PictureServerModel);
+        edited.UserEdited.ShouldBeTrue();
+        SkippedBy(edited).ShouldBeNull("the person's edit keeps the server's row as they left it");
+    }
+
+    [Fact]
+    public async Task A_server_row_and_a_phone_row_of_one_release_that_the_person_both_edited_are_both_left_as_they_are_by_a_late_answer()
+    {
+        Catalog.Answer(Harbor, HarborOf2001);
+        Catalog.Answer(HarborMisread, HarborOf2001, held: true);
+        var (editor, sessionId) = await ReadAsync([VisionRead(HarborMisread, 0.3)], Harbor);
+        using var _1 = editor;
+        var rows = await RowsAsync(sessionId);
+        foreach (var row in rows)
+        {
+            (await DecideAsync(editor, sessionId, row.Id, new { edition = "Large Print" })).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+        }
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var after = await RowsAsync(sessionId);
+        after.ShouldAllBe(r => SkippedBy(r) == null, "neither row is the server's to change");
+    }
+
+    [Fact]
+    public async Task A_model_row_the_person_edited_keeps_standing_in_for_the_server_read_and_the_boxed_vision_row_is_left_out()
+    {
+        const string Vision = "Che Southern Living Cookbok";
+        const string Model = "The Southern Living Cookbook";
+        Catalog.Answer(Vision, CookBook("The Best of Southern Living Cookbook: Over 500 Of Our All-time Favorite Recipes", "b-sl-best", 2017, "The Editors of Southern Living"));
+        Catalog.Answer(Model, CookBook("Southern Living Christmas Cookbook", "b-sl-xmas", 2008, "Oxmoor House"));
+        var (editor, sessionId) = await ArrangeAsync();
+        using var _1 = editor;
+        var model = Read(title: Model, kind: "book");
+        model["unconfirmed"] = true;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", VisionRead(Vision, 0.1), model);
+        var modelRow = (await RowsAsync(sessionId)).Single(r => r.VisibleText == Model);
+        (await DecideAsync(editor, sessionId, modelRow.Id, new { edition = "Large Print" })).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+        Reader.Answer = _ => new([new ShelfReadItem(Model, "Oxmoor House", ShelfItemKind.Book)], ShelfReadStatus.Ok);
+
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(rows.Single(r => r.Source != CandidateSource.PictureServerModel && r.VisibleText == Model)).ShouldBeNull("the person's row stays the stand-in");
+        SkippedBy(rows.Single(r => r.VisibleText == Vision)).ShouldBe("server_read", "the boxed Vision row is not swapped in over a row the person acted on");
+        SkippedBy(rows.Single(r => r.Source == CandidateSource.PictureServerModel)).ShouldBe("repeat");
+    }
+
+    [Fact]
+    public async Task A_server_skipped_copy_whose_place_a_standing_row_now_holds_is_not_stood_again()
+    {
+        var film = HarborOf2001;
+        Catalog.Answer(Harbor, film);
+        Catalog.Answer(HarborMisread, film, held: true);
+        Catalog.Answer("QUILL HARBOUR TIDES", film, held: true);
+        var (editor, sessionId) = await ReadAsync([VisionRead(HarborMisread, 0.2), VisionRead("QUILL HARBOUR TIDES", 0.6)], Harbor);
+        using var _1 = editor;
+        var rows = await RowsAsync(sessionId);
+        await AnswerInOrderAsync(rows, (HarborMisread, CandidateSource.PictureText));
+        // The first copy is folded into the server's row, which now sits at its place; the person accepts it.
+        var server = (await RowsAsync(sessionId)).Single(r => r.Source == CandidateSource.PictureServerModel);
+        server.BoxX.ShouldBe(0.2);
+        (await DecideAsync(editor, sessionId, server.Id, new { decision = "accepted" })).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        await AnswerInOrderAsync(rows, ("QUILL HARBOUR TIDES", CandidateSource.PictureText));
+
+        var after = await RowsAsync(sessionId);
+        var cards = after.Where(r => SkippedBy(r) is null && r.Decision != CandidateDecision.Rejected).ToList();
+        cards.Select(r => r.BoxX).ToList().ShouldBe([0.2], "the place is held by the row the person accepted: the copy does not stand on it too");
+        SkippedBy(ReadAs(after, HarborMisread)).ShouldNotBeNull();
     }
 }

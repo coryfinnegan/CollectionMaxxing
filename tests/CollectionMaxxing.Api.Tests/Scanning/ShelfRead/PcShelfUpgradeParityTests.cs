@@ -231,7 +231,14 @@ public class PcShelfUpgradeParityTests(ApiFixture api) : ShelfReadTest(api)
         GroundedItem Paper(string title, string readAs, int year) => new(
             readAs, null, "model", "matched", [new GroundedCandidate(title, "book", "paperback", null, year, 0.95)], "T1");
         GroundedItem[] server = [Paper(Cookbook, Cookbook, 2007), Paper(RareBits, "RARE BITS", 1998)];
-        GroundedItem[] vision = [Paper(Annual, "Che Southern Living Cookbok", 2019), Paper(RareBitsSubtitled, "RARE BAT", 1998), Paper("Velvet Orchard Road", "Velvet Orchard Road", 2003)];
+        // The lines of the spine show "UNUSUAL ORIGINS" (words of the subtitled release), so the part-of-a-release guard does not take "RARE BAT": only D2 does.
+        string[] spineLines = ["RARE BAT", "UNUSUAL ORIGINS"];
+        GroundedItem[] vision =
+        [
+            Paper(Annual, "Che Southern Living Cookbok", 2019),
+            Paper(RareBitsSubtitled, "RARE BAT", 1998) with { Read = new GroundedRead(null, "book", null, null, null, null, "shelf_spine", Lines: spineLines) },
+            Paper("Velvet Orchard Road", "Velvet Orchard Road", 2003),
+        ];
         var evalRow = EvalCombination.OfServerRead([Row(M3Gate.VisionEngine, vision), Row(ServerEngines.Model, server)], truths).Single();
 
         evalRow.Items.Select(i => i.Best!.Title).ShouldBe([Cookbook, RareBits, "Velvet Orchard Road"], "the two near misses are left out, the real read stands");
@@ -249,7 +256,7 @@ public class PcShelfUpgradeParityTests(ApiFixture api) : ShelfReadTest(api)
             sessionId,
             "shelf_segment",
             Read(title: "Che Southern Living Cookbok", kind: "book", year: 2019, localMatchReleaseId: annual),
-            Read(title: "RARE BAT", kind: "book", year: 1998, localMatchReleaseId: subtitled),
+            RareBatRead(subtitled),
             Read(title: "Velvet Orchard Road", kind: "book", year: 2003));
         Reader.Answer = _ => new ShelfReadResult(
             [new ShelfReadItem(Cookbook, string.Empty, ShelfItemKind.Book), new ShelfReadItem("RARE BITS", string.Empty, ShelfItemKind.Book)], ShelfReadStatus.Ok);
@@ -260,6 +267,13 @@ public class PcShelfUpgradeParityTests(ApiFixture api) : ShelfReadTest(api)
         var rows = await context.ScanCandidates.IgnoreQueryFilters().AsNoTracking().Where(c => c.SessionId == sessionId).OrderBy(c => c.Seq).ToListAsync();
         var shown = rows.Where(r => r.Decision != CandidateDecision.Rejected).Select(r => ReleaseTitleOf(r)!.ToUpperInvariant()).ToList(); // the catalogue folds the case of a title it already has
         shown.ShouldBe([Cookbook.ToUpperInvariant(), RareBits.ToUpperInvariant(), "VELVET ORCHARD ROAD"], ignoreOrder: true, "the endpoint shows what the eval shows: the same two near misses are left out");
+    }
+
+    private static Dictionary<string, object?> RareBatRead(Guid releaseId)
+    {
+        var read = Read(title: "RARE BAT", kind: "book", year: 1998, localMatchReleaseId: releaseId);
+        read["lines"] = new[] { "RARE BAT", "UNUSUAL ORIGINS" };
+        return read;
     }
 
     /// <summary>The title of the release a row shows first.</summary>
