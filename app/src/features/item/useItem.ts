@@ -3,8 +3,8 @@
 // functions directly and send If-Match / Idempotency-Key themselves.
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
-import { createItem, deleteItem, restoreItem, updateItem, useGetItem } from '@/api/generated/items/items';
-import type { CreateItemRequest, ItemDetailDto, UpdateItemRequest } from '@/api/generated/models';
+import { createItem, deleteItem, rematchItem, restoreItem, updateItem, useGetItem } from '@/api/generated/items/items';
+import type { CreateItemRequest, ItemDetailDto, RematchItemRequest, UpdateItemRequest } from '@/api/generated/models';
 import { ApiError } from '@/lib/http';
 import { ifMatchHeader } from './etag';
 
@@ -54,6 +54,15 @@ export function useItemMutations(libraryId: string) {
     update: useMutation({
       mutationFn: ({ id, data, etag }: { id: string; data: UpdateItemRequest; etag: string }) =>
         updateItem(libraryId, id, data, { headers: ifMatchHeader(etag) }),
+      onSettled,
+    }),
+    // Format, platform or edition: the item moves to the matching release. The answer's ETag is the one the next write needs.
+    rematch: useMutation({
+      mutationFn: async ({ id, data, etag }: { id: string; data: RematchItemRequest; etag: string }) => {
+        const response = await rematchItem(libraryId, id, data, { headers: ifMatchHeader(etag) });
+        if (response.status !== 200) throw new ApiError(response.status, {});
+        return { item: response.data, etag: response.headers.get('etag') ?? etag };
+      },
       onSettled,
     }),
     remove: useMutation({
