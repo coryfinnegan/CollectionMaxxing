@@ -217,6 +217,65 @@ public class PcShelfUpgradeParityTests(ApiFixture api) : ShelfReadTest(api)
         shown.ShouldBe([Harbor, Delta, Orchard], ignoreOrder: true, "the endpoint shows what the eval shows: the creator reaches the rule the same way");
     }
 
+    [Fact]
+    public async Task A_misread_title_and_a_title_with_a_subtitle_of_a_server_read_are_left_out_by_the_eval_and_the_endpoint_alike()
+    {
+        // #899: "Che Southern Living Cookbok" is the server's "The Southern Living Cookbook" with two letters misread (D1); "RARE BAT" names
+        // "Rare Bits: Unusual Origins of Popular Recipes", the subtitled title of the server's "Rare bits", of one year (D2).
+        const string Cookbook = "The Southern Living Cookbook";
+        const string Annual = "Southern Living Annual Recipes";
+        const string RareBits = "Rare bits";
+        const string RareBitsSubtitled = "Rare Bits: Unusual Origins of Popular Recipes";
+        var truths = new Dictionary<string, TruthEntry> { ["s1"] = new("s1", GoldenSets.Shelf, null, null, "shelf_segment") };
+        GroundedPhoto Row(string engine, GroundedItem[] items) => new("s1", engine, null, "ok", items, 0, 1000, null, "nominal");
+        GroundedItem Paper(string title, string readAs, int year) => new(
+            readAs, null, "model", "matched", [new GroundedCandidate(title, "book", "paperback", null, year, 0.95)], "T1");
+        GroundedItem[] server = [Paper(Cookbook, Cookbook, 2007), Paper(RareBits, "RARE BITS", 1998)];
+        // The lines of the spine show "UNUSUAL ORIGINS" (words of the subtitled release), so the part-of-a-release guard does not take "RARE BAT": only D2 does.
+        string[] spineLines = ["RARE BAT", "UNUSUAL ORIGINS"];
+        GroundedItem[] vision =
+        [
+            Paper(Annual, "Che Southern Living Cookbok", 2019),
+            Paper(RareBitsSubtitled, "RARE BAT", 1998) with { Read = new GroundedRead(null, "book", null, null, null, null, "shelf_spine", Lines: spineLines) },
+            Paper("Velvet Orchard Road", "Velvet Orchard Road", 2003),
+        ];
+        var evalRow = EvalCombination.OfServerRead([Row(M3Gate.VisionEngine, vision), Row(ServerEngines.Model, server)], truths).Single();
+
+        evalRow.Items.Select(i => i.Best!.Title).ShouldBe([Cookbook, RareBits, "Velvet Orchard Road"], "the two near misses are left out, the real read stands");
+
+        var library = await CreateLibraryAsync();
+        await CatalogAsync(Cookbook, ScanData.Upc(9841), ReleaseFormat.Paperback, WorkKind.Book, 2007);
+        await CatalogAsync(RareBits, ScanData.Upc(9842), ReleaseFormat.Paperback, WorkKind.Book, 1998);
+        var annual = await CatalogAsync(Annual, ScanData.Upc(9843), ReleaseFormat.Paperback, WorkKind.Book, 2019);
+        var subtitled = await CatalogAsync(RareBitsSubtitled, ScanData.Upc(9844), ReleaseFormat.Paperback, WorkKind.Book, 1998);
+        await CatalogAsync("Velvet Orchard Road", ScanData.Upc(9845), ReleaseFormat.Paperback, WorkKind.Book, 2003);
+        using var editor = As(library, LibraryRole.Editor);
+        var sessionId = await StartSessionWithoutAutoCommitAsync(editor, library.Id);
+        var snap = await IdentifyShelfSnapAsync(
+            editor,
+            sessionId,
+            "shelf_segment",
+            Read(title: "Che Southern Living Cookbok", kind: "book", year: 2019, localMatchReleaseId: annual),
+            RareBatRead(subtitled),
+            Read(title: "Velvet Orchard Road", kind: "book", year: 2003));
+        Reader.Answer = _ => new ShelfReadResult(
+            [new ShelfReadItem(Cookbook, string.Empty, ShelfItemKind.Book), new ShelfReadItem("RARE BITS", string.Empty, ShelfItemKind.Book)], ShelfReadStatus.Ok);
+
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(System.Net.HttpStatusCode.OK);
+
+        await using var context = Db.CreateContext();
+        var rows = await context.ScanCandidates.IgnoreQueryFilters().AsNoTracking().Where(c => c.SessionId == sessionId).OrderBy(c => c.Seq).ToListAsync();
+        var shown = rows.Where(r => r.Decision != CandidateDecision.Rejected).Select(r => ReleaseTitleOf(r)!.ToUpperInvariant()).ToList(); // the catalogue folds the case of a title it already has
+        shown.ShouldBe([Cookbook.ToUpperInvariant(), RareBits.ToUpperInvariant(), "VELVET ORCHARD ROAD"], ignoreOrder: true, "the endpoint shows what the eval shows: the same two near misses are left out");
+    }
+
+    private static Dictionary<string, object?> RareBatRead(Guid releaseId)
+    {
+        var read = Read(title: "RARE BAT", kind: "book", year: 1998, localMatchReleaseId: releaseId);
+        read["lines"] = new[] { "RARE BAT", "UNUSUAL ORIGINS" };
+        return read;
+    }
+
     /// <summary>The title of the release a row shows first.</summary>
     private static string? ReleaseTitleOf(ScanCandidate row)
     {

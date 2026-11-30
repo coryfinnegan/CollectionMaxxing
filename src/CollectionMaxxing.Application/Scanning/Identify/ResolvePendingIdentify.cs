@@ -106,15 +106,19 @@ public sealed class ResolvePendingIdentify(
                 // itself (UnfoundSpines), so a row the job settles ends where the request would have left it.
                 CandidateSkip.Apply(row, UnfoundSpines.StepName);
             }
-            else if (job.ProofItemId is null && await ServerReadRepeat.IsRepeatAsync(db, row, cancellationToken))
+            else if (job.ProofItemId is null && await ServerReadRepeat.IsRepeatAsync(db, row, cancellationToken)
+                && ShelfSnapSettle.TheServersToChange(row, await ShelfSnapSettle.PickedAsync(db, [row], cancellationToken)))
             {
-                // A server shelf read whose release a phone row of the snap already shows: that row is the row, never a second item.
+                // A server shelf read whose release a phone row of the snap already shows: that row is the row, never a second item. A row the
+                // person acted on is theirs: it is left as it is, and the settle below decides about the phone row instead.
                 CandidateSkip.Apply(row, RepeatReads.StepName);
             }
             else if (job.ProofItemId is null)
             {
-                // A phone row of a shelf snap ends as it would have had the catalogue answered it inside identify's budget: the places and
-                // repeats of its photo, and, when the server has read the snap, the server-first settle. Only a row that stands is added.
+                // A row of a shelf snap ends as it would have had the catalogue answered it inside the request's budget: for a phone row, the
+                // places and repeats of its photo; for it and for a row of the server's own read that is not an exact repeat (checked above),
+                // the server-first settle when the server has read the snap, so a phone row that is now the same item as a late server row
+                // is left out and lends it its box. Only a row that stands is added.
                 var skip = row.Resolution == CandidateResolution.Pending
                     ? null
                     : await LateShelfRow.FinishAsync(db, resolver, row, answer, cancellationToken);

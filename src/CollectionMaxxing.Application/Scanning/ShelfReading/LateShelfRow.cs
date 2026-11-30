@@ -6,24 +6,26 @@ using Microsoft.EntityFrameworkCore;
 namespace CollectionMaxxing.Application.Scanning.ShelfReading;
 
 /// <summary>
-/// What a phone row of a shelf snap goes through when the resolve job answers it, after <c>/identify</c> ran out of time for it. One rule: a row
-/// ends the same whether the catalogue answered it inside identify's budget or the job did later. So the job runs what identify would have
-/// run on that answer, against the snap's other rows as they are now: the places and repeats of one photo (<see cref="RepeatReads"/>,
-/// <see cref="ReadPlaces"/>), and, once the server has read the snap, the settle of <see cref="ShelfSnapSettle"/>. Everything here runs under
+/// What a row of a shelf snap goes through when the resolve job answers it, after <c>/identify</c> (a phone row) or <c>:read-shelf</c> (a row of the
+/// server's own read) ran out of time for it. One rule: a row ends the same whether the catalogue answered it inside the budget or the job did later.
+/// So the job runs what the request would have run on that answer, against the snap's other rows as they are now: for a phone row, the places and
+/// repeats of one photo (<see cref="RepeatReads"/>, <see cref="ReadPlaces"/>); for both, once the server has read the snap, the settle of
+/// <see cref="ShelfSnapSettle"/> (a phone row that is now the same item as a late server row is left out and lends it its box). Everything here runs under
 /// the session's lock, on rows read fresh inside it, and a row the person acted on is never changed (<see cref="ShelfSnapSettle.TheServersToChange"/>).
 /// </summary>
 internal static class LateShelfRow
 {
     /// <summary>
-    /// Finishes <paramref name="row"/>, a phone row of a snap the job has just answered (<paramref name="answer"/>, written onto the row by
-    /// the caller). Applies to the row the step that skips it, and returns it (<see cref="RepeatReads.StepName"/>, <see cref="ReadPlaces.StepName"/> or
+    /// Finishes <paramref name="row"/>, a row of a snap (a phone row, or one of the server's own reads) the job has just answered
+    /// (<paramref name="answer"/>, written onto the row by the caller). Applies to the row the step that skips it, and returns it (<see cref="RepeatReads.StepName"/>, <see cref="ReadPlaces.StepName"/> or
     /// <see cref="ServerDidNotSee.StepName"/>), or null when it stands (the caller may then add it). Other rows of the snap it changes are
-    /// skipped here, saved by the caller. A row that is not a phone row of a snap is left to the caller's other rules (null).
+    /// skipped here, saved by the caller. A row that is not a row of a snap is left to the caller's other rules (null).
     /// </summary>
     public static async Task<string?> FinishAsync(
         IAppDbContext db, CandidateResolver resolver, ScanCandidate row, BarcodeResolution answer, CancellationToken cancellationToken)
     {
-        if (row.SnapId is not { } snapId || row.Source is not (CandidateSource.PictureText or CandidateSource.PictureAppleModel))
+        if (row.SnapId is not { } snapId
+            || row.Source is not (CandidateSource.PictureText or CandidateSource.PictureAppleModel or CandidateSource.PictureServerModel))
         {
             return null;
         }
@@ -36,7 +38,8 @@ internal static class LateShelfRow
 
         await db.ScanSnaps.Entry(snap).ReloadAsync(cancellationToken);
 
-        var step = await PassesAsync(db, resolver, row, answer, cancellationToken)
+        // A server row has no places or repeats of the photo to settle (the server's own read is judged against the phone's rows by the settle alone).
+        var step = (row.Source == CandidateSource.PictureServerModel ? null : await PassesAsync(db, resolver, row, answer, cancellationToken))
             ?? (snap.ServerReadAt is null ? null : await ShelfSnapSettle.SettleAgainAsync(db, snap, row, cancellationToken));
         if (step is not null)
         {
