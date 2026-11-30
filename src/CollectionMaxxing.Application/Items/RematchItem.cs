@@ -1,7 +1,10 @@
+using CollectionMaxxing.Application.Audit;
+using CollectionMaxxing.Application.Catalog;
 using CollectionMaxxing.Application.Common;
 using CollectionMaxxing.Application.Libraries.Members;
 using CollectionMaxxing.Application.Scanning;
 using CollectionMaxxing.Application.Scanning.Learning;
+using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Domain.Catalog.Matching;
 using CollectionMaxxing.Domain.Common;
 using CollectionMaxxing.Domain.Identifiers;
@@ -151,6 +154,142 @@ public static class RematchItem
                 var option = answer.Options[0];
                 return option.LocalReleaseId
                     ?? (await releases.EnsureAsync(option.Provider!, libraryId, cancellationToken)).Id;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Use case: change an owned item's format, platform or edition (issue #897). The item moves to the release of the same
+    /// work that has them: an existing sibling, else a release the library keeps for itself. Its cover choice, photo and
+    /// every other field stay; its edition is no longer verified; its feature print follows it. Nothing is merged: copies
+    /// of that release the library already holds stay separate items, and the answer says how many there are.
+    /// A field left out (or a blank platform) stays as the release has it.
+    /// </summary>
+    public static class ChangeEdition
+    {
+        /// <summary>The release column's width.</summary>
+        public const int MaxEditionLength = 200;
+
+        public sealed record Command(Guid LibraryId, Guid Id, string? IfMatch, ReleaseFormat? Format, string? Platform, string? Edition);
+
+        public sealed class Handler(
+            IAppDbContext db, TimeProvider clock, EditionReleases releases, IAuditLog audit, IUserDirectory? users = null)
+        {
+            public async Task<Result<Versioned<ItemDto>>> HandleAsync(Command command, CancellationToken cancellationToken)
+            {
+                var item = await db.Items.FirstOrDefaultAsync(
+                    i => i.LibraryId == command.LibraryId && i.Id == command.Id && i.DeletedAt == null, cancellationToken);
+                if (item is null)
+                {
+                    return ItemErrors.NotFound;
+                }
+
+                if (!ItemVersion.Matches(command.IfMatch, item.Version))
+                {
+                    return ItemErrors.PreconditionFailed;
+                }
+
+                var current = await ItemProjection.LoadReleaseWithWorkAsync(db, item.ReleaseId, cancellationToken);
+                if (current is null)
+                {
+                    return ItemErrors.ReleaseNotFound;
+                }
+
+                var origin = current.Release;
+                var format = command.Format ?? origin.Format;
+                if (format != origin.Format && !ReleaseFormats.Fits(format, current.Work.Kind))
+                {
+                    return ItemErrors.Invalid(
+                        "item.format_does_not_fit", $"A {current.Work.Kind.ToString().ToLowerInvariant()} doesn't come in that format.", "format");
+                }
+
+                if (command.Edition?.Trim().Length > MaxEditionLength)
+                {
+                    return ItemErrors.Invalid("item.edition_too_long", $"An edition can be at most {MaxEditionLength} characters.", "edition");
+                }
+
+                var platformId = origin.PlatformId;
+                if (!string.IsNullOrWhiteSpace(command.Platform))
+                {
+                    var platforms = await db.Platforms.AsNoTracking().ToListAsync(cancellationToken);
+                    if (EditionReleases.PlatformOf(platforms, command.Platform) is not { } named)
+                    {
+                        return ItemErrors.Invalid("item.platform_unknown", "That platform isn't in the catalog.", "platform");
+                    }
+
+                    if (current.Work.Kind != WorkKind.Game)
+                    {
+                        return ItemErrors.Invalid("item.platform_not_for_kind", "Only games have a platform.", "platform");
+                    }
+
+                    platformId = named;
+                }
+
+                var edition = command.Edition ?? origin.Edition;
+                if (format == origin.Format && platformId == origin.PlatformId && EditionReleases.SameEdition(edition, origin.Edition))
+                {
+                    return await AnswerAsync(item, cancellationToken); // nothing changes: nothing is written
+                }
+
+                var now = clock.GetUtcNow();
+                var targetId = await releases.FindOrAddAsync(origin, format, platformId, edition, command.LibraryId, null, now, cancellationToken);
+                if (targetId == item.ReleaseId)
+                {
+                    return await AnswerAsync(item, cancellationToken);
+                }
+
+                var oldReleaseId = item.ReleaseId;
+                item.ReleaseId = targetId;
+                item.EditionVerified = false;
+                item.UpdatedAt = now;
+
+                // The print is the same picture of the same copy: it points at the new release so art matching keeps working.
+                // Its release id can't be changed in place, so the row is replaced. A print the item already has there stays.
+                var prints = await db.ItemFeaturePrints.Where(p => p.ItemId == item.Id && p.ReleaseId == oldReleaseId).ToListAsync(cancellationToken);
+                var kept = await db.ItemFeaturePrints.Where(p => p.ItemId == item.Id && p.ReleaseId == targetId).Select(p => p.Revision).ToListAsync(cancellationToken);
+                foreach (var print in prints)
+                {
+                    db.ItemFeaturePrints.Remove(print);
+                    if (!kept.Contains(print.Revision))
+                    {
+                        db.ItemFeaturePrints.Add(new ItemFeaturePrint
+                        {
+                            Id = Guid.CreateVersion7(),
+                            LibraryId = print.LibraryId,
+                            ItemId = print.ItemId,
+                            ReleaseId = targetId,
+                            Data = print.Data,
+                            Revision = print.Revision,
+                            CreatedAt = print.CreatedAt,
+                        });
+                    }
+                }
+
+                audit.Record(
+                    AuditActions.ItemEditionChanged, "item", item.Id, item.LibraryId,
+                    new Dictionary<string, object> { ["fromReleaseId"] = oldReleaseId, ["toReleaseId"] = targetId });
+                try
+                {
+                    await db.SaveChangesAsync(cancellationToken);
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    return ItemErrors.PreconditionFailed;
+                }
+
+                return await AnswerAsync(item, cancellationToken);
+            }
+
+            private async Task<Result<Versioned<ItemDto>>> AnswerAsync(Item item, CancellationToken cancellationToken)
+            {
+                // Copies the library holds (owned, lent or missing, as the stats count them); the wishlist and sold ones are not.
+                var others = await db.Items.AsNoTracking().CountAsync(
+                    i => i.LibraryId == item.LibraryId && i.ReleaseId == item.ReleaseId && i.Id != item.Id && i.DeletedAt == null
+                        && (i.Status == ItemStatus.Owned || i.Status == ItemStatus.Lent || i.Status == ItemStatus.Missing),
+                    cancellationToken);
+                var tagIds = await ItemProjection.TagIdsAsync(db, item.LibraryId, item.Id, cancellationToken);
+                var dto = await ItemProjection.ToDtoAsync(item, tagIds, users, cancellationToken);
+                return new Versioned<ItemDto>(dto with { OtherCopiesOnRelease = others }, item.Version);
             }
         }
     }

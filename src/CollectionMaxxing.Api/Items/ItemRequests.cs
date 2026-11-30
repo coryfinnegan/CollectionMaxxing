@@ -128,9 +128,15 @@ public sealed record UpdateItemRequest
 /// <summary>
 /// Body of <c>POST …/items/{id}:rematch</c>: swap the release, keep your copy data. With <c>Barcode</c> instead of a
 /// release, the barcode verifies the edition in place (docs/16 §11): a barcode of the item's own work swaps to that
-/// edition and verifies it, anything else is refused and nothing changes.
+/// edition and verifies it, anything else is refused and nothing changes. With <c>Format</c>, <c>Platform</c> or
+/// <c>Edition</c> (any of them, alone or together), the item moves to the release of its own work that has them; a field
+/// left out stays as it is. These three are exclusive with <c>ReleaseId</c> and <c>Barcode</c>, and need <c>If-Match</c>.
 /// </summary>
-public sealed record RematchItemRequest(Guid? ReleaseId = null, string? Barcode = null);
+public sealed record RematchItemRequest(
+    Guid? ReleaseId = null, string? Barcode = null, ReleaseFormat? Format = null, string? Platform = null, string? Edition = null)
+{
+    public bool ChangesEdition() => Format is not null || Platform is not null || Edition is not null;
+}
 
 public enum BulkAction
 {
