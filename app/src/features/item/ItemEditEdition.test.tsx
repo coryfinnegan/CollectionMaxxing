@@ -230,6 +230,34 @@ describe('saving the Edition group', () => {
     expect(await screen.findByText('Saved. You already have 1 on Blu-ray.')).toBeTruthy();
   });
 
+  it('shows the saved note once: a second visit to the same item does not bring it back', async () => {
+    otherCopies = 1;
+    await open();
+    await press('Format Blu-ray');
+    await press('Save changes');
+    await waitFor(() => expect(mockRouter.back).toHaveBeenCalled());
+
+    const first = await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
+    expect(await screen.findByText('Saved. You already have 1 on Blu-ray.')).toBeTruthy();
+    // Leave within the six seconds, then come back.
+    await act(async () => first.unmount());
+    await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
+    await screen.findByText('The Matrix');
+    expect(screen.queryByText(/Saved\. You already have/)).toBeNull();
+  });
+
+  it('does not show the saved note on another item', async () => {
+    otherCopies = 1;
+    await open();
+    await press('Format Blu-ray');
+    await press('Save changes');
+    await waitFor(() => expect(mockRouter.back).toHaveBeenCalled());
+
+    await renderWithProviders(<ItemDetailScreen id={DUNE} />);
+    await screen.findByText('Dune');
+    expect(screen.queryByText(/Saved\. You already have/)).toBeNull();
+  });
+
   it('names the edition in that note, with the right count', async () => {
     otherCopies = 2;
     await open();
