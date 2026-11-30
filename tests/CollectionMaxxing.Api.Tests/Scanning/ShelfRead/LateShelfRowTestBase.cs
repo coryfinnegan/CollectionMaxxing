@@ -204,9 +204,12 @@ public abstract class LateShelfRowTestBase : ShelfReadTest
 
     /// <summary>
     /// The invariant of a settled snap: every release the server read is stood for by as many rows as the server read it, whichever row stands (its own server
-    /// row, or a phone row it was folded into), unless a person set one of them aside (a rejection that is not the server's skip).
+    /// row, or a phone row it was folded into), unless a person set one of them aside (a rejection that is not the server's skip). <paramref name="copies"/>
+    /// is how many more standing rows of each release the test arranged as copies of it (a second spine of the same release, apart): exact, never "at least".
+    /// <paramref name="pairings"/> are the stand-ins the rule chose by sameness of item rather than by release (a Vision row that is the same item as the
+    /// server's read of another release): the phone row (its read text) counts for that release, once, when it stands.
     /// </summary>
-    protected static void AssertEveryServerReadIsStoodFor(List<ScanCandidate> rows)
+    protected static void AssertEveryServerReadIsStoodFor(List<ScanCandidate> rows, int copies = 0, params (string ReleaseTitle, string PhoneText)[] pairings)
     {
         foreach (var read in rows.Where(r => r.Source == CandidateSource.PictureServerModel && ReleaseOf(r) is not null).GroupBy(r => ReleaseOf(r)!.Value))
         {
@@ -216,8 +219,10 @@ public abstract class LateShelfRowTestBase : ShelfReadTest
                 continue; // the person set a row aside
             }
 
-            ofThatRelease.Count(r => SkippedBy(r) is null || SkippedBy(r) is not ("repeat" or "place" or "server_read" or "fragment" or "unfound_spine"))
-                .ShouldBe(read.Count(), $"the server read {read.Key.Title} {read.Count()} time(s): each is stood for by one row ({string.Join(", ", ofThatRelease.Select(r => $"{r.Source}:{r.VisibleText}:{SkippedBy(r)}"))})");
+            var stand = ofThatRelease.Count(r => SkippedBy(r) is null || SkippedBy(r) is not ("repeat" or "place" or "server_read" or "fragment" or "unfound_spine"));
+            stand += pairings.Where(p => TitleNormalizer.Normalize(p.ReleaseTitle) == read.Key.Title)
+                .Count(p => rows.Any(r => r.Source != CandidateSource.PictureServerModel && r.VisibleText == p.PhoneText && SkippedBy(r) is null && ReleaseOf(r) != read.Key));
+            stand.ShouldBe(read.Count() + copies, $"the server read {read.Key.Title} {read.Count()} time(s): each is stood for by one row ({string.Join(", ", ofThatRelease.Select(r => $"{r.Source}:{r.VisibleText}:{SkippedBy(r)}"))})");
         }
     }
 }

@@ -222,6 +222,11 @@ public static partial class PcShelfUpgrade
             return true;
         }
 
+        if (SubtitlePair(server, vision) is not null)
+        {
+            return true;
+        }
+
         var visionWords = DistinctWords(vision.ReadTitle);
         var serverWords = DistinctWords(server.ReadTitle);
         serverWords.UnionWith(PrintSupport.TitleWords(server.BestTitle));
@@ -230,7 +235,8 @@ public static partial class PcShelfUpgrade
             return false;
         }
 
-        return visionWords.Count(serverWords.Contains) * 3 >= visionWords.Count * 2;
+        // D1: a Vision word that is a misreading of a server word (one edit per five letters) is a shared word.
+        return visionWords.Count(word => HasLoose(serverWords, word)) * 3 >= visionWords.Count * 2;
     }
 
     /// <summary>The fewest words a server read and a phone read must share for the phone's box to be the server read's place: one shared word is a coincidence.</summary>
@@ -259,6 +265,8 @@ public static partial class PcShelfUpgrade
         var sameTitle = server.BestTitle is { } a && donor.BestTitle is { } b
             && TitleNormalizer.Normalize(a) is { Length: > 0 } normal && normal == TitleNormalizer.Normalize(b)
             && PrintSupport.TitleWords(a).Distinct().Count() >= MinPlaceWords;
+        // D2: a title and the same title with a subtitle are the same title when the base title has at least two words.
+        sameTitle |= SubtitlePair(server, donor) is { } pair && PrintSupport.TitleWords(pair.Base).Distinct().Count() >= MinPlaceWords;
         if (shared < MinPlaceWords && !sameTitle)
         {
             return null;
@@ -281,9 +289,11 @@ public static partial class PcShelfUpgrade
     /// says which book it is). The best pairs go first across all server reads and donors (highest <see cref="PlaceShare"/>; a tie goes
     /// to the earlier donor, then the earlier server read), and each donor and each server read is used once. A donor whose two best
     /// server reads are within <see cref="PlaceMargin"/> of each other lends to neither: it cannot tell which of them it was (a wrong
-    /// place is worse than none). Pure; it never changes which reads stand.
+    /// place is worse than none). After that pairing, a server read with no box may take the box of the one unused donor that reads its
+    /// creator's name (<c>PlaceByCreator</c>); <paramref name="photo"/> is every server read of the photo (default: <paramref name="server"/>).
+    /// Pure; it never changes which reads stand.
     /// </summary>
-    public static IReadOnlyList<int?> PlacesOf(IReadOnlyList<ShelfRead> server, IReadOnlyList<PlaceDonor> donors)
+    public static IReadOnlyList<int?> PlacesOf(IReadOnlyList<ShelfRead> server, IReadOnlyList<PlaceDonor> donors, IReadOnlyList<ShelfRead>? photo = null)
     {
         var pairs = new List<(double Share, int Donor, int Server)>();
         for (var d = 0; d < donors.Count; d++)
@@ -317,6 +327,7 @@ public static partial class PcShelfUpgrade
             }
         }
 
+        PlaceByCreator(server, donors, photo ?? server, places, used);
         return places;
     }
 

@@ -152,4 +152,114 @@ public static partial class PcShelfUpgrade
 
         return false;
     }
+
+    /// <summary>The fewest letters the last word of a creator's name needs to stand for the name: a short one is a first name or a particle.</summary>
+    public const int MinCreatorLastWordLetters = 4;
+
+    /// <summary>
+    /// D2. The base title of a release title: the text before its first colon or spaced dash, normalised, and the text after it. Null
+    /// when it has no subtitle or nothing is left of the base.
+    /// </summary>
+    private static (string Base, string Subtitle)? SplitSubtitle(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return null;
+        }
+
+        var cut = new[] { title.IndexOf(':', StringComparison.Ordinal), title.IndexOf(" - ", StringComparison.Ordinal), title.IndexOf(" – ", StringComparison.Ordinal), title.IndexOf(" — ", StringComparison.Ordinal) }
+            .Where(index => index > 0).DefaultIfEmpty(-1).Min();
+        if (cut < 0)
+        {
+            return null;
+        }
+
+        var baseTitle = TitleNormalizer.Normalize(title[..cut]);
+        return baseTitle.Length == 0 ? null : (baseTitle, title[(cut + 1)..]);
+    }
+
+    /// <summary>
+    /// D2. When one read's best title is the other's base title (they differ once normalised), both years are known and equal, and no
+    /// subtitle word the server's read title lacks is (loosely) in the Vision read's read title: the shared base title. Otherwise null.
+    /// A Vision read that shows the subtitle in what it read ("Highlander: Counterfeit" beside "Highlander") is another item.
+    /// </summary>
+    private static (string Base, IReadOnlyList<string> Subtitle)? SubtitlePair(ShelfRead server, ShelfRead vision)
+    {
+        if (server.BestTitle is not { } serverTitle || vision.BestTitle is not { } visionTitle
+            || server.BestYear is not { } serverYear || vision.BestYear is not { } visionYear || serverYear != visionYear)
+        {
+            return null;
+        }
+
+        var serverNormal = TitleNormalizer.Normalize(serverTitle);
+        var visionNormal = TitleNormalizer.Normalize(visionTitle);
+        if (serverNormal.Length == 0 || visionNormal.Length == 0 || serverNormal == visionNormal)
+        {
+            return null;
+        }
+
+        (string Base, string Subtitle)? split =
+            SplitSubtitle(visionTitle) is { } fromVision && fromVision.Base == serverNormal ? fromVision
+            : SplitSubtitle(serverTitle) is { } fromServer && fromServer.Base == visionNormal ? fromServer
+            : null;
+        if (split is not { } found)
+        {
+            return null;
+        }
+
+        var subtitle = WordsOf(found.Subtitle);
+        var serverShown = WordsOf(server.ReadTitle);
+        var visionShown = WordsOf(vision.ReadTitle);
+        return subtitle.Any(word => !HasLoose(serverShown, word) && HasLoose(visionShown, word)) ? null : (found.Base, subtitle);
+    }
+
+    /// <summary>The word lists of every creator name a read carries: the creator it read, and its best release's creators.</summary>
+    private static List<List<string>> CreatorNamesOf(ShelfRead read) =>
+        [.. (read.BestCreators ?? []).Prepend(read.ReadCreator).Select(WordsOf).Where(words => words.Count > 0)];
+
+    /// <summary>
+    /// D5. Whether a piece reads one of the read's creators' names: at least two thirds of the piece's words loosely match the name's words,
+    /// and the name's last word (at least <see cref="MinCreatorLastWordLetters"/> letters) is loosely among them.
+    /// </summary>
+    private static bool ReadsCreatorOf(ShelfRead read, ShelfRead piece)
+    {
+        var words = WordsOf(piece.ReadTitle);
+        return words.Count > 0 && CreatorNamesOf(read).Any(name =>
+            words.Count(word => HasLoose(name, word)) * NameShareOf >= words.Count * NameSharePart
+            && name[^1].Length >= MinCreatorLastWordLetters && HasLoose(words, name[^1]));
+    }
+
+    /// <summary>
+    /// D5, after the title pairing: a server read with no box takes the box of an unused donor that reads its creator's name
+    /// (<see cref="ReadsCreatorOf"/>), when the name fits exactly one server read on the photo (<paramref name="photo"/>: placed or not,
+    /// folded included) and exactly one read still unplaced, and the read has exactly one such donor. A donor at whose place a longer
+    /// read names another book lends to nobody, as in the title pairing.
+    /// </summary>
+    private static void PlaceByCreator(
+        IReadOnlyList<ShelfRead> server, IReadOnlyList<PlaceDonor> donors, IReadOnlyList<ShelfRead> photo, int?[] places, HashSet<int> used)
+    {
+        for (var s = 0; s < server.Count; s++)
+        {
+            if (places[s] is not null || server[s].Box is not null)
+            {
+                continue;
+            }
+
+            var fitting = Enumerable.Range(0, donors.Count).Where(d => !used.Contains(d) && ReadsCreatorOf(server[s], donors[d].Read)).ToList();
+            if (fitting.Count != 1)
+            {
+                continue;
+            }
+
+            var donor = donors[fitting[0]];
+            var unplaced = Enumerable.Range(0, server.Count).Count(i => places[i] is null && server[i].Box is null && ReadsCreatorOf(server[i], donor.Read));
+            var disagrees = donor.SamePlace.Any(other =>
+                DistinctWords(other.ReadTitle).Count >= MinPlaceWords && !ReadsCreatorOf(server[s], other) && PlaceShare(server[s], other) is null);
+            if (unplaced == 1 && photo.Count(read => ReadsCreatorOf(read, donor.Read)) == 1 && !disagrees)
+            {
+                places[s] = fitting[0];
+                used.Add(fitting[0]);
+            }
+        }
+    }
 }
