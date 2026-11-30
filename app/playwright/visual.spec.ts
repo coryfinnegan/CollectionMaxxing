@@ -74,6 +74,15 @@ test.describe('visual', () => {
       await expectShot(page, 'item-detail-owned');
     });
 
+    // The edit form opens on the Edition group: the formats that fit a film, and the edition field (#905).
+    test('item edit', async ({ page, open }) => {
+      await open('/item/' + matrix + '/edit');
+      await expect(page.getByRole('button', { name: 'Format DVD' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Format Cartridge' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Save changes' })).toBeVisible();
+      await expectShot(page, 'item-edit');
+    });
+
     test('item detail more', async ({ page, open }) => {
       await open('/item/' + matrix);
       await expect(page.getByRole('heading', { name: 'The Matrix' })).toBeVisible();
