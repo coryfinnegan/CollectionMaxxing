@@ -143,20 +143,34 @@ public sealed partial class LlamaServerShelfReader
             }
         }
 
+        // Walk the answer beside the items. An answer entry that names the item takes its box; one that names none of the next items is that item's
+        // entry with the title changed (the item has no box, the entry is used up); one that names a later item means this item was left out. One
+        // mismatch therefore costs one item, never the items between it and a later entry that happens to read alike.
         var boxes = new ShelfBox?[items.Count];
+        var titles = items.Select(item => NormalisedTitle(item.Title)).ToList();
         var next = 0;
-        for (var i = 0; i < items.Count; i++)
+        for (var i = 0; i < items.Count && next < answered.Count; i++)
         {
-            var title = NormalisedTitle(items[i].Title);
-            for (var j = next; j < answered.Count; j++)
+            if (answered[next].Title == titles[i])
             {
-                if (answered[j].Title == title)
-                {
-                    boxes[i] = answered[j].Box;
-                    next = j + 1;
-                    break;
-                }
+                boxes[i] = answered[next++].Box;
+                continue;
             }
+
+            var namesALaterItem = Enumerable.Range(i + 1, Math.Min(LookAhead, items.Count - i - 1)).Any(k => answered[next].Title == titles[k]);
+            if (namesALaterItem)
+            {
+                continue; // the model left this item out
+            }
+
+            if (next + 1 < answered.Count && answered[next + 1].Title == titles[i])
+            {
+                boxes[i] = answered[next + 1].Box; // an extra entry came first
+                next += 2;
+                continue;
+            }
+
+            next++; // this item's entry, under a title that does not match: no box for it
         }
 
         var found = boxes.OfType<ShelfBox>().ToList();
@@ -168,8 +182,12 @@ public sealed partial class LlamaServerShelfReader
         return boxes;
     }
 
+    /// <summary>How many items after the current one an answer entry may name for the current item to count as left out.</summary>
+    private const int LookAhead = 2;
+
+    /// <summary>A title as letters and digits only, case-folded: punctuation, spacing and case the model changed do not matter.</summary>
     private static string NormalisedTitle(string title) =>
-        string.Join(' ', title.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
+        new([.. title.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant)]);
 
     private static ShelfBox? BoxOf(JsonElement corners)
     {

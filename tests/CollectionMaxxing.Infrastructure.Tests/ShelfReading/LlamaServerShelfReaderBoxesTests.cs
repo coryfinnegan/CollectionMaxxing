@@ -27,7 +27,7 @@ public sealed class LlamaServerShelfReaderBoxesTests : IDisposable
 
     private LlamaServerShelfReader Reader(Action<ShelfReaderOptions>? tweak = null)
     {
-        var options = new ShelfReaderOptions { Endpoint = _server.Url!, Model = "test-model", TimeoutSeconds = 30, SecondLook = false };
+        var options = new ShelfReaderOptions { Endpoint = _server.Url!, Model = "test-model", TimeoutSeconds = 30, SecondLook = false, BoxesTurn = true };
         tweak?.Invoke(options);
         return new LlamaServerShelfReader(new HttpClient { Timeout = Timeout.InfiniteTimeSpan }, Options.Create(options), NullLogger<LlamaServerShelfReader>.Instance);
     }
@@ -259,12 +259,54 @@ public sealed class LlamaServerShelfReaderBoxesTests : IDisposable
     }
 
     [Fact]
-    public void The_boxes_settings_default_on_with_room_for_a_full_shelf()
+    public void The_boxes_turn_defaults_off_with_room_for_a_full_shelf_when_it_is_on()
     {
         var options = new ShelfReaderOptions();
 
-        options.BoxesTurn.ShouldBeTrue();
+        options.BoxesTurn.ShouldBeFalse("off until the app draws an approximate box softly");
         options.BoxesMaxTokens.ShouldBe(2500);
         options.BoxesTimeoutSeconds.ShouldBe(60);
+    }
+    [Fact]
+    public async Task Titles_are_compared_on_letters_and_digits_only_so_the_models_punctuation_and_case_cost_nothing()
+    {
+        // Titles as the first turn listed them; entries as the spike's real answer wrote them (the model's own case, bars and question marks).
+        ReplyTitles(Items("Ina Garten: Make It Ahead", "Barefoot Contessa: How Easy Is That", "Barefoot Contessa Family Style", "Modern Comfort Food"));
+        ReplyBoxes(Completion(Boxes(
+            ([158, 159, 212, 792], "ina garten | make it ahead"),
+            ([196, 160, 248, 797], "barefoot contessa how easy is that?"),
+            ([268, 160, 321, 813], "BAREFOOT CONTESSA FAMILY STYLE"),
+            ([344, 160, 397, 820], "modern comfort food"))));
+
+        var (_, boxes) = await ReadAndLocateAsync(Reader());
+
+        boxes.ShouldAllBe(b => b != null);
+        boxes[2]!.X.ShouldBe(0.268);
+    }
+
+    [Fact]
+    public async Task A_changed_first_copy_of_a_repeated_title_costs_that_item_only()
+    {
+        ReplyTitles(Items("Dune", "Emma", "Dune", "Alien"));
+        ReplyBoxes(Completion(Boxes(([0, 0, 100, 500], "Dune Messiah"), ([100, 0, 200, 500], "Emma"), ([200, 0, 300, 500], "Dune"), ([300, 0, 400, 500], "Alien"))));
+
+        var (_, boxes) = await ReadAndLocateAsync(Reader());
+
+        boxes[0].ShouldBeNull();
+        boxes[1]!.X.ShouldBe(0.1);
+        boxes[2]!.X.ShouldBe(0.2);
+        boxes[3]!.X.ShouldBe(0.3);
+    }
+
+    [Fact]
+    public async Task An_extra_entry_and_a_left_out_item_each_cost_at_most_one_item()
+    {
+        ReplyTitles(Items("Dune", "Emma", "Hamlet", "Alien"));
+        ReplyBoxes(Completion(Boxes(([0, 0, 100, 500], "Dune"), ([50, 0, 60, 500], "Something Extra"), ([100, 0, 200, 500], "Emma"), ([300, 0, 400, 500], "Alien"))));
+
+        var (_, boxes) = await ReadAndLocateAsync(Reader());
+
+        boxes.Select(b => b is not null).ShouldBe([true, true, false, true]);
+        boxes[1]!.X.ShouldBe(0.1);
     }
 }

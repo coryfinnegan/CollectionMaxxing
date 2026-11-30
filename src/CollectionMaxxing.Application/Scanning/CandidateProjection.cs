@@ -209,13 +209,6 @@ internal static class CandidateProjection
             .ToList();
     }
 
-    /// <summary>
-    /// The stored source of the box, or <see cref="BoxSource.Server"/> for a server row whose box has none: the reader's own box is stored with no source
-    /// (the column only allows the phone's two), and a server row's box otherwise always comes from a phone piece, with its source.
-    /// </summary>
-    private static BoxSource? BoxSourceOf(ScanCandidate c) =>
-        c.BoxSource ?? (c is { Source: CandidateSource.PictureServerModel, BoxX: not null, BoxY: not null, BoxW: not null, BoxH: not null } ? BoxSource.Server : null);
-
     private static CandidateDto ToDto(
         ScanCandidate c, ReleaseDto? release, StoredTrace trace, bool needsArt, bool needsCoverVerify, bool waitingForQuota, CandidateEditsDto? edits, IReadOnlyList<CandidateAlternativeDto>? alternatives, string? cropUrl, CoverPickDto? coverPick) => new(
         c.Id,
@@ -226,7 +219,7 @@ internal static class CandidateProjection
         c.VisibleText,
         c.LocalId,
         c.BoxX is { } x && c.BoxY is { } y && c.BoxW is { } w && c.BoxH is { } h ? new BoxDto(x, y, w, h) : null,
-        BoxSourceOf(c),
+        c.BoxSource,
         c.Resolution,
         c.Tier,
         c.Score,

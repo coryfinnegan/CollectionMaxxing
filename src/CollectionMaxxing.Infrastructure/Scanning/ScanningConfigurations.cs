@@ -91,7 +91,6 @@ internal sealed class ScanCandidateConfiguration : IEntityTypeConfiguration<Scan
             t.HasCheckConstraint("ck_scan_candidates_source", EnumColumns.CheckIn<CandidateSource>("source"));
             t.HasCheckConstraint("ck_scan_candidates_shot_kind", EnumColumns.CheckIn<ShotKind>("shot_kind"));
             t.HasCheckConstraint("ck_scan_candidates_guidance_code", EnumColumns.CheckIn<GuidanceCode>("guidance_code"));
-            // Not CheckIn<BoxSource>: BoxSource.Server is never stored (CandidateProjection derives it), so the column's values stay the phone's two.
             t.HasCheckConstraint("ck_scan_candidates_box_source", EnumColumns.CheckIn<BoxSource>("box_source"));
             t.HasCheckConstraint("ck_scan_candidates_resolution", EnumColumns.CheckIn<CandidateResolution>("resolution"));
             t.HasCheckConstraint("ck_scan_candidates_tier", EnumColumns.CheckIn<ScanTier>("tier"));

@@ -92,7 +92,7 @@ public sealed class ServerReadingsBoxesTests : IDisposable
         var reader = new BoxingReader(_clock);
         ShelfReaderOptions Settings(Action<ShelfReaderOptions>? tweak = null)
         {
-            var settings = new ShelfReaderOptions { Endpoint = "http://127.0.0.1:1", Model = "example-vl" };
+            var settings = new ShelfReaderOptions { Endpoint = "http://127.0.0.1:1", Model = "example-vl", BoxesTurn = true };
             tweak?.Invoke(settings);
             return settings;
         }

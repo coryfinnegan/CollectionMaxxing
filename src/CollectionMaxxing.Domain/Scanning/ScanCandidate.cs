@@ -20,9 +20,8 @@ public enum BoxSource
     Rect,
 
     /// <summary>
-    /// The box is the server reader's own, approximate: the app draws it softer than a phone box. Never stored: a row whose box came
-    /// from the reader has no stored source, and the contract shows this value for a server row that has a box and no stored source
-    /// (<c>CandidateProjection</c>), so no migration was needed. A box taken from a phone piece keeps that piece's source.
+    /// The box is the server reader's own, approximate: the app draws it softer than a phone box, and the settle never counts it as a placed
+    /// box (an exact one replaces it). A box taken from a phone piece keeps that piece's source.
     /// </summary>
     Server,
 }

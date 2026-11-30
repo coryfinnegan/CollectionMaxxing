@@ -109,7 +109,7 @@ public class ShelfReadBoxesTests(ApiFixture api) : ShelfReadTest(api)
         var landed = await EventuallyAsync(() => RowsAsync(sessionId), rows => rows.All(r => r.BoxX is not null));
 
         landed.Select(r => r.BoxX).ShouldBe([0.10, 0.40]);
-        landed.ShouldAllBe(r => r.BoxSource == null, "the reader's own box has no stored source");
+        landed.ShouldAllBe(r => r.BoxSource == BoxSource.Server, "the reader's own box is marked as the reader's");
         for (var i = 0; i < landed.Count; i++)
         {
             landed[i].ChangeSeq.ShouldBeGreaterThan(held[i].ChangeSeq, "the phone's change feed carries the new box");
@@ -190,11 +190,11 @@ public class ShelfReadBoxesTests(ApiFixture api) : ShelfReadTest(api)
         var row = (await EventuallyAsync(() => RowsAsync(sessionId), rows => rows.All(r => r.BoxX is not null))).Single();
 
         row.BoxX.ShouldBe(0.50);
-        row.BoxSource.ShouldBeNull();
+        row.BoxSource.ShouldBe(BoxSource.Server);
     }
 
     [Fact]
-    public async Task A_phone_piece_a_standing_row_holds_is_not_taken_the_row_gets_the_readers_own_box()
+    public async Task A_readers_box_over_a_place_a_standing_row_holds_gets_no_box_and_the_standing_row_is_unchanged()
     {
         await CatalogAsync(Harbor, ScanData.Upc(9960), ReleaseFormat.Paperback, WorkKind.Book, year: 1996);
         var (editor, sessionId) = await ArrangeAsync(Meadow);
@@ -203,17 +203,69 @@ public class ShelfReadBoxesTests(ApiFixture api) : ShelfReadTest(api)
         var phone = (await RowsAsync(sessionId, server: false)).Single();
         var accepted = await DecideAsync(editor, sessionId, phone.Id, new { decision = "accepted" });
         accepted.StatusCode.ShouldBe(HttpStatusCode.OK, await accepted.Content.ReadAsStringAsync());
-        ReaderFinds([Meadow], [new ShelfBox(0.28, 0.05, 0.08, 0.9)]); // centre 0.32: the accepted row's piece is right there
+        ReaderFinds([Meadow], [new ShelfBox(0.28, 0.05, 0.08, 0.9)]); // the accepted row's piece is right there
 
         await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
-        var rows = await EventuallyAsync(() => RowsAsync(sessionId), r => r.Count > 0 && r.All(x => x.BoxX is not null));
+        await EventuallyAsync(() => Task.FromResult(_locates), n => n > 0);
+        await SettledAsync();
 
-        var row = rows.Single();
-        row.BoxX.ShouldBe(0.28);
-        row.BoxSource.ShouldBeNull("the reader's own, approximate");
+        (await RowsAsync(sessionId)).Single().BoxX.ShouldBeNull("a standing row already lights that place");
         var kept = (await RowsAsync(sessionId, server: false)).Single();
         kept.BoxX.ShouldBe(phone.BoxX);
         kept.Decision.ShouldBe(CandidateDecision.Accepted);
+    }
+
+    [Fact]
+    public async Task One_spine_off_with_two_phone_pieces_in_the_readers_box_the_row_takes_the_readers_own_box_not_a_neighbours()
+    {
+        var (editor, sessionId) = await ArrangeAsync(Meadow);
+        using var _ = editor;
+        // Two free pieces side by side (centres 0.325 and 0.375); the reader's box covers both: the row cannot tell which spine it is.
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", PhoneBook("Zzyzx Qwerty Unknown", 0.30), PhoneBook("Xylo Quux Nothing", 0.35));
+        ReaderFinds([Meadow], [new ShelfBox(0.30, 0.05, 0.10, 0.9)]); // centre 0.35: 0.025 from both
+
+        await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
+        var row = (await EventuallyAsync(() => RowsAsync(sessionId), rows => rows.All(r => r.BoxX is not null))).Single();
+
+        row.BoxX.ShouldBe(0.30);
+        row.BoxSource.ShouldBe(BoxSource.Server);
+    }
+
+    [Fact]
+    public async Task A_piece_inside_the_readers_box_but_more_than_a_fiftieth_from_its_centre_is_not_lent()
+    {
+        var (editor, sessionId) = await ArrangeAsync(Meadow);
+        using var _ = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", PhoneBook("Zzyzx Qwerty Unknown", 0.30));
+        ReaderFinds([Meadow], [new ShelfBox(0.30, 0.05, 0.12, 0.9)]); // centre 0.36 against the piece's 0.325: 0.035, inside the box
+
+        await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
+        var row = (await EventuallyAsync(() => RowsAsync(sessionId), rows => rows.All(r => r.BoxX is not null))).Single();
+
+        row.BoxX.ShouldBe(0.30);
+        row.BoxSource.ShouldBe(BoxSource.Server);
+    }
+
+    [Fact]
+    public async Task Two_readers_boxes_over_one_piece_the_closest_takes_it_whatever_the_read_order_and_the_other_gets_no_box()
+    {
+        var (editor, sessionId) = await ArrangeAsync(Harbor, Meadow);
+        using var _ = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", PhoneBook("Zzyzx Qwerty Unknown", 0.30)); // centre 0.325
+        // Harbor (read first) is 0.005 off; Meadow (read second) is dead centre.
+        ReaderFinds([Harbor, Meadow], [new ShelfBox(0.27, 0.05, 0.10, 0.9), new ShelfBox(0.30, 0.05, 0.05, 0.9)]);
+
+        await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
+        var rows = await EventuallyAsync(() => RowsAsync(sessionId), r => r.Count == 2 && r.Any(x => x.BoxX is not null));
+        await SettledAsync();
+        rows = await RowsAsync(sessionId);
+
+        var piece = (await RowsAsync(sessionId, server: false)).Single();
+        rows.Count(r => r.BoxX is not null).ShouldBe(1);
+        var lit = rows.Single(r => r.BoxX is not null);
+        lit.BoxX.ShouldBe(piece.BoxX);
+        lit.BoxSource.ShouldBe(piece.BoxSource);
+        lit.IdempotencyKey!.EndsWith(":1", StringComparison.Ordinal).ShouldBeTrue("the second read is the closer one");
     }
 
     [Fact]
@@ -273,5 +325,101 @@ public class ShelfReadBoxesTests(ApiFixture api) : ShelfReadTest(api)
         var after = (await RowsAsync(sessionId)).Single();
         after.BoxX.ShouldBeNull();
         after.Decision.ShouldBe(CandidateDecision.Rejected);
+    }
+
+    /// <summary>Each call of the reader answers its own title with its own boxes turn, which says when it ran.</summary>
+    private void ReaderScript(List<string> events, params (string Title, ShelfBox Box)[] byCall)
+    {
+        Reader.Answer = call =>
+        {
+            lock (events)
+            {
+                events.Add($"read{call}");
+            }
+
+            return ScriptedReader.Found(byCall[call - 1].Title) with
+            {
+                Locate = _ =>
+                {
+                    lock (events)
+                    {
+                        events.Add($"locate{call}");
+                    }
+
+                    return Task.FromResult<IReadOnlyList<ShelfBox?>>([byCall[call - 1].Box]);
+                },
+            };
+        };
+    }
+
+    private static async Task<HttpResponseMessage> TwoReadsAsync(
+        HttpClient editor, Guid sessionId, Guid snap1, Guid snap2, TaskCompletionSource hold1)
+    {
+        var first = ReadShelfAsync(editor, sessionId, snap1);
+        await Task.Delay(300);
+        var second = ReadShelfAsync(editor, sessionId, snap2);
+        await Task.Delay(700); // the second request is queued behind the held first read
+        hold1.SetResult();
+        (await first).StatusCode.ShouldBe(HttpStatusCode.OK);
+        return await second;
+    }
+
+    [Fact]
+    public async Task A_waiting_read_is_served_before_a_pending_boxes_turn_and_the_boxes_still_land_afterwards()
+    {
+        var (editor, sessionId) = await ArrangeAsync(Harbor, Meadow);
+        using var _ = editor;
+        var snap1 = await IdentifyShelfSnapAsync(editor, sessionId);
+        var snap2 = await IdentifyShelfSnapAsync(editor, sessionId);
+        var events = new List<string>();
+        ReaderScript(events, (Harbor, new ShelfBox(0.10, 0.05, 0.06, 0.9)), (Meadow, new ShelfBox(0.40, 0.05, 0.06, 0.9)));
+        var hold1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Reader.Hold = (call, token) => call == 1 ? hold1.Task.WaitAsync(token) : Task.CompletedTask;
+
+        var second = await TwoReadsAsync(editor, sessionId, snap1, snap2, hold1);
+
+        second.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var landed = await EventuallyAsync(() => RowsAsync(sessionId), rows => rows.Count == 2 && rows.All(r => r.BoxX is not null));
+        landed.Select(r => r.BoxX).Order().ShouldBe([0.10, 0.40]);
+        lock (events)
+        {
+            events.IndexOf("read2").ShouldBeLessThan(events.IndexOf("locate1"), "the waiting read goes before the first snap's boxes turn: " + string.Join(",", events));
+        }
+    }
+
+    [Fact]
+    public async Task A_boxes_turn_that_cannot_start_within_the_limit_is_dropped_and_the_read_is_intact()
+    {
+        Settings["ShelfReader:BoxesWaitSeconds"] = "1";
+        var (editor, sessionId) = await ArrangeAsync(Harbor, Meadow);
+        using var _ = editor;
+        var snap1 = await IdentifyShelfSnapAsync(editor, sessionId);
+        var snap2 = await IdentifyShelfSnapAsync(editor, sessionId);
+        var events = new List<string>();
+        ReaderScript(events, (Harbor, new ShelfBox(0.10, 0.05, 0.06, 0.9)), (Meadow, new ShelfBox(0.40, 0.05, 0.06, 0.9)));
+        var hold1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hold2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Reader.Hold = (call, token) => call == 1 ? hold1.Task.WaitAsync(token) : call == 2 ? hold2.Task.WaitAsync(token) : Task.CompletedTask;
+
+        var first = ReadShelfAsync(editor, sessionId, snap1);
+        await Task.Delay(300);
+        var second = ReadShelfAsync(editor, sessionId, snap2);
+        await Task.Delay(700);
+        hold1.SetResult();
+        (await first).StatusCode.ShouldBe(HttpStatusCode.OK); // read 1 answers with its titles; read 2 now holds the reader
+        await Task.Delay(2500); // longer than the limit: the first snap's boxes turn has given up
+        hold2.SetResult();
+        (await second).StatusCode.ShouldBe(HttpStatusCode.OK);
+        await EventuallyAsync(() => RowsAsync(sessionId), rows => rows.Any(r => r.BoxX is not null));
+        await SettledAsync();
+
+        var rows = await RowsAsync(sessionId);
+        rows.Count.ShouldBe(2);
+        rows.Single(r => r.IdempotencyKey!.Contains(snap1.ToString("N"), StringComparison.Ordinal)).BoxX.ShouldBeNull("dropped: no boxes for the first snap");
+        rows.Single(r => r.IdempotencyKey!.Contains(snap2.ToString("N"), StringComparison.Ordinal)).BoxX.ShouldBe(0.40);
+        lock (events)
+        {
+            events.ShouldNotContain("locate1");
+        }
     }
 }

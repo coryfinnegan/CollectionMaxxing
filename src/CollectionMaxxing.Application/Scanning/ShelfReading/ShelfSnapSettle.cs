@@ -228,7 +228,14 @@ internal static class ShelfSnapSettle
     /// <summary>Whether a row that stands shows its read in the same place as <paramref name="box"/>: that box is not for lending, or two cards would light one spine.</summary>
     internal static bool HeldByAStandingRow(ReadBox box, IEnumerable<ReadBox> standing) => standing.Any(other => other.SamePlaceAs(box));
 
-    internal static ReadBox? BoxOf(ScanCandidate row) =>
+    /// <summary>
+    /// The row's exact box: the one a phone piece drew. The reader's own box (<see cref="BoxSource.Server"/>) is approximate, so it is no box here: it holds no
+    /// place, feeds no same-place test or copies rule, and an exact box that becomes available replaces it (<see cref="TakePlaceAsync"/>).
+    /// </summary>
+    internal static ReadBox? BoxOf(ScanCandidate row) => row.BoxSource == BoxSource.Server ? null : AnyBoxOf(row);
+
+    /// <summary>The row's box, exact or the reader's approximate one.</summary>
+    internal static ReadBox? AnyBoxOf(ScanCandidate row) =>
         row.BoxX is { } x && row.BoxY is { } y && row.BoxW is { } w && row.BoxH is { } h ? new ReadBox(x, y, w, h) : null;
 
     /// <summary>The trace step a search again leaves (<c>SearchForCandidate</c>).</summary>
@@ -425,7 +432,7 @@ internal static class ShelfSnapSettle
 
         foreach (var (serverRow, place) in settled.Places ?? new Dictionary<ScanCandidate, Place>())
         {
-            if (serverRow.BoxX is null && !IsSkipped(serverRow) && !skips.ContainsKey(serverRow.Id) && (place.BoxFrom is not null || place.SegmentId is not null))
+            if (BoxOf(serverRow) is null && !IsSkipped(serverRow) && !skips.ContainsKey(serverRow.Id) && (place.BoxFrom is not null || place.SegmentId is not null))
             {
                 // A box another server row that stands already holds is not lent again: two cards never light one spine.
                 var heldByAServerRow = place.BoxFrom is not null && BoxOf(place.BoxFrom) is { } box
@@ -588,7 +595,7 @@ internal static class ShelfSnapSettle
         }
 
         var entry = db.ScanCandidates.Entry(tracked);
-        if (tracked.BoxX is null && boxFrom?.BoxX is { } x && boxFrom.BoxY is { } y && boxFrom.BoxW is { } w && boxFrom.BoxH is { } h)
+        if (BoxOf(tracked) is null && boxFrom is not null && BoxOf(boxFrom) is not null && boxFrom.BoxX is { } x && boxFrom.BoxY is { } y && boxFrom.BoxW is { } w && boxFrom.BoxH is { } h)
         {
             // init-only: written through the entry, as identify writes them.
             entry.Property(c => c.BoxX).CurrentValue = x;

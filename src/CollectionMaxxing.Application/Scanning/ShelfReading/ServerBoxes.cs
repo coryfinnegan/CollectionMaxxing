@@ -9,18 +9,20 @@ namespace CollectionMaxxing.Application.Scanning.ShelfReading;
 /// <summary>
 /// The place rule for a box the reader's boxes turn found after the titles. A server row of the snap with no box of its own takes one:
 /// <list type="bullet">
-/// <item>a phone piece's box, when one in the same row has its centre within <see cref="CentreReach"/> of the photo's width of the reader's box's
-/// centre (and inside its height) and no row that stands holds that piece's place (<see cref="ShelfSnapSettle.HeldByAStandingRow"/>): the
-/// phone's lettering box is exact, so the row takes that piece's box, its source and, with none of its own, its segment;</item>
-/// <item>otherwise the reader's own box, with no stored source (the contract calls it <see cref="BoxSource.Server"/>: approximate).</item>
+/// <item>a phone piece's exact box (with its source and, with none of its own, its segment) only when the piece's centre is inside the reader's box, it is
+/// the only phone piece, held or free, whose centre is inside it, the two centres are at most <see cref="CentreReach"/> of the photo's width apart across,
+/// and no standing row holds the piece's place. The reader is about one spine off on a dense row, so anything looser lights the neighbour. Lending goes by
+/// distance, the closest pair first, and a piece lends once;</item>
+/// <item>otherwise the reader's own box, source <see cref="BoxSource.Server"/>, except when a standing row already holds that place
+/// (<see cref="ShelfSnapSettle.HeldByAStandingRow"/>): then the row gets no box.</item>
 /// </list>
-/// A row that already has a box keeps it; a row that is gone from the shelf (skipped by the server, or rejected by a person) is left alone; a row a
-/// person accepted or edited gets only its box. Nothing is ever removed, skipped or merged here: a raw server box is one spine off on a dense row.
+/// A row that already has a box keeps it; a row gone from the shelf (skipped by the server, or rejected by a person) is left alone; a row a person accepted
+/// or edited gets only its box. Nothing is removed, skipped or merged here. Only exact boxes hold a place: the reader's own box never does.
 /// </summary>
 internal static class ServerBoxes
 {
-    /// <summary>How far, as a share of the photo's width, a phone piece's centre may be from the reader's box's centre for the row to take the piece's box.</summary>
-    public const double CentreReach = 0.05;
+    /// <summary>The most, as a share of the photo's width, that a phone piece's centre may be from the reader's box's centre for the row to take the piece's box.</summary>
+    public const double CentreReach = 0.02;
 
     /// <summary>The idempotency key of the server row made for the n-th read (counting from 0) of a snap.</summary>
     public static string KeyOf(Guid snapId, int readIndex) => $"snap:{snapId:N}:server:{readIndex}";
@@ -36,64 +38,68 @@ internal static class ServerBoxes
             return 0;
         }
 
-        // Read fresh and untracked (the caller's context may still hold the rows as the read made them, before a person acted on any). A box given to
-        // one row in this call is kept in <given>, which the next row's check sees. Only a row that gains a box is loaded for writing.
+        // Read fresh and untracked (the caller's context may still hold the rows as the read made them, before a person acted on any). Only a row that gains
+        // a box is loaded for writing.
         var rows = await db.ScanCandidates.AsNoTracking()
             .Where(c => c.SessionId == sessionId && c.SnapId == snapId)
             .OrderBy(c => c.Seq)
             .ToListAsync(cancellationToken);
-        var given = new Dictionary<Guid, ReadBox>();
-        ReadBox? BoxNow(ScanCandidate c) => given.TryGetValue(c.Id, out var box) ? box : ShelfSnapSettle.BoxOf(c);
-
-        var phone = rows.Where(c => c.Source is CandidateSource.PictureText or CandidateSource.PictureAppleModel).Where(c => BoxNow(c) is not null).ToList();
         var keyed = rows.Where(c => c.Source == CandidateSource.PictureServerModel && c.IdempotencyKey is not null).ToDictionary(c => c.IdempotencyKey!, StringComparer.Ordinal);
-        var gained = 0;
-        foreach (var (index, box) in boxes.OrderBy(pair => pair.Key))
+        var eligible = boxes.OrderBy(pair => pair.Key)
+            .Where(pair => keyed.TryGetValue(KeyOf(snapId, pair.Key), out var row) && ShelfSnapSettle.AnyBoxOf(row) is null
+                && !ShelfSnapSettle.GoneFromTheShelf(row) && !ShelfSnapSettle.RejectedByAPerson(row))
+            .Select(pair => (Row: keyed[KeyOf(snapId, pair.Key)], Box: pair.Value))
+            .ToList();
+        if (eligible.Count == 0)
         {
-            if (!keyed.TryGetValue(KeyOf(snapId, index), out var row) || BoxNow(row) is not null
-                || ShelfSnapSettle.GoneFromTheShelf(row) || ShelfSnapSettle.RejectedByAPerson(row))
-            {
-                continue;
-            }
+            return 0;
+        }
 
-            var standing = rows.Where(other => !ShelfSnapSettle.GoneFromTheShelf(other) && !ShelfSnapSettle.RejectedByAPerson(other))
-                .Select(BoxNow).OfType<ReadBox>().ToList();
-            var piece = phone
-                .Where(p => BoxNow(p) is { } own && Reaches(box, own) && !ShelfSnapSettle.HeldByAStandingRow(own, standing))
-                .OrderBy(p => Math.Abs(CentreOf(BoxNow(p)!.Value) - box.CentreX))
-                .FirstOrDefault();
+        // What stands with an exact box, and the phone's pieces; a lent piece's box then stands on the row that took it.
+        var exact = rows.Where(c => !ShelfSnapSettle.GoneFromTheShelf(c) && !ShelfSnapSettle.RejectedByAPerson(c)).Select(ShelfSnapSettle.BoxOf).OfType<ReadBox>().ToList();
+        var pieces = rows.Where(c => c.Source is CandidateSource.PictureText or CandidateSource.PictureAppleModel).Where(c => ShelfSnapSettle.BoxOf(c) is not null).ToList();
 
-            if (await db.ScanCandidates.FirstOrDefaultAsync(c => c.Id == row.Id, cancellationToken) is not { } tracked)
+        var lends = new List<(double Distance, int Order, ScanCandidate Row, ScanCandidate Piece)>();
+        for (var order = 0; order < eligible.Count; order++)
+        {
+            var inside = pieces.Where(p => Inside(eligible[order].Box, ShelfSnapSettle.BoxOf(p)!.Value)).ToList();
+            if (inside.Count == 1)
             {
-                continue;
-            }
-
-            var entry = db.ScanCandidates.Entry(tracked);
-            await entry.ReloadAsync(cancellationToken); // the caller's context may hold the row as the read made it
-            if (piece is { BoxX: { } x, BoxY: { } y, BoxW: { } w, BoxH: { } h })
-            {
-                entry.Property(c => c.BoxX).CurrentValue = x;
-                entry.Property(c => c.BoxY).CurrentValue = y;
-                entry.Property(c => c.BoxW).CurrentValue = w;
-                entry.Property(c => c.BoxH).CurrentValue = h;
-                entry.Property(c => c.BoxSource).CurrentValue = piece.BoxSource;
-                if (tracked.SegmentId is null && piece.SegmentId is not null)
+                var distance = Math.Abs(CentreOf(ShelfSnapSettle.BoxOf(inside[0])!.Value) - eligible[order].Box.CentreX);
+                if (distance <= CentreReach + 1e-9)
                 {
-                    entry.Property(c => c.SegmentId).CurrentValue = piece.SegmentId;
+                    lends.Add((distance, order, eligible[order].Row, inside[0]));
                 }
-
-                given[row.Id] = new ReadBox(x, y, w, h);
             }
-            else
+        }
+
+        var gained = 0;
+        var done = new HashSet<Guid>();
+        var lent = new HashSet<Guid>();
+        foreach (var (_, _, row, piece) in lends.OrderBy(l => l.Distance).ThenBy(l => l.Order))
+        {
+            var place = ShelfSnapSettle.BoxOf(piece)!.Value;
+            if (lent.Contains(piece.Id) || ShelfSnapSettle.HeldByAStandingRow(place, exact))
             {
-                entry.Property(c => c.BoxX).CurrentValue = box.X;
-                entry.Property(c => c.BoxY).CurrentValue = box.Y;
-                entry.Property(c => c.BoxW).CurrentValue = box.Width;
-                entry.Property(c => c.BoxH).CurrentValue = box.Height;
-                // no stored source: the contract derives "server" (CandidateProjection)
-                given[row.Id] = new ReadBox(box.X, box.Y, box.Width, box.Height);
+                continue;
             }
 
+            await WriteAsync(db, row.Id, place, piece.BoxSource, piece.SegmentId, cancellationToken);
+            exact.Add(place); // the row that took it stands there now
+            lent.Add(piece.Id);
+            done.Add(row.Id);
+            gained++;
+        }
+
+        foreach (var (row, box) in eligible.Where(e => !done.Contains(e.Row.Id)))
+        {
+            var own = new ReadBox(box.X, box.Y, box.Width, box.Height);
+            if (ShelfSnapSettle.HeldByAStandingRow(own, exact))
+            {
+                continue; // a standing row already lights this place
+            }
+
+            await WriteAsync(db, row.Id, own, BoxSource.Server, null, cancellationToken);
             gained++;
         }
 
@@ -105,9 +111,29 @@ internal static class ServerBoxes
         return gained;
     }
 
-    /// <summary>Whether the phone piece is in the reader's box's row and column: its centre is within <see cref="CentreReach"/> of the box's centre across, and inside the box's height.</summary>
-    private static bool Reaches(ShelfBox server, ReadBox piece) =>
-        Math.Abs(CentreOf(piece) - server.CentreX) <= CentreReach
+    private static async Task WriteAsync(IAppDbContext db, Guid rowId, ReadBox box, BoxSource? source, string? segmentId, CancellationToken cancellationToken)
+    {
+        if (await db.ScanCandidates.FirstOrDefaultAsync(c => c.Id == rowId, cancellationToken) is not { } tracked)
+        {
+            return;
+        }
+
+        var entry = db.ScanCandidates.Entry(tracked);
+        await entry.ReloadAsync(cancellationToken); // the caller's context may hold the row as the read made it
+        entry.Property(c => c.BoxX).CurrentValue = box.X;
+        entry.Property(c => c.BoxY).CurrentValue = box.Y;
+        entry.Property(c => c.BoxW).CurrentValue = box.Width;
+        entry.Property(c => c.BoxH).CurrentValue = box.Height;
+        entry.Property(c => c.BoxSource).CurrentValue = source;
+        if (tracked.SegmentId is null && segmentId is not null)
+        {
+            entry.Property(c => c.SegmentId).CurrentValue = segmentId;
+        }
+    }
+
+    /// <summary>Whether the phone piece's centre is inside the reader's box.</summary>
+    private static bool Inside(ShelfBox server, ReadBox piece) =>
+        CentreOf(piece) >= server.X && CentreOf(piece) <= server.X + server.Width
         && piece.Y + (piece.Height / 2) >= server.Y && piece.Y + (piece.Height / 2) <= server.Y + server.Height;
 
     private static double CentreOf(ReadBox box) => box.X + (box.Width / 2);

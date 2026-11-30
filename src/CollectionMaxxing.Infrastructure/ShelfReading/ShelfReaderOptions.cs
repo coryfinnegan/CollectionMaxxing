@@ -40,9 +40,10 @@ public sealed class ShelfReaderOptions
 
     /// <summary>
     /// After the titles are read, ask the model once more where each listed title is (a third turn after the second look), so a card can light its spine. A
-    /// boxes turn that fails, times out or is nonsense gives no boxes and never fails the read.
+    /// boxes turn that fails, times out or is nonsense gives no boxes and never fails the read. Off by default: the server deploys before the app, and
+    /// the app that is out draws an approximate box like an exact one; it is switched on (here, by changing the default) once the app's softer style has shipped.
     /// </summary>
-    public bool BoxesTurn { get; set; } = true;
+    public bool BoxesTurn { get; set; }
 
     /// <summary>The token cap of the boxes turn: about 43 tokens an item, so a 45-spine shelf needs about 2000.</summary>
     public int BoxesMaxTokens { get; set; } = 2500;

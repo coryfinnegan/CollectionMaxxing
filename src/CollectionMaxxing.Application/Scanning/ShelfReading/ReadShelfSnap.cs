@@ -129,7 +129,6 @@ public static class ReadShelfSnap
             // gives up when the phone goes away; a read the reader has started is finished (#873).
             ShelfReadResult read;
             IDisposable? turn;
-            BoxesRun? boxes = null;
             using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, dropped))
             {
                 turn = await gate.EnterAsync(waiting.Token);
@@ -156,20 +155,12 @@ public static class ReadShelfSnap
                 }
 
                 read = await reader.ReadAsync(still, cancellationToken);
-                if (read is { Status: ShelfReadStatus.Ok, Locate: { } locate })
-                {
-                    // Titles first: the boxes turn starts at once, holding the reader's turn, while the titles are grounded and answered; it is
-                    // applied afterwards. Its turn is given back by BoxesRun, however this read ends.
-                    boxes = new BoxesRun(locate, turn, cancellationToken);
-                    turn = null;
-                }
             }
             finally
             {
-                turn?.Dispose();
+                turn.Dispose(); // reads go first: the reader is free again the moment the titles are read
             }
 
-            try
             {
                 if (read.Status == ShelfReadStatus.Off)
                 {
@@ -183,18 +174,12 @@ public static class ReadShelfSnap
 
                 _keptHere = false;
                 var answered = await KeepAsync(session, snap, read.Items, userId, cancellationToken);
-                if (answered.IsSuccess && _keptHere && boxes is not null)
+                if (answered.IsSuccess && _keptHere && read.Locate is { } locate)
                 {
-                    var running = boxes;
-                    boxes = null; // the answer's continuation owns it now
-                    return answered.Value with { BoxesAfterwards = token => ApplyBoxesAsync(session, snap, read.Items, running, token) };
+                    return answered.Value with { BoxesAfterwards = token => LocateAndApplyAsync(session, snap, read.Items, locate, token) };
                 }
 
                 return answered;
-            }
-            finally
-            {
-                boxes?.Dispose();
             }
         }
 
@@ -202,53 +187,38 @@ public static class ReadShelfSnap
         private bool _keptHere;
 
         /// <summary>
-        /// The boxes turn, started: its task, and the reader's turn it holds until it is disposed. Disposing stops a turn still running (the read ended
-        /// some other way, or the API is stopping) and gives the reader's turn back once the reader has let go of the card.
+        /// Runs the boxes turn after the read's answer is out, then gives the snap's server rows their boxes (<see cref="ServerBoxes"/>), in the session's lock.
+        /// The turn takes the reader only when it is idle and no read waits (<see cref="ShelfReadGate.WaitWhenIdleAsync"/>), so a read always goes first; one that
+        /// cannot start within <see cref="ShelfReadGate.BoxesWait"/> is dropped. The reader is given back the moment the turn's HTTP call ends, before any
+        /// database work. Never fails the read: a dropped or empty turn, a session closed or cleaned up since, or any failure leaves the rows as they are. Only the
+        /// API stopping cancels it.
         /// </summary>
-        private sealed class BoxesRun : IDisposable
-        {
-            private readonly IDisposable _turn;
-            private readonly CancellationTokenSource _stop;
-            private int _disposed;
-
-            public BoxesRun(Func<CancellationToken, Task<IReadOnlyList<ShelfBox?>>> locate, IDisposable turn, CancellationToken stopping)
-            {
-                _turn = turn;
-                _stop = CancellationTokenSource.CreateLinkedTokenSource(stopping);
-                Boxes = Task.Run(() => locate(_stop.Token), CancellationToken.None);
-            }
-
-            public Task<IReadOnlyList<ShelfBox?>> Boxes { get; }
-
-            public void Dispose()
-            {
-                if (Interlocked.Exchange(ref _disposed, 1) != 0)
-                {
-                    return;
-                }
-
-                _stop.Cancel();
-                _ = Boxes.ContinueWith(
-                    _ =>
-                    {
-                        _turn.Dispose();
-                        _stop.Dispose();
-                    },
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
-            }
-        }
-
-        /// <summary>
-        /// Waits for the boxes turn and gives the snap's server rows their boxes (<see cref="ServerBoxes"/>), in the session's lock. Never fails the read:
-        /// a turn that ended without boxes, a session closed or cleaned up since, or any failure leaves the rows as they are. Only the API stopping cancels it.
-        /// </summary>
-        private async Task ApplyBoxesAsync(ScanSession session, ScanSnap snap, IReadOnlyList<ShelfReadItem> found, BoxesRun run, CancellationToken stopping)
+        private async Task LocateAndApplyAsync(
+            ScanSession session, ScanSnap snap, IReadOnlyList<ShelfReadItem> found, Func<CancellationToken, Task<IReadOnlyList<ShelfBox?>>> locate, CancellationToken stopping)
         {
             try
             {
-                var boxes = await run.Boxes.WaitAsync(stopping);
+                IReadOnlyList<ShelfBox?> boxes;
+                using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(stopping))
+                {
+                    waiting.CancelAfter(gate.BoxesWait);
+                    IDisposable turn;
+                    try
+                    {
+                        turn = await gate.WaitWhenIdleAsync(waiting.Token);
+                    }
+                    catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
+                    {
+                        logger.LogInformation("The boxes turn could not start in time; the rows keep no boxes.");
+                        return;
+                    }
+
+                    using (turn)
+                    {
+                        boxes = await locate(stopping);
+                    }
+                }
+
                 var byRead = new Dictionary<int, ShelfBox>();
                 var readIndex = 0;
                 for (var i = 0; i < found.Count && readIndex < MaxItems; i++)
@@ -297,10 +267,6 @@ public static class ReadShelfSnap
 #pragma warning restore CA1031
             {
                 logger.LogWarning("Putting the reader's boxes on the rows failed ({Failure}); the rows have none.", exception.GetType().Name);
-            }
-            finally
-            {
-                run.Dispose();
             }
         }
 
