@@ -9,8 +9,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { CandidateDto, LocationDto } from '@/api/generated/models';
 import { listPlatforms } from '@/api/generated/catalog/catalog';
 import { breadcrumb } from '@/features/item/breadcrumb';
-import { formatsLikeRelease } from '@/features/item/formatsByKind';
-import { conditionLabels, conditions, formatLabels } from '@/features/library/labels';
+import { conditionLabels, conditions, formatLabels, formats } from '@/features/library/labels';
 import { flattenTree } from '@/features/locations/tree';
 import { Button, Chip, ListRow, Sheet, Text, TextField } from '@/ui';
 import { UNKNOWN_ITEM, unresolvedTitleOf } from './grouping';
@@ -124,7 +123,7 @@ export function EditionFields({ c, title, review }: { c: CandidateDto; title: st
     <View style={styles.stack}>
       <Text variant="label">Format</Text>
       <View style={styles.chips}>
-        {formatsLikeRelease({ format: currentFormat ?? 'unknown', platform: currentPlatform }).map((f) => (
+        {formats.map((f) => (
           <Chip key={f} label={formatLabels[f]} accessibilityLabel={`Format for ${title}: ${formatLabels[f]}`} selected={currentFormat === f} onPress={() => void review.edit(c, { format: f })} />
         ))}
       </View>

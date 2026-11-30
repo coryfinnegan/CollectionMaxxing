@@ -28,6 +28,7 @@ import { breadcrumb } from './breadcrumb';
 import { headerThemeFromCover } from './coverColor';
 import { DeleteSheet, LendSheet, MoreSheet } from './ItemSheets';
 import { movesFor, patchFor, restoreOf, STATUS_MOVES, type StatusMoveName } from './statusMoves';
+import { SavedNote } from './SavedNote';
 import { UndoSnackbar } from './UndoSnackbar';
 import { useCoverAccent } from './useCoverAccent';
 import { useItemDetail, useItemMutations, useUndoStore } from './useItem';
@@ -281,6 +282,7 @@ function Detail({ libraryId, id }: { libraryId: string; id: string }) {
       {canEdit && menu === 'delete' ? <DeleteSheet title={title} busy={remove.isPending} onDelete={del} onKeep={() => setMenu(null)} /> : null}
 
       {done ? <Snackbar message={done.message} actionLabel={done.etag ? 'Undo' : undefined} onAction={undoMove} /> : null}
+      <SavedNote id={id} />
       <UndoSnackbar />
     </Screen>
   );

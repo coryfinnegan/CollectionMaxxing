@@ -21,11 +21,11 @@ import { friendlyError } from '@/lib/problem';
 import { spacing } from '@/theme/tokens';
 import { Button, Card, Chip, EmptyState, ListRow, LoadingState, Screen, Sheet, Text, TextField } from '@/ui';
 import { breadcrumb } from './breadcrumb';
-import { buildRematch, EDITION_MAX, editionFromRelease, editionProblem, otherCopiesNote, type EditionForm } from './edition';
+import { buildRematch, EDITION_MAX, editionFromRelease, editionProblem, otherCopiesNote, PARTIAL_SAVE, type EditionForm } from './edition';
 import { buildPatch, formFromItem, isEmptyPatch, isValidDate, lentToMissing, type ItemForm } from './etag';
 import { formatsForKind } from './formatsByKind';
 import { StatusChips } from './StatusChips';
-import { useItemDetail, useItemMutations } from './useItem';
+import { useItemDetail, useItemMutations, useSavedNote } from './useItem';
 
 /** `startAs` opens the form with that status already chosen: Lend… on the item screen opens it as Lent out, ready for a name. */
 export function ItemEditScreen({ id, startAs }: { id: string; startAs?: ItemStatus }) {
@@ -94,7 +94,7 @@ function EditForm({ libraryId, id, detail, etag, refetch, startAs }: FormProps) 
   });
   const [edition, setEdition] = useState<EditionForm>(snapshot.edition);
   const [editionError, setEditionError] = useState<string | null>(null);
-  const [otherNote, setOtherNote] = useState<string | null>(null);
+  const setSavedNote = useSavedNote((s) => s.setNote);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<ItemForm>(() => ({ ...formFromItem(snapshot.item), ...(startAs ? { status: startAs } : {}) }));
   const [picking, setPicking] = useState(false);
@@ -125,7 +125,6 @@ function EditForm({ libraryId, id, detail, etag, refetch, startAs }: FormProps) 
       return;
     }
     setEditionError(null);
-    setOtherNote(null);
     // Nothing changed, so there is nothing that could write over anyone else's version.
     if (isEmptyPatch(patch) && Object.keys(rematchBody).length === 0) {
       leave();
@@ -140,6 +139,7 @@ function EditForm({ libraryId, id, detail, etag, refetch, startAs }: FormProps) 
     let item = snapshot.item;
     let current = snapshot.etag;
     let others: number | null | undefined;
+    let rematchDone = false;
     const saved: EditionForm = { ...edition, edition: edition.edition.trim() };
     try {
       if (Object.keys(rematchBody).length > 0) {
@@ -147,6 +147,7 @@ function EditForm({ libraryId, id, detail, etag, refetch, startAs }: FormProps) 
         item = answer.item;
         current = answer.etag;
         others = answer.item.otherCopiesOnRelease;
+        rematchDone = true;
         // The rematch is done: a retry after a failed PATCH must not send it again.
         setSnapshot({ item, etag: current, edition: saved });
       }
@@ -157,17 +158,16 @@ function EditForm({ libraryId, id, detail, etag, refetch, startAs }: FormProps) 
           current = answer.headers.get('etag') ?? current;
         }
       }
-      const note = otherCopiesNote(others, edition.format);
-      if (note) {
-        // Stay, so the note can be read; the form is now measured against what was saved.
-        setSnapshot({ item, etag: current, edition: saved });
-        setOtherNote(note);
-      } else {
-        leave();
-      }
+      // The item view says it, since the form closes like after every other save.
+      const note = otherCopiesNote(others, edition.format, saved.edition);
+      if (note) setSavedNote({ itemId: id, message: note });
+      leave();
     } catch (e) {
       if (e instanceof ApiError && e.status === 412) setConflict(true);
-      else setError((e instanceof ApiError ? editionProblem(e.problem.code) : null) ?? friendlyError(e));
+      if (rematchDone) setError(PARTIAL_SAVE);
+      else if (!(e instanceof ApiError && e.status === 412)) {
+        setError((e instanceof ApiError ? editionProblem(e.problem.code) : null) ?? friendlyError(e));
+      }
     } finally {
       setSaving(false);
     }
@@ -187,7 +187,6 @@ function EditForm({ libraryId, id, detail, etag, refetch, startAs }: FormProps) 
     setForm(formFromItem(fresh.data.item));
     setEdition(freshEdition);
     setEditionError(null);
-    setOtherNote(null);
     setError(null);
     setConflict(false);
   };
@@ -204,11 +203,13 @@ function EditForm({ libraryId, id, detail, etag, refetch, startAs }: FormProps) 
         </Card>
       ) : null}
 
-      <Group label="Format">
-        {formatsForKind(detail.work.kind).map((f: ReleaseFormat) => (
-          <Chip key={f} label={formatLabels[f]} accessibilityLabel={`Format ${formatLabels[f]}`} selected={edition.format === f} onPress={() => setEdition((e) => ({ ...e, format: f }))} />
-        ))}
-      </Group>
+      {formatsForKind(detail.work.kind).length > 0 ? (
+        <Group label="Format">
+          {formatsForKind(detail.work.kind).map((f: ReleaseFormat) => (
+            <Chip key={f} label={formatLabels[f]} accessibilityLabel={`Format ${formatLabels[f]}`} selected={edition.format === f} onPress={() => setEdition((e) => ({ ...e, format: f }))} />
+          ))}
+        </Group>
+      ) : null}
       {detail.work.kind === 'game' && (platforms.data ?? []).length > 0 ? (
         <Group label="Platform">
           {(platforms.data ?? []).map((p) => (
@@ -216,12 +217,7 @@ function EditForm({ libraryId, id, detail, etag, refetch, startAs }: FormProps) 
           ))}
         </Group>
       ) : null}
-      <TextField label="Edition" value={edition.edition} onChangeText={(v) => setEdition((e) => ({ ...e, edition: v }))} placeholder="Collector's edition" error={editionError} />
-      {otherNote ? (
-        <Text variant="caption" tone="muted">
-          {otherNote}
-        </Text>
-      ) : null}
+      <TextField label="Edition" value={edition.edition} onChangeText={(v) => setEdition((e) => ({ ...e, edition: v }))} placeholder="For example, Steelbook" error={editionError} />
 
       <Group label="Status">
         <StatusChips value={form.status} onChange={(s) => set('status', s)} />
@@ -290,7 +286,7 @@ function EditForm({ libraryId, id, detail, etag, refetch, startAs }: FormProps) 
 
       <View style={{ flexDirection: 'row', gap: spacing.sm }}>
         <Button label="Save changes" haptic="commit" onPress={save} busy={saving} />
-        <Button label={otherNote ? 'Done' : 'Cancel'} variant="secondary" onPress={leave} />
+        <Button label="Cancel" variant="secondary" onPress={leave} />
       </View>
     </Screen>
   );

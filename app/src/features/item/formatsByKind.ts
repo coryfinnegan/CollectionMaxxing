@@ -22,14 +22,3 @@ export const formatFitsKind = (format: ReleaseFormat, kind: WorkKind): boolean =
 
 /** The formats that fit a kind, in the order the format list gives them. */
 export const formatsForKind = (kind: WorkKind): ReleaseFormat[] => formats.filter((f) => formatFitsKind(f, kind));
-
-/**
- * The same filter for a scanned row, which carries no kind: the family of its current format, a game when it has a
- * platform, and every real format when nothing says (a read the catalog could not place).
- */
-export function formatsLikeRelease(release: { format: ReleaseFormat; platform: string | null }): ReleaseFormat[] {
-  const family = [BOOK_FORMATS, VIDEO_FORMATS, GAME_FORMATS].find((f) => f.includes(release.format));
-  if (family) return formats.filter((f) => family.includes(f));
-  if (release.platform) return formats.filter((f) => GAME_FORMATS.includes(f));
-  return formats.filter((f) => [...BOOK_FORMATS, ...VIDEO_FORMATS, ...GAME_FORMATS].includes(f));
-}

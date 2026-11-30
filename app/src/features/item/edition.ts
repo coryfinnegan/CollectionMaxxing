@@ -43,8 +43,15 @@ export function editionProblem(code: string | null | undefined): string | null {
   }
 }
 
-/** "You already have 1 on Blu-ray." for the other copies the library holds on the edition the item moved to; null when there are none. */
-export function otherCopiesNote(count: number | null | undefined, format: ReleaseFormat): string | null {
+/**
+ * "Saved. You already have 1 on Blu-ray, Steelbook." for the other copies the library holds on the edition the item moved to
+ * (the edition is named when there is one, so an edition-only change is not vague); null when there are none.
+ */
+export function otherCopiesNote(count: number | null | undefined, format: ReleaseFormat, edition: string): string | null {
   if (!count || count < 1) return null;
-  return `You already have ${count} on ${formatLabels[format]}.`;
+  const name = edition.trim();
+  return `Saved. You already have ${count} on ${formatLabels[format]}${name ? `, ${name}` : ''}.`;
 }
+
+/** The sentence for a PATCH that failed after the rematch had already been saved. */
+export const PARTIAL_SAVE = "Your format and edition changes were saved, but the rest was not. Try saving again.";

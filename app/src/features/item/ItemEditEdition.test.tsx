@@ -7,6 +7,7 @@ import { server } from '@/mocks/server';
 import { renderWithProviders } from '@/test/render';
 import { ItemDetailScreen } from './ItemDetailScreen';
 import { ItemEditScreen } from './ItemEditScreen';
+import { useSavedNote } from './useItem';
 
 const mockRouter = { push: jest.fn(), back: jest.fn(), replace: jest.fn(), canGoBack: jest.fn(() => true) };
 jest.mock('expo-router', () => ({
@@ -31,6 +32,7 @@ const problem = ({ status, code }: { status: number; code?: string }) =>
 
 beforeEach(() => {
   resetItems();
+  useSavedNote.setState({ note: null });
   calls = [];
   pending = [];
   refuse = null;
@@ -215,18 +217,28 @@ describe('saving the Edition group', () => {
     expect(mockRouter.back).not.toHaveBeenCalled();
   });
 
-  it('says what the library already holds, and stays open to show it', async () => {
+  it('closes like any save, and the item view says it was saved and what the library already holds', async () => {
     otherCopies = 1;
     await open();
     await press('Format Blu-ray');
     await press('Save changes');
-
-    expect(await screen.findByText('You already have 1 on Blu-ray.')).toBeTruthy();
-    expect(mockRouter.back).not.toHaveBeenCalled();
-    // Nothing was merged: one rematch, and the form is now measured against the saved edition.
+    await waitFor(() => expect(mockRouter.back).toHaveBeenCalled());
+    // Nothing was merged: one rematch.
     expect((await sent()).map((c) => c.method)).toEqual(['rematch']);
-    await press('Done');
-    expect(mockRouter.back).toHaveBeenCalled();
+
+    await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
+    expect(await screen.findByText('Saved. You already have 1 on Blu-ray.')).toBeTruthy();
+  });
+
+  it('names the edition in that note, with the right count', async () => {
+    otherCopies = 2;
+    await open();
+    await fireEvent.changeText(screen.getByLabelText('Edition'), 'Steelbook');
+    await press('Save changes');
+    await waitFor(() => expect(mockRouter.back).toHaveBeenCalled());
+
+    await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
+    expect(await screen.findByText('Saved. You already have 2 on DVD, Steelbook.')).toBeTruthy();
   });
 
   it('says nothing about other copies when there are none', async () => {
@@ -235,6 +247,45 @@ describe('saving the Edition group', () => {
     await press('Format Blu-ray');
     await press('Save changes');
     await waitFor(() => expect(mockRouter.back).toHaveBeenCalled());
+    await renderWithProviders(<ItemDetailScreen id={MATRIX} />);
+    await screen.findByText('The Matrix');
     expect(screen.queryByText(/You already have/)).toBeNull();
+  });
+
+  it('refuses an edition of 201 characters in the app, sending nothing, and sends 200', async () => {
+    await open();
+    await fireEvent.changeText(screen.getByLabelText('Edition'), 'x'.repeat(201));
+    await press('Save changes');
+    expect(await screen.findByText('Keep the edition to 200 characters or fewer.')).toBeTruthy();
+    expect(await sent()).toEqual([]);
+    expect(mockRouter.back).not.toHaveBeenCalled();
+
+    await fireEvent.changeText(screen.getByLabelText('Edition'), 'x'.repeat(200));
+    await press('Save changes');
+    await waitFor(() => expect(mockRouter.back).toHaveBeenCalled());
+    expect(await sent()).toEqual([{ method: 'rematch', ifMatch: '"v1"', body: { edition: 'x'.repeat(200) } }]);
+  });
+
+  it('says the format was saved and the rest was not, when the PATCH fails after the rematch', async () => {
+    server.use(http.patch(/\/items\/[^/]+$/, () => problem({ status: 500 })));
+    await open();
+    await press('Format Blu-ray');
+    await fireEvent.changeText(screen.getByLabelText('Notes'), 'Not saved');
+    await press('Save changes');
+
+    expect(await screen.findByText('Your format and edition changes were saved, but the rest was not. Try saving again.')).toBeTruthy();
+    expect(mockRouter.back).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue('Not saved')).toBeTruthy();
+    // A retry sends only the PATCH.
+    await press('Save changes');
+    await waitFor(() => expect(calls.filter((c) => c.method === 'patch')).toHaveLength(2));
+    expect(calls.filter((c) => c.method === 'rematch')).toHaveLength(1);
+  });
+
+  it('shows no Format label for a kind with no formats', async () => {
+    entry().work.kind = 'other';
+    await open();
+    expect(screen.queryByText('Format')).toBeNull();
+    expect(screen.getByLabelText('Edition')).toBeTruthy();
   });
 });

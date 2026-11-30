@@ -87,3 +87,14 @@ export const useUndoStore = create<UndoState>((set) => ({
   deleted: null,
   setDeleted: (deleted) => set({ deleted }),
 }));
+
+/** What a save on the edit screen leaves for the item view to say: "Saved. You already have 1 on Blu-ray." */
+type SavedNoteState = {
+  note: { itemId: string; message: string } | null;
+  setNote: (note: SavedNoteState['note']) => void;
+};
+
+export const useSavedNote = create<SavedNoteState>((set) => ({
+  note: null,
+  setNote: (note) => set({ note }),
+}));

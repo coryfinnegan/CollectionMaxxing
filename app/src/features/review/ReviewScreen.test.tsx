@@ -652,25 +652,13 @@ describe('Review screen', () => {
       expect((await screen.findAllByText(/Nintendo 64 · 1990/)).length).toBeGreaterThan(0);
     });
 
-    it('offers a game only game formats', async () => {
-      seed([mario()]);
-      await open();
-      await press('1 item ready. Show it');
-      await press('Details for Super Mario 64');
-      expect(screen.getByLabelText('Format for Super Mario 64: Cartridge')).toBeTruthy();
-      expect(screen.getByLabelText('Format for Super Mario 64: Game card')).toBeTruthy();
-      expect(screen.queryByLabelText('Format for Super Mario 64: DVD')).toBeNull();
-      expect(screen.queryByLabelText('Format for Super Mario 64: Paperback')).toBeNull();
-    });
-
-    it('offers a book only book formats', async () => {
+    it('lets a row read as a paperback be changed to VHS: every format stays on offer', async () => {
       seed([candidate({ release: release(1, 'Dune', { format: 'paperback', year: 1990 }) })]);
       await open();
       await press('1 item ready. Show it');
       await press('Details for Dune');
-      expect(screen.getByLabelText('Format for Dune: Hardcover')).toBeTruthy();
-      expect(screen.queryByLabelText('Format for Dune: Cartridge')).toBeNull();
-      expect(screen.queryByLabelText('Format for Dune: Blu-ray')).toBeNull();
+      await press('Format for Dune: VHS');
+      await waitFor(() => expect(scanMock.sessions.get(SESSION)!.candidates[0]!.edits?.format).toBe('vhs'));
     });
 
     it('sends the edited format', async () => {
