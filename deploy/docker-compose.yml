@@ -134,6 +134,10 @@ services:
       # empty otherwise; it is never set in .env. Empty = off, and the API behaves exactly as without a reader.
       ShelfReader__Endpoint: ${CM_SHELF_READER_ENDPOINT:-}
       ShelfReader__Model: Qwen3VL-8B-Instruct-Q4_K_M.gguf
+      # After the titles are read and answered, ask the reader where each spine is (#900). Off in code; on here now
+      # that the app draws such a place softly ("About here", #924). Costs about half a second of reader time per
+      # item, after the answer, when no read waits. Remove the line to switch it off.
+      ShelfReader__BoxesTurn: "true"
     volumes:
       - files:/data/files
       - ${CM_SECRETS_DIR:?set in .env}:/secrets

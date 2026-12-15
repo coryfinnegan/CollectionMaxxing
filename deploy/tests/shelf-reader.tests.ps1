@@ -144,6 +144,12 @@ Test-Case 'shelf reader compose: the api endpoint is empty unless the deployer s
     Assert-Equal $script:ReaderUrl "$($on.services.api.environment.ShelfReader__Endpoint)"
 }
 
+Test-Case 'shelf reader compose: the api asks the reader where each spine is (#900)' {
+    # The boxes turn is off in code and switched on here, for the PC only: the app that draws an approximate place softly (#924) has shipped.
+    $config = Get-RealComposeConfig
+    Assert-Equal 'true' "$($config.services.api.environment.ShelfReader__BoxesTurn)"
+}
+
 Test-Case 'shelf reader guard: the guard accepts the shelf-reader service as written' {
     $config = Get-RealComposeConfig -Profiles @('gpu')
     $problems = @(Test-CmConfig -EnvMap $script:LastRealComposeEnv -ComposeConfig $config -ComposeFile $script:LastRealComposeFile)
