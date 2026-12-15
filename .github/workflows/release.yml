@@ -129,6 +129,9 @@ jobs:
             org.opencontainers.image.created=${{ github.event.head_commit.timestamp }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          # The api image's libc stage downloads Ubuntu's current libc6 (deploy/docker/patch-libc6.sh). A cached copy of
+          # that layer would keep an old download for as long as neither base image changes, so it is never cached.
+          no-cache-filters: ${{ matrix.image == 'api' && 'libc' || '' }}
 
       - name: Attest the build (this is what the deployer checks)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

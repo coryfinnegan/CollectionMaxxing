@@ -15,7 +15,7 @@
 # When the base is already current the overlay is empty and the image is the base, untouched.
 #
 # It stops the build, loudly, if the base lists no libc6, if Ubuntu's package is a different upstream version (this
-# only ever applies a patch release), or if the patched library cannot run a program.
+# only ever applies a patch release), or if a program run with the patched loader does not load the patched library.
 set -eu
 
 base=$1
@@ -59,11 +59,15 @@ done < files
 libc=$(ls "$out"/usr/lib/*/libc.so.6 2>/dev/null | head -n 1)
 loader=$(ls "$out"/usr/lib/*/ld-linux-*.so.* 2>/dev/null | head -n 1)
 [ -n "$libc" ] && [ -n "$loader" ] || die "the overlay has no libc.so.6 or no loader ($copied files copied)"
+# Run a program with the patched loader and library, and check that the patched libc.so.6 is the one that loads
+# (the loader would otherwise fall back, silently, to this build container's own).
 "$loader" --library-path "$(dirname "$libc")" /bin/true || die "the patched library cannot run a program"
+"$loader" --library-path "$(dirname "$libc")" --list /bin/true | grep -qF "libc.so.6 => $libc " \
+    || die "the patched loader did not load the patched libc.so.6"
 
 mkdir -p "$out/var/lib/dpkg"
 awk -v v="$new" '/^Package: /{p=$2} p=="libc6" && /^Version: /{print "Version: " v; next} {print}' "$status" > "$out/var/lib/dpkg/status"
-grep -qx "Version: $new" "$out/var/lib/dpkg/status" || die "the package list was not updated"
+grep -qxF "Version: $new" "$out/var/lib/dpkg/status" || die "the package list was not updated"
 chmod 0644 "$out/var/lib/dpkg/status"
 
 say "libc6 $have -> $new ($copied files replaced)"
