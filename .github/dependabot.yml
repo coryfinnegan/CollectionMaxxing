@@ -83,4 +83,5 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
-      - dependency-name: "ghcr.io/ggml-org/llama.cpp"
+      # Dependabot names a Docker image without its registry host.
+      - dependency-name: "ggml-org/llama.cpp"
