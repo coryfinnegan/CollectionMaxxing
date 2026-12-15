@@ -4,6 +4,7 @@
 // counts are fixed. The scanner itself has no web camera, so this is the way to look at the held photo in a browser.
 // First: this module needs Unistyles configured before it runs (#305).
 import '@/theme/unistyles';
+import { useLocalSearchParams } from 'expo-router';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { getSnapStore } from '../pipeline/snapStore';
@@ -13,9 +14,11 @@ import { FoundPanel, FoundPhoto } from './FoundShot';
 const nop = () => undefined;
 
 export function FoundShotFixture() {
+  const { soft } = useLocalSearchParams<{ soft?: string }>();
   const snap = getSnapStore().list()[0];
   if (!snap) return null;
-  const boxes = snap.items.map((item) => ({ key: item.localId, box: item.box }));
+  // `?soft=1`: the last two spines are the PC reader's approximate boxes, outlined softly (#924).
+  const boxes = snap.items.map((item, i) => ({ key: item.localId, box: item.box, soft: soft === '1' && i >= snap.items.length - 2 }));
   return (
     <View style={styles.screen}>
       <FoundPhoto uri={snap.stillUri} size={{ width: snap.width, height: snap.height }} boxes={boxes} />

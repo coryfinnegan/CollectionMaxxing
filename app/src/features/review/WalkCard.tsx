@@ -17,7 +17,7 @@ import { Button, Text } from '@/ui';
 import { motionMs } from '@/ui/motion';
 import { groupOf } from './grouping';
 import { COVER_WIDTH, COVER_WIDTH_LARGE_TEXT, LARGE_TEXT_SCALE, MatchReel, type MatchOption } from './MatchReel';
-import { isTall, PHONE_UNMARKED_LINE, UNMARKED_LINE, type Place } from './placement';
+import { ABOUT_HERE_LABEL, ABOUT_HERE_LINE, isTall, PHONE_UNMARKED_LINE, UNMARKED_LINE, type Place } from './placement';
 import { keepable } from './provisionals';
 import { ScanBarcodeButton, SnapCoverButton } from './ReviewList';
 import { CandidateFields, titleOf, type Review } from './RowSheets';
@@ -170,7 +170,8 @@ export function WalkCard({
   const fixing = fixFor === c.id;
   const busy = !!review.rowBusy[c.id] || moving;
   const still = place?.still;
-  const box = place?.box;
+  // A soft box can be one spine off: the band shows the region, but nothing on the card is cut from it as this item's picture.
+  const box = place?.soft ? undefined : place?.box;
   const tall = !!(still && box && isTall(box, still));
   const large = fontScale >= LARGE_TEXT_SCALE;
   // No cover art: a cover shot fills the slot with the phone's own picture; a spine lets the strip grow instead.
@@ -235,14 +236,16 @@ export function WalkCard({
             snapId={model.place.snapId}
             still={model.place.still}
             box={model.place.box}
+            soft={!!model.place.soft}
             width={bandWidth}
-            label={model.place.box ? `Your photo, item highlighted${model.position ? `, ${ordinal(model.position)} from left` : ''}` : 'Your photo'}
+            label={model.place.soft ? ABOUT_HERE_LABEL : model.place.box ? `Your photo, item highlighted${model.position ? `, ${ordinal(model.position)} from left` : ''}` : 'Your photo'}
             onOpen={() => onOpenPhoto(model.c)}
           />
         ) : null}
 
         <Animated.View style={[styles.body, slideStyle]}>
           {place && !still ? <Text tone="muted">{PHOTO_GONE}</Text> : null}
+          {place?.still && place.box && place.soft ? <Text tone="muted">{ABOUT_HERE_LINE}</Text> : null}
           {place?.still && !place.box ? <Text tone="muted">{place.phoneRow ? PHONE_UNMARKED_LINE : UNMARKED_LINE}</Text> : null}
           {showing.serverSkipped ? <Text tone="muted">{SERVER_SKIPPED_LINE}</Text> : null}
           {fixing && review.canAdd ? null : still && box && !ownPicture ? <SpineStrip still={still} box={box} max={stripMax} /> : null}

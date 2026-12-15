@@ -8,6 +8,8 @@ import type { PicSnap } from '../pipeline/pipelineStore';
 export interface FoundRow {
   key: string;
   box?: Rect;
+  /** The box is the PC reader's guess (`boxSource` is `server`): outlined softly (#924). */
+  soft?: true;
 }
 
 const isSkipped = (rows: readonly CandidateDto[], candidateId: string | undefined, localId: string) =>
@@ -31,7 +33,7 @@ export function foundRows(snap: PicSnap, cards: readonly CandidateDto[], skipped
   if (snap.segmentId) {
     for (const c of cards) {
       if (claimed.has(c.id) || c.segmentId !== snap.segmentId || c.decision === 'rejected') continue;
-      rows.push({ key: c.id, ...(c.box ? { box: { x: c.box.x, y: c.box.y, width: c.box.w, height: c.box.h } } : {}) });
+      rows.push({ key: c.id, ...(c.box ? { box: { x: c.box.x, y: c.box.y, width: c.box.w, height: c.box.h } } : {}), ...(c.box && c.boxSource === 'server' ? { soft: true as const } : {}) });
     }
   }
   return rows;

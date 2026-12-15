@@ -11,8 +11,8 @@ import { Button, Text } from '@/ui';
 import { foundLine, KEEP_SCANNING_LABEL, type FoundPhase } from '../cards/copy';
 import { boxOverlay, type Size } from '../detail/overlay';
 
-/** The photo, drawn contained in the space between the controls and the buttons, with each box outlined in the lit style. */
-export function FoundPhoto({ uri, size, boxes }: { uri: string; size: Size | undefined; boxes: { key: string; box?: Rect }[] }) {
+/** The photo, drawn contained in the space between the controls and the buttons, with each box outlined in the lit style, and the PC reader's approximate boxes in a softer one: dashed and pale (#924). */
+export function FoundPhoto({ uri, size, boxes }: { uri: string; size: Size | undefined; boxes: { key: string; box?: Rect; soft?: boolean }[] }) {
   const [frame, setFrame] = useState<Size | undefined>();
   const onLayout = (event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
@@ -22,17 +22,17 @@ export function FoundPhoto({ uri, size, boxes }: { uri: string; size: Size | und
     <View testID="found-photo" onLayout={onLayout} style={styles.photo}>
       <Image source={{ uri }} resizeMode="contain" style={styles.fill} accessibilityLabel="Your photo of the shelf" accessibilityIgnoresInvertColors />
       {frame && size
-        ? boxes.map(({ key, box }) => {
+        ? [...boxes].sort((a, b) => Number(!!b.soft) - Number(!!a.soft)).map(({ key, box, soft }) => {
             const placed = boxOverlay(box, frame, size);
             return placed ? (
               <View
                 key={key}
-                testID="found-box"
+                testID={soft ? 'found-box-soft' : 'found-box'}
                 accessible={false}
                 importantForAccessibility="no-hide-descendants"
                 style={styles.outline(placed)}
               >
-                <View style={styles.lit} />
+                <View style={soft ? styles.softLine : styles.lit} />
               </View>
             ) : null;
           })
@@ -96,6 +96,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.radius.sm + 1,
   }),
   lit: { flex: 1, borderWidth: 2, borderColor: theme.fixed.highlight, borderRadius: theme.radius.sm },
+  softLine: { flex: 1, borderWidth: 1, borderStyle: 'dashed', borderColor: theme.fixed.white, borderRadius: theme.radius.sm },
   panel: { alignSelf: 'stretch', alignItems: 'center', gap: theme.spacing.md, paddingHorizontal: theme.spacing.lg, paddingBottom: theme.spacing.md },
   line: { color: theme.fixed.white, textAlign: 'center' },
   buttons: { flexDirection: 'row', gap: theme.spacing.md, alignSelf: 'stretch' },

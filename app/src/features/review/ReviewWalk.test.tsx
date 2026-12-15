@@ -191,6 +191,48 @@ describe('the photo', () => {
     expect(image.top).toBeLessThanOrEqual(0);
   });
 
+  const aboutBox = { x: 0.4, y: 0.1, w: 0.05, h: 0.8 };
+
+  it('shows the PC reader\'s box in the soft style, with "About here" in place of "didn\'t mark where" (#924)', async () => {
+    const row = serverRead('Emma', 2, { box: aboutBox, boxSource: 'server' });
+    seed([row]);
+    seedPhoto([{ row }]);
+    await open();
+    expect(await screen.findByTestId('walk-box-soft')).toBeTruthy();
+    expect(screen.queryByTestId('walk-box')).toBeNull();
+    expect(screen.getByText('About here.')).toBeTruthy();
+    expect(screen.queryByText("Found in this photo. The server didn't mark where.")).toBeNull();
+    expect(screen.getByLabelText('Your photo, about where this item is')).toBeTruthy();
+  });
+
+  it("keeps an exact box exact: the phone's own box and a model box are lit, not soft", async () => {
+    const own = serverRead('Emma', 2);
+    const model = serverRead('Dune', 3, { box: aboutBox, boxSource: 'rect' });
+    seed([own, model]);
+    seedPhoto([{ row: own, box: spine(0.2) }, { row: model }]);
+    await open();
+    await match();
+    expect(screen.getByTestId('walk-box')).toBeTruthy();
+    expect(screen.queryByTestId('walk-box-soft')).toBeNull();
+    expect(screen.queryByText('About here.')).toBeNull();
+  });
+
+  it('keeps the sentence for a server row that has no box yet, then fills the soft box in when it lands, on the same card', async () => {
+    const row = serverRead('Emma', 2);
+    seed([row]);
+    seedPhoto([{ row }]);
+    await open();
+    const reel = await match();
+    expect(screen.queryByTestId('walk-box-soft')).toBeNull();
+    expect(screen.getByText('Found in this photo.')).toBeTruthy();
+    expect(screen.queryByText('About here.')).toBeNull();
+
+    await act(async () => void useCardsStore.getState().merge([{ ...row, changeSeq: row.changeSeq + 1, box: aboutBox, boxSource: 'server' }]));
+    expect(await screen.findByTestId('walk-box-soft')).toBeTruthy();
+    expect(screen.getByText('About here.')).toBeTruthy();
+    expect(screen.getByTestId('match-reel')).toBe(reel); // the card was not remounted
+  });
+
   it('shows no band when the still is gone, or when no photo is known', async () => {
     const row = serverRead('Emma', 2);
     seed([row]);

@@ -116,6 +116,43 @@ describe('the photo held after a shelf snap', () => {
     for (const box of screen.getAllByTestId('found-box', { includeHiddenElements: true })) expect(box.props.importantForAccessibility).toBe('no-hide-descendants');
   });
 
+  it("outlines a box from the PC's reader in the soft style, never the exact one, and fills it in when it lands (#924)", async () => {
+    const { kit, readingDone } = await shelfScanner();
+    await shoot();
+    await screen.findByTestId('found-photo');
+    await act(async () => readingDone());
+    await screen.findByText('About 3 found');
+    await layOut();
+    const segmentId = kit.store.getState().snaps[0]!.segmentId!;
+    const row = candidate({ source: 'picture_server_model', segmentId });
+    await act(async () => void useCardsStore.getState().merge([row]));
+    expect(await screen.findByText('About 4 found')).toBeTruthy();
+    // The row is there first, with no box: nothing soft yet, and the three exact outlines are as before.
+    expect(screen.queryAllByTestId('found-box-soft', { includeHiddenElements: true })).toHaveLength(0);
+    expect(screen.getAllByTestId('found-box', { includeHiddenElements: true })).toHaveLength(3);
+
+    // A few seconds later the same row gains its box through the change feed.
+    await act(async () => void useCardsStore.getState().merge([{ ...row, changeSeq: row.changeSeq + 1, box: { x: 0.6, y: 0.1, w: 0.08, h: 0.7 }, boxSource: 'server' }]));
+    const soft = await screen.findAllByTestId('found-box-soft', { includeHiddenElements: true });
+    expect(soft).toHaveLength(1);
+    expect(soft[0]!.props.importantForAccessibility).toBe('no-hide-descendants');
+    expect(screen.getAllByTestId('found-box', { includeHiddenElements: true })).toHaveLength(3); // exact outlines unchanged
+    expect(screen.getByText('About 4 found')).toBeTruthy(); // the count does not move
+  });
+
+  it('keeps an outline from the phone-side reading exact even when its row has a box', async () => {
+    const { kit, readingDone } = await shelfScanner();
+    await shoot();
+    await screen.findByTestId('found-photo');
+    await act(async () => readingDone());
+    await screen.findByText('About 3 found');
+    await layOut();
+    const segmentId = kit.store.getState().snaps[0]!.segmentId!;
+    await act(async () => void useCardsStore.getState().merge([candidate({ source: 'picture_server_model', segmentId, box: { x: 0.6, y: 0.1, w: 0.08, h: 0.7 }, boxSource: 'rect' })]));
+    expect(await screen.findAllByTestId('found-box', { includeHiddenElements: true })).toHaveLength(4);
+    expect(screen.queryAllByTestId('found-box-soft', { includeHiddenElements: true })).toHaveLength(0);
+  });
+
   it('counts a row the phone sent with no box (a wide leftover piece) but outlines only the boxed ones (#884)', async () => {
     const { readingDone } = await shelfScanner({ items: [...three, readItem('Hold On')] });
     await shoot();
