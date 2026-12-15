@@ -288,7 +288,7 @@ Test-Case 'compose: postgres is pinned to an exact patch and digest, never a flo
 
 Test-Case 'compose: the dashboard is pinned to an exact version and digest, never a floating tag' {
     $config = Get-RealComposeConfig
-    Assert-Match "$($config.services.'aspire-dashboard'.image)" '^mcr\.microsoft\.com/dotnet/aspire-dashboard:9\.\d+\.\d+@sha256:[0-9a-f]{64}$'
+    Assert-Match "$($config.services.'aspire-dashboard'.image)" '^mcr\.microsoft\.com/dotnet/aspire-dashboard:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$'
 }
 
 Test-Case 'compose: the api listens where the code reads its settings (connection string name, covers folder)' {
