@@ -225,52 +225,58 @@ This follows the Flippr scanner from the reel you shared: aim, get an instant **
 │ [c] Suddenly You Now · Kleypas       │
 │ ──────────────────────────────────── │
 │ ┌──────────────────────────────────┐ │
-│ │            Add this              │ │
+│ │        Add to collection         │ │
 │ └──────────────────────────────────┘ │
 │ [Skip]           Fix it              │
 └──────────────────────────────────────┘
 ```
 
 - **Only the rows that need you are walked:** Pick one, Not found, and reads that are not sure enough to tick by themselves (every row from the server's shelf read is one). Confident rows wait on the end screen behind **Check them**.
-- **The photo band** shows your own photo zoomed onto the item: at least 48 pt wide with a few neighbours each side, an amber outline on all four sides, everything else dimmed, no bars. A row with no known place shows the whole photo and says "Found in this photo. The server didn't mark where." Under it, the spine is drawn upright so the title reads.
-- **The match** is a large cover with its facts. Other matches are listed under it as small rows under "Other matches"; tapping one shows it, and only **Add this** decides. With no cover art the spine takes the space; with no photo either the card says "No photo for this one."
-- **Add this** tells the server at once (so a later server read cannot skip it), **Skip** leaves the row out with Put back, **Fix it** opens the other matches and search, with the rest behind **More ways to fix**. The answers sit in one row pinned at the bottom: **Add this** (a row you own says **Add another copy**; a row with no match says **Search**) over **Skip** and **Fix it**. **Undo** steps back one card. Answers are held for a moment after each tap, so a double tap cannot answer a card you have not seen.
+- **The photo band** shows your own photo zoomed onto the item: at least 48 pt wide with a few neighbours each side, an amber outline on all four sides, everything else dimmed, no bars. A place the PC's reader gave is approximate (it can be a spine off on a crowded shelf), so it is drawn apart from an exact one: a dashed pale outline with a lighter dim, the line "About here.", no upright spine, no "Your photo" and no "3rd from left" (#900). The scan screen and the item's photo draw such a place the same way, under the exact outlines. A row with no known place shows the whole photo and says "Found in this photo. The server didn't mark where." Under an exact place, the spine is drawn upright so the title reads.
+- **The match** is a large cover with its facts. Other matches are listed under it as small rows under "Other matches"; tapping one shows it, and only **Add to collection** decides. With no cover art the spine takes the space; with no photo either the card says "No photo for this one."
+- **Add to collection** tells the server at once (so a later server read cannot skip it), **Skip** leaves the row out with Put back, **Fix it** opens the other matches and search, with the rest behind **More ways to fix**. The answers sit in one row pinned at the bottom: **Add to collection** (a row you own says **Add another copy**; a row with no match says **Search**) over **Skip** and **Fix it**. **Undo** steps back one card. Answers are held for a moment after each tap, so a double tap cannot answer a card you have not seen.
 - **Order:** photos newest first; in a photo, one shelf at a time from the top, left to right, a stack top to bottom. Where the walk comes to a photo from before today, its first card carries a line, "From 22 Nov" (the date in the phone's own format; the year is added for another year). Late rows from the server join the end: "Still reading 1 photo. Its finds join the end."
 - **The end screen:** "That's everything that needed you.", the counts ("25 matched by themselves. Check them", "3 you picked", "2 you own. Not added. Check them"), the skipped rows, Add to and Status, the one **Add 28 items** button, and **See all 33**. Add is never automatic.
 - The walk is saved per scan, so it survives the app being closed, and is wiped on sign-out. Tablet-width and wide windows keep the list (a layout rule, not a mode).
 
 ### M6 · Item detail
 
+One layout, no modes (#896). At most two buttons in the action row; everything else is behind **More**.
+
 ```
 ┌──────────────────────────────────────┐
-│ ‹                          Edit   ⋯  │
+│ ‹  The Matrix                        │
+│    DVD · 1999 · Warner               │
 │          ┌──────────┐                │
 │          │  cover   │                │
-│          │          │                │
 │          └──────────┘                │
-│  The Matrix                          │
-│  DVD · 1999 · Warner                 │
 │  The Wachowskis                      │
-│ ──────────────────────────────────── │
-│  Condition      Good                 │
+│ ┌────────────────┐┌────────────────┐ │
+│ │      Edit      ││    Lend it     │ │
+│ └────────────────┘└────────────────┘ │
+│  Your copy                           │
+│  Status         Owned                │
 │  Location       Living room › Shelf 2│
+│  Condition      Good                 │
 │  Acquired       Jun 2, 2024          │
-│  Status         Owned      [ Lend ]  │
 │  Tags           sci-fi               │
 │  Notes          Slipcover missing    │
-│  Added by       Sam                  │
 │ ──────────────────────────────────── │
 │  Also in your library                │
 │  [cv] The Matrix · VHS · Shelf B     │
-│ ──────────────────────────────────── │
-│  Change match          Delete item   │
+│ ┌──────────────────────────────────┐ │
+│ │              More                │ │
+│ └──────────────────────────────────┘ │
 └──────────────────────────────────────┘
 ```
 
-- **Lend** asks "Lent to whom?" and sets the status to Lent, with a date (reminders in v1.1).
-- **Change match** re-runs search and swaps the release. Condition, location, notes and everything else about your copy is kept.
-- **Delete item** goes to "Recently deleted" for 30 days.
-- **Added by** appears once your library has more than one member.
+- **The action row** holds the next sensible move first: **Edit** on an item you own, or **I got it**, **Found it**, **Got it back** beside **Edit** on a wishlist, missing, lent or sold item. A viewer sees no action row.
+- **Lend it** opens a small sheet, "Lent to", and saves the status, the name and the date in one step, with Undo ("Lent to Sam"). Reminders come in v1.1.
+- **Your copy** always shows Status, and the other rows only when they are set. **Location** opens the Move sheet; an owned item with no place says "Not placed" so it stays reachable.
+- **Edit** also changes what the item is (#897): format, platform and edition. Condition, location, notes and everything else about your copy is kept.
+- **More** holds the rare moves: on an owned item Mark as missing and Sold or gave it away, plus Scan the barcode on the phone when the edition was never checked. **Delete** is always last, in the danger style. Delete asks first ("Delete The Matrix?", **Delete** / **Keep it**); a deleted item goes to "Recently deleted" for 30 days, and Undo works as before.
+- When the edition was never checked, the screen says "Edition not checked" below the cover, with **Scan the barcode** under it on the phone.
+- **Added by** (once your library has more than one member) is planned, not built yet.
 
 ### M7 · Me
 
