@@ -140,10 +140,11 @@ public class EvalUnreadServerPhotosTests(ApiFixture api) : RegroundTest(api)
     {
         var reader = new ScriptedReader(call => call == 1 ? Cut() : StarFox());
         var clock = Setup(reader, "c1", "c2");
-        var (first, _) = await RescoredAsync(["c1", "c2"]);
+        var (first, before) = await RescoredAsync(["c1", "c2"]);
         var partial = await NextLatestAfterAsync(first);
         reader.Calls.ShouldBe(2);
 
+        await before.DisposeAsync(); // the host that scored it is stopped, as at a restart
         await RedeployAsync(change: s => s["Evals:RegroundOnStart"] = "false");
         for (var i = 0; i < 6; i++)
         {
