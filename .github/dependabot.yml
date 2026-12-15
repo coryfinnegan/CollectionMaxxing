@@ -51,8 +51,12 @@ updates:
       actions:
         patterns: ["*"]
 
+  # The Dockerfiles live in deploy/docker and deploy/backup. Until 2026-12-15 this pointed at /deploy, which has
+  # none, so every run failed ("No Dockerfiles nor Kubernetes YAML found in /deploy") and nothing was ever proposed.
   - package-ecosystem: docker
-    directory: /deploy
+    directories:
+      - /deploy/docker
+      - /deploy/backup
     schedule:
       interval: monthly
     open-pull-requests-limit: 1
@@ -60,3 +64,23 @@ updates:
       docker:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  # The images pinned by tag and digest in deploy/docker-compose.yml (Postgres, the Aspire dashboard). A bump here
+  # changes what the owner's PC runs: read the release notes before merging one. The shelf reader is left out: a new
+  # llama.cpp build is a 2.6 GB download and can change what the reader reads, so it moves only with an eval run.
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 1
+    groups:
+      compose:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "ghcr.io/ggml-org/llama.cpp"
