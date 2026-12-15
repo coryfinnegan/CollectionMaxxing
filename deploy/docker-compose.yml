@@ -20,7 +20,8 @@ services:
     # Pinned to an exact patch AND digest: a floating tag would silently upgrade prod Postgres on the next
     # fresh pull. Bump deliberately (read the release notes first), then update the digest to match.
     # 17.12 (2026-11-12) is a security release: same Debian (trixie) as the 17.11 image, so the same collation
-    # version; no dump or restore. Its notes ask for a REINDEX only of index kinds this database does not have.
+    # version; no dump or restore. Its notes require a REINDEX of bpchar btree and trigram GiST indexes (this
+    # database has neither) and suggest one for GIN indexes only where damage is suspected (none is).
     image: postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     restart: unless-stopped
     logging:
