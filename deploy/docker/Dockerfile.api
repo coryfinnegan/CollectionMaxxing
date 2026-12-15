@@ -13,8 +13,21 @@ RUN dotnet publish src/CollectionMaxxing.Api -c Release -o /out --no-restore -p:
 # The files volume mounts here; creating it with the app user as owner lets a fresh volume be writable.
 RUN mkdir -p /data/files/covers /data/files/home
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled AS final
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled AS runtime
+
+# The system C library, patched. Microsoft rebuilds the chiseled image when .NET ships, not when Ubuntu patches a
+# package, so its libc6 can be weeks behind a published security fix. This stage takes Ubuntu's current libc6 for the
+# same release and prepares an overlay: only files the base already has, and only when Ubuntu's is newer. Once the
+# base has caught up the overlay is empty. deploy/docker/patch-libc6.sh says exactly what it does and when it stops.
+FROM mcr.microsoft.com/dotnet/sdk:10.0-noble AS libc
+COPY --from=runtime /usr/lib /base/usr/lib
+COPY --from=runtime /var/lib/dpkg/status /base/var/lib/dpkg/status
+COPY deploy/docker/patch-libc6.sh /patch-libc6.sh
+RUN sh /patch-libc6.sh /base /overlay
+
+FROM runtime AS final
 ARG WEB_DIST=deploy/docker/no-web
+COPY --from=libc /overlay/ /
 WORKDIR /app
 COPY --from=build /out .
 COPY ${WEB_DIST}/ /app/wwwroot/
