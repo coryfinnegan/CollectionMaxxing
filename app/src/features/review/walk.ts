@@ -260,11 +260,12 @@ export function ordinal(n: number): string {
   return `${n}${suffix}`;
 }
 
-/** Where a row sits on its own shelf among every boxed row of the same photo, counted from the left (1-based), or null without a box. */
+/** Where a row sits on its own shelf among every exact-boxed row of the same photo, counted from the left (1-based), or null without a box. */
 export function shelfPosition(c: CandidateDto, list: readonly CandidateDto[], places: Readonly<Record<string, Place | null | undefined>>): number | null {
   const place = places[c.id];
-  if (!place?.box) return null;
-  const peers = list.filter((other) => places[other.id]?.snapId === place.snapId && places[other.id]?.box);
+  if (!place?.box || place.soft) return null;
+  // Soft boxes (the PC reader's guess) neither get an ordinal nor count toward the exact ones'.
+  const peers = list.filter((other) => places[other.id]?.snapId === place.snapId && places[other.id]?.box && !places[other.id]?.soft);
   const index = peers.findIndex((other) => other.id === c.id);
   if (index < 0) return null;
   return shelfKeys(peers.map((other) => places[other.id]!.box!))[index]!.position;

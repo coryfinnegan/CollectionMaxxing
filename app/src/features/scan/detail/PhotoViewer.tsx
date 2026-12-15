@@ -3,7 +3,8 @@
 // Nothing here is animated, so Reduce Motion has nothing to turn off. Nothing here uploads anything.
 import { useState } from 'react';
 import { Image, PanResponder, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
-import { radius, spacing, useColors } from '@/theme/tokens';
+import { ABOUT_HERE_LINE } from '@/features/review/placement';
+import { fixed, radius, spacing, useColors } from '@/theme/tokens';
 import { Button, Text } from '@/ui';
 import { boxOverlay } from './overlay';
 import { boxOf, type SnapContext } from './snapContext';
@@ -62,9 +63,10 @@ export function PhotoViewer({
   const frameHeight = Math.min(MAX_HEIGHT, Math.round((frameWidth * snap.height) / Math.max(1, snap.width)));
   const frame = { width: frameWidth, height: frameHeight };
   const placed = peer ? boxOverlay(boxOf(peer), frame, { width: snap.width, height: snap.height }) : undefined;
-  const label = many ? `Item ${index + 1} of ${peers.length} highlighted` : 'Item highlighted';
+  const exactLabel = many ? `Item ${index + 1} of ${peers.length} highlighted` : 'Item highlighted';
   // The PC reader's box is a guess: dashed, not solid (#924). The phone's own box (`stored`) is always exact.
   const soft = !!peer && !peer.stored?.box && peer.card.boxSource === 'server';
+  const label = soft ? ABOUT_HERE_LINE : exactLabel;
   const state = peer && peerStates ? peerStates[peer.card.id] : undefined;
 
   return (
@@ -98,7 +100,7 @@ export function PhotoViewer({
               height: placed.height,
               borderWidth: soft ? 2 : 3,
               borderStyle: soft ? 'dashed' : 'solid',
-              borderColor: colors.accent,
+              borderColor: soft ? fixed.white : colors.accent,
               borderRadius: radius.sm,
             }}
           />

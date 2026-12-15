@@ -1,3 +1,5 @@
+import { StyleSheet } from 'react-native';
+import { fixed, lightColors } from '@/theme/tokens';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react-native';
 import { photoMock } from '@/mocks/scan-photo';
 import { scanMock } from '@/mocks/scan';
@@ -36,6 +38,28 @@ describe('the highlighted photo', () => {
     expect(screen.getByText('GoldenEye 007')).toBeTruthy();
     expect(boxStyle()).not.toEqual(first);
     expect(BOX_A).not.toEqual(BOX_B);
+  });
+
+  it("draws the PC reader's box softly and says it is approximate, while the phone's own box stays accent and exact (#924)", async () => {
+    const { cards } = await seedSnap([{ ...TWO[0]!, box: undefined }]);
+    useCardsStore.getState().merge([{ ...cards[0]!, changeSeq: cards[0]!.changeSeq + 1, box: { x: 0.1, y: 0.2, w: 0.2, h: 0.5 }, boxSource: 'server' }], { announce: false });
+    await renderWithProviders(<ResultDetail id={cards[0]!.id} />);
+    const soft = await screen.findByTestId('item-box-soft');
+    expect(screen.getByLabelText('About here.')).toBeTruthy();
+    expect(screen.queryByLabelText('Item highlighted')).toBeNull();
+    const style = StyleSheet.flatten(soft.props.style) as { borderStyle: string; borderColor: string };
+    expect(style.borderStyle).toBe('dashed');
+    expect(style.borderColor).toBe(fixed.white);
+    expect(style.borderColor).not.toBe(lightColors.accent);
+  });
+
+  it("keeps the phone's own box solid in the accent color", async () => {
+    const { cards } = await seedSnap([TWO[0]!]);
+    useCardsStore.getState().merge([{ ...cards[0]!, changeSeq: cards[0]!.changeSeq + 1, box: { x: 0.5, y: 0.5, w: 0.1, h: 0.1 }, boxSource: 'server' }], { announce: false });
+    await renderWithProviders(<ResultDetail id={cards[0]!.id} />);
+    const style = StyleSheet.flatten((await screen.findByTestId('item-box')).props.style) as { borderStyle: string; borderColor: string };
+    expect(style.borderStyle).toBe('solid');
+    expect(style.borderColor).toBe(lightColors.accent);
   });
 
   it('hides the counter and the pager for a picture with one item', async () => {

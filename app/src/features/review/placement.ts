@@ -80,7 +80,7 @@ export const UNMARKED_LINE = "Found in this photo. The server didn't mark where.
 export const PHONE_UNMARKED_LINE = 'Found in this photo.';
 
 /** The line under a photo whose box is the PC reader's: the place is a good guess, not a measurement. */
-export const ABOUT_HERE_LINE = 'About here';
+export const ABOUT_HERE_LINE = 'About here.';
 
 /** The band's label when its outline is the soft one. */
 export const ABOUT_HERE_LABEL = 'Your photo, about where this item is';

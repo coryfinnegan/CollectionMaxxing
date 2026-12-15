@@ -22,7 +22,7 @@ export function FoundPhoto({ uri, size, boxes }: { uri: string; size: Size | und
     <View testID="found-photo" onLayout={onLayout} style={styles.photo}>
       <Image source={{ uri }} resizeMode="contain" style={styles.fill} accessibilityLabel="Your photo of the shelf" accessibilityIgnoresInvertColors />
       {frame && size
-        ? boxes.map(({ key, box, soft }) => {
+        ? [...boxes].sort((a, b) => Number(!!b.soft) - Number(!!a.soft)).map(({ key, box, soft }) => {
             const placed = boxOverlay(box, frame, size);
             return placed ? (
               <View

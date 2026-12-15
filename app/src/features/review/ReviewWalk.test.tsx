@@ -200,7 +200,7 @@ describe('the photo', () => {
     await open();
     expect(await screen.findByTestId('walk-box-soft')).toBeTruthy();
     expect(screen.queryByTestId('walk-box')).toBeNull();
-    expect(screen.getByText('About here')).toBeTruthy();
+    expect(screen.getByText('About here.')).toBeTruthy();
     expect(screen.queryByText("Found in this photo. The server didn't mark where.")).toBeNull();
     expect(screen.getByLabelText('Your photo, about where this item is')).toBeTruthy();
   });
@@ -214,7 +214,7 @@ describe('the photo', () => {
     await match();
     expect(screen.getByTestId('walk-box')).toBeTruthy();
     expect(screen.queryByTestId('walk-box-soft')).toBeNull();
-    expect(screen.queryByText('About here')).toBeNull();
+    expect(screen.queryByText('About here.')).toBeNull();
   });
 
   it('keeps the sentence for a server row that has no box yet, then fills the soft box in when it lands, on the same card', async () => {
@@ -225,10 +225,11 @@ describe('the photo', () => {
     const reel = await match();
     expect(screen.queryByTestId('walk-box-soft')).toBeNull();
     expect(screen.getByText('Found in this photo.')).toBeTruthy();
+    expect(screen.queryByText('About here.')).toBeNull();
 
     await act(async () => void useCardsStore.getState().merge([{ ...row, changeSeq: row.changeSeq + 1, box: aboutBox, boxSource: 'server' }]));
     expect(await screen.findByTestId('walk-box-soft')).toBeTruthy();
-    expect(screen.getByText('About here')).toBeTruthy();
+    expect(screen.getByText('About here.')).toBeTruthy();
     expect(screen.getByTestId('match-reel')).toBe(reel); // the card was not remounted
   });
 

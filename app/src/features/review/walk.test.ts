@@ -107,6 +107,18 @@ describe('shelf order', () => {
     expect(shelfOrder(entries)).toEqual(['lying', 'row-1', 'row-2', 'row-3']);
   });
 
+  it("gives a soft box no ordinal and does not count it toward an exact card's (#924)", () => {
+    const [a, b, c] = [serverRead(), serverRead(), serverRead()];
+    const places = {
+      [a!.id]: at('s', 1, { x: 0.5, y: 0.05, width: 0.08, height: 0.4 }),
+      [b!.id]: { ...at('s', 1, { x: 0.1, y: 0.05, width: 0.08, height: 0.4 }), soft: true as const },
+      [c!.id]: at('s', 1, { x: 0.3, y: 0.05, width: 0.08, height: 0.4 }),
+    };
+    expect(shelfPosition(b!, [a!, b!, c!], places)).toBeNull();
+    expect(shelfPosition(c!, [a!, b!, c!], places)).toBe(1);
+    expect(shelfPosition(a!, [a!, b!, c!], places)).toBe(2);
+  });
+
   it('counts a row its place from the left on its own shelf', () => {
     const [a, b, c] = [serverRead(), serverRead(), serverRead()];
     const places = {

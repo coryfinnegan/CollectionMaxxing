@@ -170,7 +170,8 @@ export function WalkCard({
   const fixing = fixFor === c.id;
   const busy = !!review.rowBusy[c.id] || moving;
   const still = place?.still;
-  const box = place?.box;
+  // A soft box can be one spine off: the band shows the region, but nothing on the card is cut from it as this item's picture.
+  const box = place?.soft ? undefined : place?.box;
   const tall = !!(still && box && isTall(box, still));
   const large = fontScale >= LARGE_TEXT_SCALE;
   // No cover art: a cover shot fills the slot with the phone's own picture; a spine lets the strip grow instead.
