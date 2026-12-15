@@ -160,7 +160,10 @@ public sealed class ServerReadings(
             return null;
         }
 
-        var key = JsonSerializer.Serialize(new { ReaderVersion = readerVersion, settings.Model, settings.Prompt, settings.MaxTokens, settings.MaxLongEdge, settings.MaxRepeats, settings.SecondLook, settings.SecondLookMaxTokens, settings.BoxesTurn, settings.BoxesMaxTokens, settings.BoxesTimeoutSeconds });
+        // With the boxes turn off the key is exactly what it was before the turn existed, so turning the code on re-reads nothing; its settings join only when it is on.
+        var key = settings.BoxesTurn
+            ? JsonSerializer.Serialize(new { ReaderVersion = readerVersion, settings.Model, settings.Prompt, settings.MaxTokens, settings.MaxLongEdge, settings.MaxRepeats, settings.SecondLook, settings.SecondLookMaxTokens, settings.BoxesTurn, settings.BoxesMaxTokens, settings.BoxesTimeoutSeconds })
+            : JsonSerializer.Serialize(new { ReaderVersion = readerVersion, settings.Model, settings.Prompt, settings.MaxTokens, settings.MaxLongEdge, settings.MaxRepeats, settings.SecondLook, settings.SecondLookMaxTokens });
         return Path.Combine(Path.GetFullPath(evals.Value.ResultsPath), CacheFolder, Hex(SHA256.HashData(picture)) + "-" + Hex(Sha(key)) + ".json");
     }
 

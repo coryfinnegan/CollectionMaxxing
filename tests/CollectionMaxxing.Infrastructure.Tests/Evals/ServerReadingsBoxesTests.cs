@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using CollectionMaxxing.Application.Evals;
 using CollectionMaxxing.Application.ShelfReading;
 using CollectionMaxxing.Infrastructure.Evals;
@@ -108,4 +111,46 @@ public sealed class ServerReadingsBoxesTests : IDisposable
         reader.Reads.ShouldBe(4);
         Directory.GetFiles(CacheFolder).Length.ShouldBe(4);
     }
+
+    [Fact]
+    public async Task With_the_boxes_turn_off_the_cache_key_is_the_one_the_reader_had_before_the_boxes_turn()
+    {
+        var photo = _golden.AddSingle("c1", null);
+        var settings = new ShelfReaderOptions { Endpoint = "http://127.0.0.1:1", Model = "example-vl" };
+        await Readings(new BoxingReader(_clock), settings).ReadAsync("c1", false, _patience.Token).WaitAsync(Patience);
+
+        // The settings object exactly as it was hashed before the boxes turn existed: a deploy must not make every golden photo read again.
+        var before = JsonSerializer.Serialize(new { ReaderVersion = ServerReadings.ReaderVersion, settings.Model, settings.Prompt, settings.MaxTokens, settings.MaxLongEdge, settings.MaxRepeats, settings.SecondLook, settings.SecondLookMaxTokens });
+        var expected = Hex(SHA256.HashData(File.ReadAllBytes(photo))) + "-" + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(before))) + ".json";
+
+        Path.GetFileName(Directory.GetFiles(CacheFolder).Single()).ShouldBe(expected);
+    }
+
+    [Fact]
+    public async Task A_boxes_setting_changes_the_key_only_while_the_boxes_turn_is_on()
+    {
+        _golden.AddSingle("c1", null);
+        var reader = new BoxingReader(_clock);
+        ShelfReaderOptions Settings(Action<ShelfReaderOptions> tweak)
+        {
+            var settings = new ShelfReaderOptions { Endpoint = "http://127.0.0.1:1", Model = "example-vl" };
+            tweak(settings);
+            return settings;
+        }
+
+        async Task ReadAsync(Action<ShelfReaderOptions> tweak) => await Readings(reader, Settings(tweak)).ReadAsync("c1", false, _patience.Token).WaitAsync(Patience);
+
+        await ReadAsync(_ => { });
+        await ReadAsync(o => o.BoxesMaxTokens = 1200);
+        await ReadAsync(o => o.BoxesTimeoutSeconds = 30);
+        reader.Reads.ShouldBe(1, "off: the boxes settings do not matter");
+
+        await ReadAsync(o => o.BoxesTurn = true);
+        reader.Reads.ShouldBe(2, "turning the boxes turn on reads again");
+        await ReadAsync(o => { o.BoxesTurn = true; o.BoxesMaxTokens = 1200; });
+        await ReadAsync(o => { o.BoxesTurn = true; o.BoxesTimeoutSeconds = 30; });
+        reader.Reads.ShouldBe(4, "on: each boxes setting is part of the key");
+    }
+
+    private static string Hex(byte[] bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
 }
