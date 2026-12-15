@@ -42,6 +42,14 @@ describe('placeOf', () => {
     expect(place?.box).toEqual({ x: 0.6, y: 0.2, width: 0.04, height: 0.7 });
   });
 
+  it("marks a box from the PC's reader as soft, and any other box as exact (#924)", () => {
+    const box = { x: 0.6, y: 0.2, w: 0.04, h: 0.7 };
+    expect(placeOf(candidate({ id: 'a', segmentId: 'seg-1', box, boxSource: 'server' }), { snaps: [receipt()], stored: [stored()] })?.soft).toBe(true);
+    expect(placeOf(candidate({ id: 'b', segmentId: 'seg-1', box, boxSource: 'rect' }), { snaps: [receipt()], stored: [stored()] })?.soft).toBeUndefined();
+    // The phone's own box wins, and it is exact whatever the card says.
+    expect(placeOf(candidate({ id: 'row-1', box, boxSource: 'server' }), { snaps: [receipt()], stored: [stored()] })?.soft).toBeUndefined();
+  });
+
   it('knows the photo but not the place when the server sent no box', () => {
     const place = placeOf(candidate({ segmentId: 'seg-1' }), { snaps: [receipt()], stored: [stored()] });
     expect(place?.how).toBe('unmarked');

@@ -42,6 +42,7 @@ export function ShelfBand({
   snapId,
   still,
   box,
+  soft = false,
   width,
   label,
   onOpen,
@@ -49,6 +50,8 @@ export function ShelfBand({
   snapId: string;
   still: { uri: string; width: number; height: number };
   box?: Rect;
+  /** The box is the PC reader's guess: a dashed pale outline and a lighter dim, never the lit amber frame. */
+  soft?: boolean;
   width: number;
   /** "Your photo, item highlighted, 4th from left". */
   label: string;
@@ -92,19 +95,19 @@ export function ShelfBand({
       {view.box ? (
         <>
           <Animated.View pointerEvents="none" style={[styles.scrim, styles.wide, above]}>
-            <View style={styles.deeper} />
+            {soft ? null : <View style={styles.deeper} />}
           </Animated.View>
           <Animated.View pointerEvents="none" style={[styles.scrim, styles.wide, styles.toBottom, below]}>
-            <View style={styles.deeper} />
+            {soft ? null : <View style={styles.deeper} />}
           </Animated.View>
           <Animated.View pointerEvents="none" style={[styles.scrim, styles.fromLeft, leftOf]}>
-            <View style={styles.deeper} />
+            {soft ? null : <View style={styles.deeper} />}
           </Animated.View>
           <Animated.View pointerEvents="none" style={[styles.scrim, styles.toRight, rightOf]}>
-            <View style={styles.deeper} />
+            {soft ? null : <View style={styles.deeper} />}
           </Animated.View>
-          <Animated.View testID="walk-box" pointerEvents="none" style={[styles.outline, frame]}>
-            <View style={styles.accentBox} />
+          <Animated.View testID={soft ? 'walk-box-soft' : 'walk-box'} pointerEvents="none" style={[styles.outline, frame]}>
+            <View style={soft ? styles.softBox : styles.accentBox} />
           </Animated.View>
         </>
       ) : null}
@@ -152,6 +155,8 @@ const styles = StyleSheet.create((theme) => ({
   // The photo is a dark surface in either scheme (like the camera), so the box is the fixed highlight, a bright amber. The light
   // scheme's accent is a deep brown that disappears on a shelf.
   accentBox: { flex: 1, borderWidth: 3, borderColor: theme.fixed.highlight, borderRadius: theme.radius.sm },
+  // The PC reader's guess: a thin dashed pale line with the photo left lit around it. Nothing like the lit amber frame, so the two read apart.
+  softBox: { flex: 1, borderWidth: 2, borderStyle: 'dashed', borderColor: theme.fixed.white, borderRadius: theme.radius.sm },
   strip: (outer: Size) => ({
     width: outer.width,
     height: outer.height,

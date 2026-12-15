@@ -63,6 +63,8 @@ export function PhotoViewer({
   const frame = { width: frameWidth, height: frameHeight };
   const placed = peer ? boxOverlay(boxOf(peer), frame, { width: snap.width, height: snap.height }) : undefined;
   const label = many ? `Item ${index + 1} of ${peers.length} highlighted` : 'Item highlighted';
+  // The PC reader's box is a guess: dashed, not solid (#924). The phone's own box (`stored`) is always exact.
+  const soft = !!peer && !peer.stored?.box && peer.card.boxSource === 'server';
   const state = peer && peerStates ? peerStates[peer.card.id] : undefined;
 
   return (
@@ -83,7 +85,7 @@ export function PhotoViewer({
         />
         {placed ? (
           <View
-            testID="item-box"
+            testID={soft ? 'item-box-soft' : 'item-box'}
             accessible
             accessibilityRole="image"
             accessibilityLabel={label}
@@ -94,7 +96,8 @@ export function PhotoViewer({
               top: placed.top,
               width: placed.width,
               height: placed.height,
-              borderWidth: 3,
+              borderWidth: soft ? 2 : 3,
+              borderStyle: soft ? 'dashed' : 'solid',
               borderColor: colors.accent,
               borderRadius: radius.sm,
             }}

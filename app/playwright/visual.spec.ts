@@ -258,6 +258,23 @@ test.describe('visual', () => {
     });
   });
 
+  // The same photo with the PC reader's approximate boxes (#924): the last two spines get the soft, dashed outline beside the exact ones.
+  test.describe('held shelf photo with soft boxes seeded', () => {
+    test.use({ viewport: { width: 390, height: 844 } });
+
+    test('scan found soft', async ({ page, open }) => {
+      const snap = shelfSnap();
+      await page.addInitScript((stored) => {
+        localStorage.setItem('snap-store\\snap-store-v1', JSON.stringify([{ ...stored, createdAt: Date.now() }]));
+      }, snap);
+      await open('/scan-found?soft=1');
+      await expect(page.getByText('4 found', { exact: true })).toBeVisible();
+      await expect(page.getByTestId('found-box')).toHaveCount(2);
+      await expect(page.getByTestId('found-box-soft')).toHaveCount(2);
+      await expectShot(page, 'scan-found-soft');
+    });
+  });
+
   // Review one at a time on a phone (#833): the seeded rows' two cards that need you, each lit on a drawn shelf photo, then the end.
   // The photo is synthetic (drawn spines, no one's shelf) and goes into the phone's snap store before the app starts.
   test.describe('review walk seeded', () => {
