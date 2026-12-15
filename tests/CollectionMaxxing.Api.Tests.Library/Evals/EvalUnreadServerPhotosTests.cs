@@ -136,6 +136,26 @@ public class EvalUnreadServerPhotosTests(ApiFixture api) : RegroundTest(api)
     }
 
     [Fact]
+    public async Task With_re_grounding_on_start_switched_off_a_start_does_not_read_the_unread_photos()
+    {
+        var reader = new ScriptedReader(call => call == 1 ? Cut() : StarFox());
+        var clock = Setup(reader, "c1", "c2");
+        var (first, _) = await RescoredAsync(["c1", "c2"]);
+        var partial = await NextLatestAfterAsync(first);
+        reader.Calls.ShouldBe(2);
+
+        await RedeployAsync(change: s => s["Evals:RegroundOnStart"] = "false");
+        for (var i = 0; i < 6; i++)
+        {
+            clock.Advance(Pause);
+            await Task.Delay(50);
+        }
+
+        reader.Calls.ShouldBe(2);
+        LatestRunId().ShouldBe(partial.GetProperty("runId").GetString());
+    }
+
+    [Fact]
     public async Task While_a_phone_run_is_open_the_unread_photos_are_not_read()
     {
         var reader = new ScriptedReader(call => call == 1 ? Cut() : StarFox());

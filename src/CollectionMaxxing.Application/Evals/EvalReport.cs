@@ -15,6 +15,9 @@ public static class EvalReport
 
     private const int MaxSkippedListed = 100;
 
+    /// <summary>Starts the reason of a regression skip made because the server rows lack photos the reader did not read; the rest is <see cref="ServerNotRead.Describe"/>.</summary>
+    private const string ServerPartialPrefix = "server rows partial, ";
+
     /// <summary>
     /// A one-time note in the gate section: gate results before ADR-032 measured the model alone, so they are not comparable with these.
     /// Drop it once no report from before the switch is still being compared.
@@ -43,6 +46,14 @@ public static class EvalReport
         var judged = notRead is null ? metrics : metrics.Where(m => !ServerEngines.Is(EngineOfMetric(m.Key))).ToDictionary(m => m.Key, m => m.Value, StringComparer.Ordinal);
         var thresholdHash = EvalThresholds.Fingerprint(scoring ?? new ScoringThresholds());
         var note = string.IsNullOrWhiteSpace(run.BaselineNote) ? null : run.BaselineNote.Trim();
+        var check = EvalRegression.Check(
+            run.Partial ? null : baseline, judged, run.Partial, new ThresholdAttestation(thresholdHash, baselineThresholdHash, note), EvalRegression.Denominators(scored.Engines));
+        if (notRead is not null)
+        {
+            // Say what was not judged: the server rows' numbers are left out of the comparison, and the result itself gives the reason.
+            check = check with { Skipped = [.. check.Skipped ?? [], new RegressionSkip(ServerEngines.Vision, ServerPartialPrefix + notRead.Describe())] };
+        }
+
         var summary = new EvalSummary(
             run.RunId,
             run.At.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
@@ -53,8 +64,7 @@ public static class EvalReport
             skipped,
             scored.Engines,
             M3Gate.Evaluate(scored.Engines, run.Partial),
-            EvalRegression.Check(
-                run.Partial ? null : baseline, judged, run.Partial, new ThresholdAttestation(thresholdHash, baselineThresholdHash, note), EvalRegression.Denominators(scored.Engines)),
+            check,
             metrics,
             run.Partial,
             run.Photos.Where(p => truths.ContainsKey(p.PhotoId)).Select(p => p.PhotoId).Distinct(StringComparer.Ordinal).Count(),
@@ -172,7 +182,12 @@ public static class EvalReport
         }
 
         // A baseline metric whose definition changed is not compared. Say so, once per reason, so the change does not pass silently.
-        foreach (var group in (summary.Regression.Skipped ?? []).GroupBy(s => s.Reason, StringComparer.Ordinal))
+        foreach (var partialSkip in (summary.Regression.Skipped ?? []).Where(s => s.Reason.StartsWith(ServerPartialPrefix, StringComparison.Ordinal)))
+        {
+            text.AppendLine().Append("Not compared: ").Append(partialSkip.Metric).Append(" (").Append(partialSkip.Reason[ServerPartialPrefix.Length..]).AppendLine("). It is compared again once the reader has read them.");
+        }
+
+        foreach (var group in (summary.Regression.Skipped ?? []).Where(s => !s.Reason.StartsWith(ServerPartialPrefix, StringComparison.Ordinal)).GroupBy(s => s.Reason, StringComparer.Ordinal))
         {
             text.AppendLine().Append("Not compared: ").Append(string.Join(", ", group.Select(s => s.Metric))).Append(". The baseline's value is from before ")
                 .Append(group.Key).AppendLine(", so it is not the same measure as this run's. It is compared again once the baseline is replaced by a run of this version.");

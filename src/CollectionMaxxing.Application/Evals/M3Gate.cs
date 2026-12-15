@@ -141,16 +141,16 @@ public static class M3Gate
     /// <summary>
     /// The shelf slice the gate measures. When the app has the server-first row (<see cref="ServerEngines.Vision"/>) it shows that on a shelf, so its shelf slice
     /// is measured, but only when it covers every shelf photo the combined row covers: a photo the reader has no row for (no reading kept, so no
-    /// <c>server_vision</c> row) would otherwise leave the shelf measures over fewer photos than the phone's. A photo the reader failed on has a row, the
-    /// phone's own (<see cref="EvalCombination.OfServerRead"/>), so it counts as covered. Otherwise, or with no server rows, the combined row's shelf slice stands.
+    /// <c>server_vision</c> row) would otherwise leave the shelf measures over fewer photos than the phone's. A photo the reader did not read (timed out,
+    /// failed: <see cref="GroundedPhoto.NotRead"/>) is left out of the server rows, so the row is short of shelf photos and the gate falls back to the combined row. Otherwise, or with no server rows, the combined row's shelf slice stands.
     /// </summary>
     private static SliceMetrics? ShelfOfWhatTheAppShows(IReadOnlyDictionary<string, EngineSummary> engines, EngineSummary? shown, out string measuredEngine)
     {
         measuredEngine = MeasuredEngine;
         var phoneShelf = shown?.Shelf;
 
-        // Coverage compares photo counts, not photo sets. That is enough here: both rows are built from the same golden shelf photos, a failed read still
-        // yields a server_vision row (the phone's own), and the gate only sees aggregates, so an equal or larger count means every shelf photo is covered.
+        // Coverage compares photo counts, not photo sets. That is enough here: both rows are built from the same golden shelf photos, a photo that was not read is
+        // left out of the server rows (the row is short, so the phone's row stands), and the gate only sees aggregates, so an equal or larger count means every shelf photo is covered.
         if (phoneShelf is { Photos: > 0 }
             && engines.TryGetValue(ServerEngines.Vision, out var server)
             && server.Shelf is { } serverShelf

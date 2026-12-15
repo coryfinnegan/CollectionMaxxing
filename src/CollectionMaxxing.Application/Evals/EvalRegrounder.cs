@@ -105,16 +105,16 @@ public sealed class EvalRegrounder(
     private bool NeedsRegrounding(EvalRunProgress progress, EvalSummary? latest)
     {
         progress.RegroundDecided = true;
-        if (latest?.ServerNotRead is not null && serverReadings is { IsConfigured: true })
-        {
-            // The reader owes photos of the result this start finds: try them now (a new server version re-grounds below, which reads them anyway).
-            progress.Unread = new UnreadServerPhotos(0, clock.GetUtcNow());
-        }
-
         if (!options.Value.RegroundOnStart)
         {
             logger.LogInformation("Eval re-ground on start is switched off (Evals:RegroundOnStart); a reground.request file still asks for one.");
             return false;
+        }
+
+        if (latest?.ServerNotRead is not null && serverReadings is { IsConfigured: true })
+        {
+            // The reader owes photos of the result this start finds: try them now (a new server version re-grounds below, which reads them anyway). Switched off with the re-ground.
+            progress.Unread = new UnreadServerPhotos(0, clock.GetUtcNow());
         }
 
         var sha = BuildSha.Resolve(options.Value);

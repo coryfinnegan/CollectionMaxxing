@@ -123,6 +123,21 @@ public sealed class UnreadServerPhotosTests : IDisposable
     }
 
     [Fact]
+    public void The_regression_result_says_which_server_row_it_did_not_judge_and_why_and_a_whole_result_says_nothing()
+    {
+        var baseline = Evaluate(AllRead()).Summary.Metrics;
+
+        var partial = Evaluate(TwoOfFiveUnread(), baseline);
+        var whole = Evaluate(AllRead(), baseline);
+
+        var skip = partial.Summary.Regression.Skipped!.Single();
+        skip.Metric.ShouldBe(ServerVision);
+        skip.Reason.ShouldContain("2 photos not read: the reader timed out on 2");
+        partial.ReportMarkdown.ShouldContain("Not compared: server_vision (2 photos not read");
+        (whole.Summary.Regression.Skipped ?? []).ShouldBeEmpty();
+    }
+
+    [Fact]
     public void The_gate_reads_the_phones_rows_when_the_server_rows_miss_shelf_photos_and_does_not_judge_the_partial_server_row()
     {
         var withoutServer = Evaluate(Phone());
