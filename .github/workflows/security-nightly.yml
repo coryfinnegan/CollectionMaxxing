@@ -2,6 +2,8 @@
 # commit, a Trivy scan of the API image, and the NuGet/npm dependency audit. The scripts clean up only what they start
 # (Stop-Security.ps1 runs even after a failure). Raw reports stay on the runner: they are not uploaded, because artifacts on a
 # public repo are downloadable by anyone. Accepted findings live in .zap/rules.tsv and scripts/security/accepted-advisories.txt.
+# Every scan runs even when an earlier one fails, so one finding never hides another, and a failing night opens an issue
+# (closed again by the next green night): from 2026-11-11 to 2026-12-15 this job was red and nobody was told.
 name: security-nightly
 on:
   schedule:
@@ -9,6 +11,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  issues: write
 jobs:
   scan:
     runs-on: ubuntu-latest
@@ -36,17 +39,36 @@ jobs:
           dotnet restore CollectionMaxxing.slnx --locked-mode
           dotnet build CollectionMaxxing.slnx --no-restore
       - name: Tooling tests
+        id: tooling
         run: pwsh -NoProfile -File scripts/security/Run-Tests.ps1
       # Both scans sign in through a fake Auth0 that runs inside the scan's own Docker network (scripts/fake-auth0, QA-6, #242): no internet,
       # a per-run CA and signing key, and the API's settings are the production ones.
       - name: ZAP baseline
         run: pwsh -NoProfile -File scripts/security/Run-ZapBaseline.ps1 -WebDist app/dist
       - name: ZAP API scan
+        if: ${{ !cancelled() && steps.tooling.outcome == 'success' }}
         run: pwsh -NoProfile -File scripts/security/Run-ZapApi.ps1 -WebDist app/dist
       - name: Image scan
+        if: ${{ !cancelled() && steps.tooling.outcome == 'success' }}
         run: pwsh -NoProfile -File scripts/security/Run-ImageScan.ps1
       - name: Dependency audit
+        if: ${{ !cancelled() && steps.tooling.outcome == 'success' }}
         run: pwsh -NoProfile -File scripts/security/Run-DependencyAudit.ps1
       - name: Clean up
         if: always()
         run: pwsh -NoProfile -File scripts/security/Stop-Security.ps1
+      # One open issue while the nightly is red; the scan's own lines are in the run's log, not copied here.
+      - name: Tell someone
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTCOME: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: '[Security] The nightly security scan is failing'
+        run: |
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')
+          if [ "$OUTCOME" = "failure" ] && [ -z "$open" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "The security-nightly workflow failed on main. The findings are in the run's log: $RUN_URL. This issue closes itself on the next green night."
+          elif [ "$OUTCOME" = "success" ] && [ -n "$open" ]; then
+            gh issue close "$open" --repo "$GITHUB_REPOSITORY" --comment "Green again: $RUN_URL"
+          fi

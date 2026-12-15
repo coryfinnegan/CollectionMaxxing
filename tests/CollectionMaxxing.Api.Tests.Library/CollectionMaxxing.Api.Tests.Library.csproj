@@ -17,6 +17,7 @@
     <!-- Direct references so the patched versions win over the older versions that test packages can pull in (QA-1c, #193). -->
     <PackageReference Include="System.Security.Cryptography.Pkcs" />
     <PackageReference Include="System.Security.Cryptography.Xml" />
+    <PackageReference Include="Microsoft.AspNetCore.WebUtilities" />
   </ItemGroup>
 
 </Project>
