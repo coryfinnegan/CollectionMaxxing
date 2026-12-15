@@ -18,6 +18,9 @@ public enum EvalRunStep
     Waiting,
 }
 
+/// <summary>The tries made so far to read again the golden photos the server's reader did not read, and when the next try is due.</summary>
+public sealed record UnreadServerPhotos(int Tries, DateTimeOffset DueAt);
+
 /// <summary>
 /// What the worker remembers between passes, in memory only (after a restart the files are all there is): the run's grounding memo, so a read that
 /// repeats is looked up once per run, and how often each photo's grounding has failed and when it may be tried again.
@@ -41,6 +44,12 @@ public sealed class EvalRunProgress
 
     /// <summary>True once the worker has said that it is waiting for an open phone run, so the log says it once.</summary>
     public bool RegroundWaitLogged { get; set; }
+
+    /// <summary>
+    /// Set while the server's reader still owes photos of the latest result (<see cref="ServerNotRead"/>): how many tries were made and when the next is due. Null when
+    /// nothing is owed or the tries ran out; the next start or run begins afresh. In memory like the memo: the latest result file says what is owed after a restart.
+    /// </summary>
+    public UnreadServerPhotos? Unread { get; set; }
 
     /// <summary>Starts a new memo and forgets the failures when the run is another one than the last pass saw.</summary>
     public void Follow(string runId)

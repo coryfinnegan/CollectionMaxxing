@@ -165,14 +165,16 @@ public sealed class EvalRunScoring(
                 if (await serverReadings.ReadAsync(photoId, server == ServerReadMode.CachedOnly, cancellationToken) is { } reading)
                 {
                     var phoneReads = visionIndex >= 0 && results[visionIndex].Outcome == EvalOutcome.Ok ? results[visionIndex].Items : null;
-                    grounded.Add((await GroundServerRowAsync(photoId, reading, printKind, memo, printedPlatforms, cancellationToken)) with { ReaderBoxes = ReaderBoxMeasure.Of(reading.Result.Items, phoneReads) });
+                    var row = await GroundServerRowAsync(photoId, reading, printKind, memo, printedPlatforms, cancellationToken);
+                    grounded.Add(row with { ReaderBoxes = ReaderBoxMeasure.Of(reading.Result.Items, phoneReads), NotRead = ServerNotReadReasons.Of(reading.Result.Status) });
                 }
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
                 // Only the type is logged: the message may name a title or a path. The phone's rows stand as they are.
                 logger.LogWarning("The server's reading of a photo failed ({Failure}); it has an error row.", exception.GetType().Name);
-                grounded.Add((await GroundAsync(ServerReadInput.Of(photoId, new ServerReading(ShelfReadResult.Empty(ShelfReadStatus.Unavailable), 0)), memo, cancellationToken)) with { Engine = ServerEngines.Model });
+                var failed = await GroundAsync(ServerReadInput.Of(photoId, new ServerReading(ShelfReadResult.Empty(ShelfReadStatus.Unavailable), 0)), memo, cancellationToken);
+                grounded.Add(failed with { Engine = ServerEngines.Model, NotRead = ServerNotReadReasons.Failed });
             }
         }
 

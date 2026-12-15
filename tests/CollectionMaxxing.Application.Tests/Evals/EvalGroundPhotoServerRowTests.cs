@@ -239,6 +239,35 @@ public class EvalGroundPhotoServerRowTests
         row.Items.Single().ReadTitle.ShouldBe(Title);
     }
 
+    [Theory]
+    [InlineData(ShelfReadStatus.TimedOut, "timed_out")]
+    [InlineData(ShelfReadStatus.Unavailable, "failed")]
+    public async Task A_read_that_timed_out_or_failed_is_marked_not_read_so_it_is_never_scored_as_found_nothing(ShelfReadStatus status, string reason)
+    {
+        var row = (await Ground(Scoring(new FakeServerReadings(Read(status))), ServerReadMode.Read, PhoneModel)).Single(g => g.Engine == ServerEngines.Model);
+
+        row.NotRead.ShouldBe(reason);
+    }
+
+    [Fact]
+    public async Task A_read_that_throws_is_marked_not_read_as_failed()
+    {
+        var server = new FakeServerReadings(null, throws: new InvalidOperationException("broken"));
+
+        (await Ground(Scoring(server), ServerReadMode.Read, PhoneModel)).Single(g => g.Engine == ServerEngines.Model).NotRead.ShouldBe("failed");
+    }
+
+    [Fact]
+    public async Task An_answer_is_never_marked_not_read_an_empty_one_and_one_cut_short_with_items_included()
+    {
+        var empty = await Ground(Scoring(new FakeServerReadings(Read())), ServerReadMode.Read, PhoneModel);
+        var cut = await Ground(Scoring(new FakeServerReadings(Read(ShelfReadStatus.CutShort, new ShelfReadItem(Title, "", ShelfItemKind.Book)))), ServerReadMode.Read, PhoneModel);
+
+        empty.Single(g => g.Engine == ServerEngines.Model).NotRead.ShouldBeNull();
+        cut.Single(g => g.Engine == ServerEngines.Model).NotRead.ShouldBeNull();
+        empty.Where(g => g.Engine != ServerEngines.Model).ShouldAllBe(g => g.NotRead == null);
+    }
+
     [Fact]
     public void A_reader_item_claims_T1_and_carries_only_a_title_a_creator_and_a_kind()
     {

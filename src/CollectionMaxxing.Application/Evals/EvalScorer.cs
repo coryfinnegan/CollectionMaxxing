@@ -142,6 +142,8 @@ public static class EvalScorer
         var engines = new SortedDictionary<string, EngineSummary>(StringComparer.Ordinal);
 
         // The combination of the model and Vision (report only) is scored like an engine the phone read, from the same rows.
+        // A photo the server's reader did not read (timed out, failed) says nothing about what the reader finds: it is in neither server row, and the report names it.
+        photos = [.. photos.Where(p => !(p.Engine == ServerEngines.Model && p.NotRead is not null))];
         var everything = photos.Concat(EvalCombination.Of(photos, truths)).Concat(EvalCombination.OfServerRead(photos, truths));
         foreach (var byEngine in everything.Where(p => truths.ContainsKey(p.PhotoId)).GroupBy(p => p.Engine))
         {

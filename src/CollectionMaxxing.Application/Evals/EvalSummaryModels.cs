@@ -1,5 +1,6 @@
 #pragma warning disable CA1720 // "Single" is the set's name in the result file, not the System.Single type.
 using System.Text.Json.Serialization;
+using CollectionMaxxing.Application.ShelfReading;
 
 namespace CollectionMaxxing.Application.Evals;
 
@@ -110,9 +111,37 @@ public sealed record RegressionSkip(string Metric, string Reason);
 public sealed record EvalRegroundedFrom(string RunId, DateTimeOffset ReadAt);
 
 /// <summary>
+/// The golden photos the server's own reader did not read in this run (its read timed out, failed or was unavailable): they are left out of both server rows
+/// (<see cref="ServerEngines"/>), which are partial for that reason, and the regression check and the gate do not judge the server rows on them. A read that ended
+/// with no items is a real answer, not listed here. Ids and counts only, so the result file can be committed. <c>ByRow</c> is how many photos each server row lacks.
+/// </summary>
+public sealed record ServerNotRead(IReadOnlyList<string> PhotoIds, int TimedOut, int Failed, IReadOnlyDictionary<string, int> ByRow)
+{
+    /// <summary>The reason in words, for the report and the log: "14 photos not read: the reader timed out on 12 and failed on 2".</summary>
+    public string Describe() => PhotoIds.Count + (PhotoIds.Count == 1 ? " photo" : " photos") + " not read: the reader "
+        + string.Join(" and ", new[] { TimedOut > 0 ? "timed out on " + TimedOut : null, Failed > 0 ? "failed on " + Failed : null }.OfType<string>());
+}
+
+/// <summary>Why a server read counts as "not read" (<see cref="GroundedPhoto.NotRead"/>).</summary>
+public static class ServerNotReadReasons
+{
+    public const string TimedOut = "timed_out";
+    public const string Failed = "failed";
+
+    /// <summary>The reason a reading ended as it did, or null when the reading is an answer (<c>Ok</c>, or <c>CutShort</c> with the items it had).</summary>
+    public static string? Of(ShelfReadStatus status) => status switch
+    {
+        ShelfReadStatus.Ok or ShelfReadStatus.CutShort => null,
+        ShelfReadStatus.TimedOut => TimedOut,
+        _ => Failed,
+    };
+}
+
+/// <summary>
 /// The summary of one run. This is what the result file and <c>GET /api/admin/evals/runs/latest</c> hold. <c>Partial</c> marks a run the phone
 /// cancelled: <c>PhotosRun</c> of <c>PhotosInSet</c> golden photos (0 when not known) were run, the gate says incomplete and the regression check is skipped.
 /// <c>RegroundedFrom</c> is set only when the PC scored an earlier run's phone readings again with a newer server version; null for a phone run.
+/// <c>ServerNotRead</c> is set only when the server's reader did not read some photos (<see cref="ServerNotRead"/>); absent from the result file otherwise.
 /// </summary>
 public sealed record EvalSummary(
     string RunId,
@@ -131,7 +160,8 @@ public sealed record EvalSummary(
     int PhotosInSet = 0,
     string? ThresholdHash = null,
     string? BaselineNote = null,
-    EvalRegroundedFrom? RegroundedFrom = null);
+    EvalRegroundedFrom? RegroundedFrom = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ServerNotRead? ServerNotRead = null);
 
 /// <summary>
 /// The baseline the regression check compares to: the metrics, and the threshold fingerprint they were measured under
