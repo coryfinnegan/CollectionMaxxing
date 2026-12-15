@@ -9082,6 +9082,16 @@
                 "$ref": "#/components/schemas/EvalRegroundedFrom"
               }
             ]
+          },
+          "serverNotRead": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ServerNotRead"
+              }
+            ]
           }
         }
       },
@@ -11729,6 +11739,38 @@
             "items": {
               "type": "string",
               "format": "uuid"
+            }
+          }
+        }
+      },
+      "ServerNotRead": {
+        "required": [
+          "photoIds",
+          "timedOut",
+          "failed",
+          "byRow"
+        ],
+        "type": "object",
+        "properties": {
+          "photoIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "timedOut": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "byRow": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32"
             }
           }
         }

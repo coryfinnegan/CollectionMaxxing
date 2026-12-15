@@ -37,8 +37,17 @@ public sealed class EvalRegrounder(
     IOptions<EvalsOptions> options,
     IIdGenerator ids,
     TimeProvider clock,
-    ILogger<EvalRegrounder> logger)
+    ILogger<EvalRegrounder> logger,
+    IServerReadings? serverReadings = null)
 {
+    /// <summary>How long to wait between two tries at the photos the server's reader did not read: a busy graphics card is usually a game, which takes a while.</summary>
+    public static readonly TimeSpan UnreadRetryPause = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// How many times the unread photos are tried again before the worker stops until the next start or run, so a reader that is down for hours does not spin.
+    /// </summary>
+    public const int UnreadMaxTries = 6;
+
     private static readonly DomainError NothingGrounded = new(ErrorKind.Conflict, "evals.nothing_grounded", "None of the kept phone readings could be grounded.");
 
     /// <summary>
@@ -48,6 +57,12 @@ public sealed class EvalRegrounder(
     private static readonly IReadOnlyList<TimeSpan> RetryAfter = [.. EvalRunProcessor.RetryAfter.Take(EvalRunProcessor.RetryAfter.Count - 1)];
 
     public async Task<EvalRunStep> StepAsync(EvalRunProgress progress, CancellationToken cancellationToken)
+    {
+        var step = await RegroundStepAsync(progress, cancellationToken);
+        return step == EvalRunStep.Idle ? await RetryUnreadAsync(progress, cancellationToken) : step;
+    }
+
+    private async Task<EvalRunStep> RegroundStepAsync(EvalRunProgress progress, CancellationToken cancellationToken)
     {
         if (!golden.IsAvailable || !store.IsConfigured || !inputs.IsConfigured)
         {
@@ -94,6 +109,12 @@ public sealed class EvalRegrounder(
         {
             logger.LogInformation("Eval re-ground on start is switched off (Evals:RegroundOnStart); a reground.request file still asks for one.");
             return false;
+        }
+
+        if (latest?.ServerNotRead is not null && serverReadings is { IsConfigured: true })
+        {
+            // The reader owes photos of the result this start finds: try them now (a new server version re-grounds below, which reads them anyway). Switched off with the re-ground.
+            progress.Unread = new UnreadServerPhotos(0, clock.GetUtcNow());
         }
 
         var sha = BuildSha.Resolve(options.Value);
@@ -163,6 +184,7 @@ public sealed class EvalRegrounder(
                 return EvalRunStep.Idle;
             }
 
+            ArmRetry(progress, scored.Value.Summary, 0);
             return EvalRunStep.Worked;
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested)
@@ -179,6 +201,131 @@ public sealed class EvalRegrounder(
             // The message may name a path or a title; only the type is logged. The decision stays made: no new try before the next start or request.
             logger.LogWarning("Eval re-ground failed ({Failure}); it is tried again on the next start or request.", exception.GetType().Name);
             return EvalRunStep.Idle;
+        }
+    }
+
+    /// <summary>After a result is written: when it lacks photos the reader did not read, the next try at them is due after the pause, until the tries are used up.</summary>
+    private void ArmRetry(EvalRunProgress progress, EvalSummary written, int tries)
+    {
+        if (written.ServerNotRead is null || serverReadings is not { IsConfigured: true })
+        {
+            progress.Unread = null;
+            return;
+        }
+
+        if (tries >= UnreadMaxTries)
+        {
+            progress.Unread = null;
+            logger.LogWarning("Eval re-ground: the server's reader still has {Count} photos unread after {Tries} tries; no more until the next start or run.", written.ServerNotRead.PhotoIds.Count, tries);
+            return;
+        }
+
+        progress.Unread = new UnreadServerPhotos(tries, clock.GetUtcNow() + UnreadRetryPause);
+    }
+
+    /// <summary>
+    /// The server's reader did not read some golden photos of the latest result (a busy graphics card made its reads time out): once the pause is over and no phone run
+    /// is open, read just those again, at the reader's own turn (<see cref="IServerReadings"/> waits on the same gate as the scanner), and score the kept readings again
+    /// when they are all in (or, on the last try, when more are in than before). The pause is on the injected clock, the tries are bounded
+    /// (<see cref="UnreadMaxTries"/>) and a phone run that opens stops the read at once. A pass with nothing owed reads no file.
+    /// </summary>
+    private async Task<EvalRunStep> RetryUnreadAsync(EvalRunProgress progress, CancellationToken stopping)
+    {
+        if (progress.Unread is not { } due || clock.GetUtcNow() < due.DueAt || serverReadings is not { IsConfigured: true } || !golden.IsAvailable || !store.IsConfigured || !inputs.IsConfigured)
+        {
+            return EvalRunStep.Idle;
+        }
+
+        if (await RunIsOpenAsync(stopping))
+        {
+            return EvalRunStep.Idle; // waits for the run; the state stays
+        }
+
+        var latest = results.LoadLatestSummary();
+        if (latest?.ServerNotRead is not { } owed || KeptFor(latest) is not { } kept)
+        {
+            progress.Unread = null;
+            return EvalRunStep.Idle;
+        }
+
+        using var interrupted = CancellationTokenSource.CreateLinkedTokenSource(stopping, coordinator.RunOpenedToken);
+        var tries = due.Tries + 1;
+        try
+        {
+            var stillUnread = 0;
+            foreach (var photoId in owed.PhotoIds)
+            {
+                // Only these photos are read: every other reading is kept on disk and not asked for again.
+                if (await ReadOneAsync(photoId, interrupted.Token) is false)
+                {
+                    stillUnread++;
+                }
+            }
+
+            if (logger.IsEnabled(LogLevel.Information))
+            {
+                logger.LogInformation("Eval re-ground: tried the server's reader again on {Count} photos (try {Try} of {Tries}); {Left} still unread.", owed.PhotoIds.Count, tries, UnreadMaxTries, stillUnread);
+            }
+
+            var improved = stillUnread < owed.PhotoIds.Count;
+            if (stillUnread > 0 && !(improved && tries >= UnreadMaxTries))
+            {
+                progress.Unread = tries >= UnreadMaxTries ? null : new UnreadServerPhotos(tries, clock.GetUtcNow() + UnreadRetryPause);
+                if (progress.Unread is null)
+                {
+                    logger.LogWarning("Eval re-ground: the server's reader still has {Count} photos unread after {Tries} tries; no more until the next start or run.", stillUnread, tries);
+                }
+
+                return EvalRunStep.Idle;
+            }
+
+            var scored = await GroundAndScoreAsync(kept, interrupted.Token);
+            if (scored is null)
+            {
+                progress.Unread = due; // a phone run opened: nothing was written, and the tries made do not count against this one
+                return EvalRunStep.Idle;
+            }
+
+            if (!scored.IsSuccess)
+            {
+                logger.LogWarning("Eval re-ground of the unread photos failed ({Failure}); no more tries until the next start or run.", scored.Error!.Code);
+                progress.Unread = null;
+                return EvalRunStep.Idle;
+            }
+
+            ArmRetry(progress, scored.Value.Summary, tries);
+            return EvalRunStep.Worked;
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (interrupted.IsCancellationRequested)
+        {
+            await Task.Yield();
+            progress.Unread = due; // a phone run opened: it goes ahead, and this try is made again afterwards
+            logger.LogInformation("Eval re-ground: reading the unread photos stopped because a phone run was opened; the phone run goes ahead.");
+            return EvalRunStep.Idle;
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning("Eval re-ground of the unread photos failed ({Failure}); no more tries until the next start or run.", exception.GetType().Name);
+            progress.Unread = null;
+            return EvalRunStep.Idle;
+        }
+    }
+
+    /// <summary>One read of a photo the reader owes. True when it was read (or is not the reader's to read any more), false when it ended unread again. Never throws but for cancellation.</summary>
+    private async Task<bool> ReadOneAsync(string photoId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await serverReadings!.ReadAsync(photoId, false, cancellationToken) is not { } reading || ServerNotReadReasons.Of(reading.Result.Status) is null;
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning("Eval re-ground: reading an unread photo failed ({Failure}).", exception.GetType().Name);
+            return false;
         }
     }
 

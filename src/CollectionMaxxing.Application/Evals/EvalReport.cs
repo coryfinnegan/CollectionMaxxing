@@ -15,6 +15,9 @@ public static class EvalReport
 
     private const int MaxSkippedListed = 100;
 
+    /// <summary>Starts the reason of a regression skip made because the server rows lack photos the reader did not read; the rest is <see cref="ServerNotRead.Describe"/>.</summary>
+    private const string ServerPartialPrefix = "server rows partial, ";
+
     /// <summary>
     /// A one-time note in the gate section: gate results before ADR-032 measured the model alone, so they are not comparable with these.
     /// Drop it once no report from before the switch is still being compared.
@@ -38,8 +41,19 @@ public static class EvalReport
             .OrderBy(p => p.PhotoId, StringComparer.Ordinal).Select(p => (p.PhotoId, p.ReaderBoxes!)).ToList();
         var scored = EvalScorer.Score(run.Photos, truths);
         var metrics = EvalRegression.Flatten(scored.Engines);
+        var notRead = ServerNotReadOf(run, truths);
+        // Server rows that lack photos are partial: the regression check does not judge their numbers (the gate already falls back to the phone's rows when the server's shelf slice is short).
+        var judged = notRead is null ? metrics : metrics.Where(m => !ServerEngines.Is(EngineOfMetric(m.Key))).ToDictionary(m => m.Key, m => m.Value, StringComparer.Ordinal);
         var thresholdHash = EvalThresholds.Fingerprint(scoring ?? new ScoringThresholds());
         var note = string.IsNullOrWhiteSpace(run.BaselineNote) ? null : run.BaselineNote.Trim();
+        var check = EvalRegression.Check(
+            run.Partial ? null : baseline, judged, run.Partial, new ThresholdAttestation(thresholdHash, baselineThresholdHash, note), EvalRegression.Denominators(scored.Engines));
+        if (notRead is not null)
+        {
+            // Say what was not judged: the server rows' numbers are left out of the comparison, and the result itself gives the reason.
+            check = check with { Skipped = [.. check.Skipped ?? [], new RegressionSkip(ServerEngines.Vision, ServerPartialPrefix + notRead.Describe())] };
+        }
+
         var summary = new EvalSummary(
             run.RunId,
             run.At.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
@@ -50,16 +64,40 @@ public static class EvalReport
             skipped,
             scored.Engines,
             M3Gate.Evaluate(scored.Engines, run.Partial),
-            EvalRegression.Check(
-                run.Partial ? null : baseline, metrics, run.Partial, new ThresholdAttestation(thresholdHash, baselineThresholdHash, note), EvalRegression.Denominators(scored.Engines)),
+            check,
             metrics,
             run.Partial,
             run.Photos.Where(p => truths.ContainsKey(p.PhotoId)).Select(p => p.PhotoId).Distinct(StringComparer.Ordinal).Count(),
             photosInSet,
             thresholdHash,
             note,
-            regroundedFrom);
+            regroundedFrom,
+            notRead);
         return new EvaluatedRun(summary, scored.Misses, Markdown(summary, scored.Misses, serverReader, scored.SetAside, replayNote, readerBoxes));
+    }
+
+    private static string EngineOfMetric(string metric) => metric.Contains('.', StringComparison.Ordinal) ? metric[..metric.IndexOf('.', StringComparison.Ordinal)] : metric;
+
+    /// <summary>The photos with a truth file whose server read ended unread (<see cref="GroundedPhoto.NotRead"/>), or null when every read gave an answer.</summary>
+    private static ServerNotRead? ServerNotReadOf(GroundedRun run, IReadOnlyDictionary<string, TruthEntry> truths)
+    {
+        var unread = run.Photos.Where(p => p.Engine == ServerEngines.Model && p.NotRead is not null && truths.ContainsKey(p.PhotoId))
+            .GroupBy(p => p.PhotoId, StringComparer.Ordinal).Select(g => g.First()).OrderBy(p => p.PhotoId, StringComparer.Ordinal).ToList();
+        if (unread.Count == 0)
+        {
+            return null;
+        }
+
+        var withVision = run.Photos.Where(p => p.Engine == M3Gate.VisionEngine).Select(p => p.PhotoId).ToHashSet(StringComparer.Ordinal);
+        return new ServerNotRead(
+            [.. unread.Select(p => p.PhotoId)],
+            unread.Count(p => p.NotRead == ServerNotReadReasons.TimedOut),
+            unread.Count(p => p.NotRead != ServerNotReadReasons.TimedOut),
+            new SortedDictionary<string, int>(StringComparer.Ordinal)
+            {
+                [ServerEngines.Model] = unread.Count,
+                [ServerEngines.Vision] = unread.Count(p => withVision.Contains(p.PhotoId)),
+            });
     }
 
     /// <summary>The report that stays on the PC: the gate table, the regression check and the worst misses by id (truth against what was read).</summary>
@@ -102,6 +140,11 @@ public static class EvalReport
                 .AppendLine(" photos.** The phone cancelled it, so the gate says incomplete and it is not compared with the baseline or used as one.").AppendLine();
         }
 
+        if (summary.ServerNotRead is { } unread)
+        {
+            text.Append("**Server rows partial: ").Append(unread.Describe()).AppendLine(".** They are left out of `server_model` and `server_vision`, so those rows are not compared with the baseline and the gate does not read them; the phone's rows are judged as usual. They are read again later, on their own.")
+                .Append("Not read: ").Append(string.Join(", ", unread.PhotoIds.Select(id => "`" + id + "`"))).AppendLine(".").AppendLine();
+        }
 
         text.Append("## M3 gate: ").AppendLine(summary.Gate.Verdict.ToUpperInvariant()).AppendLine();
         if (summary.Gate.Engine == M3Gate.ServerFirstMeasuredEngine)
@@ -139,7 +182,12 @@ public static class EvalReport
         }
 
         // A baseline metric whose definition changed is not compared. Say so, once per reason, so the change does not pass silently.
-        foreach (var group in (summary.Regression.Skipped ?? []).GroupBy(s => s.Reason, StringComparer.Ordinal))
+        foreach (var partialSkip in (summary.Regression.Skipped ?? []).Where(s => s.Reason.StartsWith(ServerPartialPrefix, StringComparison.Ordinal)))
+        {
+            text.AppendLine().Append("Not compared: ").Append(partialSkip.Metric).Append(" (").Append(partialSkip.Reason[ServerPartialPrefix.Length..]).AppendLine("). It is compared again once the reader has read them.");
+        }
+
+        foreach (var group in (summary.Regression.Skipped ?? []).Where(s => !s.Reason.StartsWith(ServerPartialPrefix, StringComparison.Ordinal)).GroupBy(s => s.Reason, StringComparer.Ordinal))
         {
             text.AppendLine().Append("Not compared: ").Append(string.Join(", ", group.Select(s => s.Metric))).Append(". The baseline's value is from before ")
                 .Append(group.Key).AppendLine(", so it is not the same measure as this run's. It is compared again once the baseline is replaced by a run of this version.");
@@ -164,6 +212,11 @@ public static class EvalReport
 
             AppendSlice(text, "Shelf", numbers.Shelf);
             AppendSlice(text, "Single", numbers.Single);
+            if (ServerEngines.Is(engine) && summary.ServerNotRead is { } notRead)
+            {
+                text.Append("- Not read, so not in these numbers: ").Append(notRead.ByRow.GetValueOrDefault(engine)).Append(" (timed out ").Append(notRead.TimedOut).Append(", failed ").Append(notRead.Failed).AppendLine(").");
+            }
+
             if (engine == ServerEngines.Model && readerBoxes is { Count: > 0 })
             {
                 AppendReaderBoxes(text, readerBoxes);

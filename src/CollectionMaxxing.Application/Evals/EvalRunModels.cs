@@ -207,6 +207,7 @@ public sealed record GroundedOcrProbe(string Name, long Ms, IReadOnlyList<Ground
 /// <param name="SkippedItems">The reads of this row that <c>/identify</c> skips (<see cref="GroundedItem.Skipped"/>). Nothing scores them; <see cref="EvalCombination"/> settles its places over them and drops them afterwards, as <c>/identify</c> does. Null when none.</param>
 /// <param name="SkippedItemsLentPrint">As <see cref="SkippedItems"/>, for the grounding with the shelf's printed kind lent (<see cref="ItemsLentPrint"/>).</param>
 /// <param name="SkippedSegmentsLentPrint">As <see cref="SkippedSegments"/>, for the grounding with the shelf's printed kind lent: the combined row uses it whenever it uses <see cref="ItemsLentPrint"/>.</param>
+/// <param name="NotRead">Only the <c>server_model</c> photo, and only when the reader's read did not end <c>Ok</c> or <c>CutShort</c> (<see cref="ServerNotReadReasons"/>): the photo was not read, which is not the same as the reader finding nothing. <see cref="EvalScorer"/> leaves it out of both server rows and the summary names it (<see cref="ServerNotRead"/>). Null on every other row.</param>
 /// <param name="ReaderBoxes">Only the <c>server_model</c> photo, and only when the reader's boxes turn gave boxes: how well they placed the items against the phone's pieces. Information only; nothing scores or compares it (<see cref="ReaderBoxMeasure"/>).</param>
 public sealed record GroundedPhoto(
     string PhotoId,
@@ -232,7 +233,8 @@ public sealed record GroundedPhoto(
     IReadOnlyList<GroundedItem>? SkippedItems = null,
     IReadOnlyList<GroundedItem>? SkippedItemsLentPrint = null,
     int? SkippedSegmentsLentPrint = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ReaderBoxMeasure? ReaderBoxes = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ReaderBoxMeasure? ReaderBoxes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NotRead = null);
 
 /// <summary>A whole run after grounding. Kept on the PC (it has titles): re-scoring it needs no phone and no provider.</summary>
 public sealed record GroundedRun(
