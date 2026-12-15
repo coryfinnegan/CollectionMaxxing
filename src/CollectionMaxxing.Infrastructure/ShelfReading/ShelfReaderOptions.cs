@@ -40,8 +40,8 @@ public sealed class ShelfReaderOptions
 
     /// <summary>
     /// After the titles are read, ask the model once more where each listed title is (a third turn after the second look), so a card can light its spine. A
-    /// boxes turn that fails, times out or is nonsense gives no boxes and never fails the read. Off by default: the server deploys before the app, and
-    /// the app that is out draws an approximate box like an exact one; it is switched on (here, by changing the default) once the app's softer style has shipped.
+    /// boxes turn that fails, times out or is nonsense gives no boxes and never fails the read. Off by default; the PC's compose file switches it on
+    /// (<c>ShelfReader__BoxesTurn</c>), now that the app draws an approximate place softly (#924).
     /// </summary>
     public bool BoxesTurn { get; set; }
 
