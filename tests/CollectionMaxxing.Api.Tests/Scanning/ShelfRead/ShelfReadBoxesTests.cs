@@ -232,6 +232,22 @@ public class ShelfReadBoxesTests(ApiFixture api) : ShelfReadTest(api)
     }
 
     [Fact]
+    public async Task Two_phone_pieces_in_the_readers_box_one_within_reach_and_one_not_the_row_still_takes_the_readers_own_box()
+    {
+        var (editor, sessionId) = await ArrangeAsync(Meadow);
+        using var _ = editor;
+        // Centres 0.325 (0.015 from the reader's centre 0.34: within reach) and 0.375 (inside the box, 0.035 away): the row cannot tell which spine it is.
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", PhoneBook("Zzyzx Qwerty Unknown", 0.30), PhoneBook("Xylo Quux Nothing", 0.35));
+        ReaderFinds([Meadow], [new ShelfBox(0.28, 0.05, 0.12, 0.9)]);
+
+        await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
+        var row = (await EventuallyAsync(() => RowsAsync(sessionId), rows => rows.All(r => r.BoxX is not null))).Single();
+
+        row.BoxX.ShouldBe(0.28);
+        row.BoxSource.ShouldBe(BoxSource.Server);
+    }
+
+    [Fact]
     public async Task A_piece_inside_the_readers_box_but_more_than_a_fiftieth_from_its_centre_is_not_lent()
     {
         var (editor, sessionId) = await ArrangeAsync(Meadow);
