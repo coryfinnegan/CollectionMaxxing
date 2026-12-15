@@ -230,6 +230,10 @@ internal static class ShelfReadEndpoint
                 await afterwards(stopping);
             }
         }
+        catch (OperationCanceledException cancelled)
+        {
+            answered.TrySetCanceled(cancelled.CancellationToken); // the phone dropped while the read waited for its turn: a cancelled read, not a failed one
+        }
 #pragma warning disable CA1031 // Before the answer, a failure is the request's; after it, nothing may escape this task.
         catch (Exception exception)
 #pragma warning restore CA1031
