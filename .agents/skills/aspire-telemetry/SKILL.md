@@ -100,14 +100,15 @@ the API run created (dev keys; gitignored but leave no trace).
 
 ## Prod telemetry (read-only; the dashboard is lead-owned)
 
-- Prod dashboard: `http://127.0.0.1:18888`, image 9.0.0. It predates the
-  telemetry API, so the CLI cannot query it ("does not have the telemetry
-  API enabled"). A human can still read recent entries in the browser UI;
-  agents cannot. Upgrading that image + enabling the API is a prod hosting
-  change for the lead, not this loop.
+- Prod dashboard: `http://127.0.0.1:18888`, image 13.6.5 since 2026-12-15
+  (9.0.0 before, which predated the telemetry API). The upgrade was a
+  security patch only: nobody has yet checked that the CLI can query prod,
+  so try the query and report what it says. A human can always read recent
+  entries in the browser UI. Changing the dashboard's settings is a prod
+  hosting change for the lead, not this loop.
 - Prod API exports OTLP to the dashboard (`OTEL_EXPORTER_OTLP_ENDPOINT`
-  in `deploy/docker-compose.yml`), so once the dashboard is upgraded the
-  same `aspire otel ... --dashboard-url` queries work against prod.
+  in `deploy/docker-compose.yml`), so the same
+  `aspire otel ... --dashboard-url` queries are the ones to try against prod.
 - Console history: `docker logs <container> --since/--until` only reaches
   the current container; a redeploy discards the old container's logs.
 - Deploy state: `C:\CollectionMaxxing\logs\deployer.log` records every

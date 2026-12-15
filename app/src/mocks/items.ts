@@ -11,6 +11,7 @@ import type {
   ItemSummaryDto,
   ReleaseDto,
   ReleaseFormat,
+  RematchItemRequest,
   UpdateItemRequest,
   WorkDto,
   WorkKind,
@@ -305,7 +306,22 @@ export const handlers = [
     const id = new URL(request.url).pathname.split('/').pop()?.replace(':rematch', '');
     const entry = live(id);
     if (!entry) return problem(404, 'Not found');
-    const body = (await request.json()) as { releaseId?: string | null; barcode?: string | null };
+    const body = (await request.json()) as RematchItemRequest;
+    // A new format, platform or edition (#905): the release is edited in place and the verified mark resets.
+    if (body.format || body.platform || body.edition !== undefined) {
+      if (request.headers.get('If-Match') !== etagOf(entry)) return problem(412, 'This item changed since you loaded it.');
+      if (body.releaseId || body.barcode) return problem(400, 'Send a release or a barcode, not both.', undefined, { code: 'item.edition_or_release' });
+      if (body.format) entry.release.format = body.format;
+      if (body.platform) entry.release.platform = { id: `p-${body.platform}`, name: body.platform, shortName: body.platform, manufacturer: null };
+      if (body.edition !== undefined && body.edition !== null) entry.release.edition = body.edition.trim() || null;
+      entry.item.editionVerified = false;
+      entry.item.updatedAt = new Date().toISOString();
+      entry.version += 1;
+      const same = itemsState.entries.filter(
+        (e) => e !== entry && !e.item.deletedAt && e.work.id === entry.work.id && e.release.format === entry.release.format && e.release.edition === entry.release.edition,
+      );
+      return HttpResponse.json({ ...entry.item, otherCopiesOnRelease: same.length }, { headers: { ETag: etagOf(entry) } });
+    }
     if (body.releaseId && body.barcode) return problem(400, 'Send a release or a barcode, not both.');
     if (body.barcode === CROSS_WORK_BARCODE) {
       return problem(409, 'Conflict', undefined, { detail: 'That barcode belongs to Dune Messiah.', code: 'item.barcode_other_work' });

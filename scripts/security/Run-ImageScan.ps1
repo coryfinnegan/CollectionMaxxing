@@ -26,7 +26,7 @@ function Get-TrivyCounts {
             if (-not $v) { continue }
             if ($v.Severity -in 'CRITICAL', 'HIGH') { $c[$v.Severity]++ }
             if ($v.FixedVersion) { $c.Fixable++ } else { $c.Unfixed++ }
-            $ids.Add("$($v.VulnerabilityID) $($v.PkgName) [$($v.Severity)$(if (-not $v.FixedVersion) { ', unfixed' })]")
+            $ids.Add("$($v.VulnerabilityID) $($v.PkgName) $($v.InstalledVersion)$(if ($v.FixedVersion) { " (fixed in $($v.FixedVersion))" }) [$($v.Severity)$(if (-not $v.FixedVersion) { ', unfixed' })]")
         }
     }
     [pscustomobject]@{ Counts = $c; Ids = @($ids | Select-Object -Unique); Found = $true }
