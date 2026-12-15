@@ -18,6 +18,12 @@ public enum BoxSource
 {
     Ocr,
     Rect,
+
+    /// <summary>
+    /// The box is the server reader's own, approximate: the app draws it softer than a phone box, and the settle never counts it as a placed
+    /// box (an exact one replaces it). A box taken from a phone piece keeps that piece's source.
+    /// </summary>
+    Server,
 }
 
 public enum CandidateResolution

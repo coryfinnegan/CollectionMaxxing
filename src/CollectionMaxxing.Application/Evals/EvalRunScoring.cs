@@ -164,7 +164,8 @@ public sealed class EvalRunScoring(
             {
                 if (await serverReadings.ReadAsync(photoId, server == ServerReadMode.CachedOnly, cancellationToken) is { } reading)
                 {
-                    grounded.Add(await GroundServerRowAsync(photoId, reading, printKind, memo, printedPlatforms, cancellationToken));
+                    var phoneReads = visionIndex >= 0 && results[visionIndex].Outcome == EvalOutcome.Ok ? results[visionIndex].Items : null;
+                    grounded.Add((await GroundServerRowAsync(photoId, reading, printKind, memo, printedPlatforms, cancellationToken)) with { ReaderBoxes = ReaderBoxMeasure.Of(reading.Result.Items, phoneReads) });
                 }
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)

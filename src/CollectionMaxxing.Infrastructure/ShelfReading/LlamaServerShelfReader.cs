@@ -80,10 +80,19 @@ public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<She
             var firstMessage = FirstMessage(jpeg, settings);
             var first = await SendAsync(settings, [firstMessage], settings.MaxTokens, timeout.Token);
             var result = first.Result;
+            string? secondContent = null;
             if (settings.SecondLook && first.Content is not null && result.Status == ShelfReadStatus.Ok && result.Items.Count > 0 && !first.Degenerate
                 && TimeSpan.FromSeconds(settings.TimeoutSeconds) - clock.Elapsed >= SecondLookFloor)
             {
-                result = await SecondLookAsync(settings, firstMessage, first.Content, result, clock, cancellationToken, timeout.Token);
+                (result, secondContent) = await SecondLookAsync(settings, firstMessage, first.Content, result, clock, cancellationToken, timeout.Token);
+            }
+
+            if (settings.BoxesTurn && first.Content is not null && result.Status == ShelfReadStatus.Ok && result.Items.Count > 0 && !first.Degenerate)
+            {
+                // The boxes turn is not run here: the titles are answered first, and the caller asks for the boxes when it is ready.
+                var items = result.Items;
+                var conversation = BoxesConversation(firstMessage, first.Content, secondContent);
+                result = result with { Locate = token => LocateAsync(settings, conversation, items, token) };
             }
 
             LogRead(result.Status, result.Items.Count, (int)clock.ElapsedMilliseconds, first.HttpStatus);
@@ -122,13 +131,13 @@ public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<She
         },
     };
 
-    private static object Body(ShelfReaderOptions settings, object[] messages, int maxTokens) => new
+    private static object Body(ShelfReaderOptions settings, object[] messages, int maxTokens, string schemaName = "shelf_items", object? schema = null) => new
     {
         model = settings.Model,
         temperature = 0,
         max_tokens = maxTokens,
         messages,
-        response_format = new { type = "json_schema", json_schema = new { name = "shelf_items", strict = true, schema = ItemsSchema } },
+        response_format = new { type = "json_schema", json_schema = new { name = schemaName, strict = true, schema = schema ?? ItemsSchema } },
     };
 
     /// <summary>One turn: what it read, the model's words exactly (null when none), whether it was not a clean answer (cut short, or the repeat rule dropped or cut items: no second look after it, and a second turn like it is not accepted), and the HTTP status.</summary>
@@ -157,7 +166,7 @@ public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<She
     /// Asks once more for items the first answer left out. A second answer that does not end normally, does not parse, errors or runs out of time is dropped whole
     /// and the first answer stands; only the caller's own cancellation propagates.
     /// </summary>
-    private async Task<ShelfReadResult> SecondLookAsync(
+    private async Task<(ShelfReadResult Result, string? Content)> SecondLookAsync(
         ShelfReaderOptions settings, object firstMessage, string firstContent, ShelfReadResult first, Stopwatch clock, CancellationToken caller, CancellationToken budget)
     {
         var before = (int)clock.ElapsedMilliseconds;
@@ -177,7 +186,7 @@ public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<She
                 var seen = first.Items.Select(i => i.Title.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var extra = second.Result.Items.Where(i => !seen.Contains(i.Title.Trim())).ToList();
                 LogSecondLook(outcome, extra.Count, (int)clock.ElapsedMilliseconds - before);
-                return extra.Count == 0 ? first : new ShelfReadResult([.. first.Items, .. extra], ShelfReadStatus.Ok);
+                return extra.Count == 0 ? (first, null) : (new ShelfReadResult([.. first.Items, .. extra], ShelfReadStatus.Ok), second.Content);
             }
         }
         catch (OperationCanceledException) when (caller.IsCancellationRequested)
@@ -194,7 +203,7 @@ public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<She
         }
 
         LogSecondLook(outcome, 0, (int)clock.ElapsedMilliseconds - before);
-        return first;
+        return (first, null);
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Shelf second look ended {Status} and added {Count} items in {Milliseconds} ms.")]

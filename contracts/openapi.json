@@ -6994,6 +6994,7 @@
         "enum": [
           "ocr",
           "rect",
+          "server",
           null
         ]
       },

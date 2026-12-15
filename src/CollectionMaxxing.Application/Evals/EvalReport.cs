@@ -34,6 +34,8 @@ public static class EvalReport
         string? serverReader = null,
         string? replayNote = null)
     {
+        var readerBoxes = run.Photos.Where(p => p.Engine == ServerEngines.Model && p.ReaderBoxes is not null)
+            .OrderBy(p => p.PhotoId, StringComparer.Ordinal).Select(p => (p.PhotoId, p.ReaderBoxes!)).ToList();
         var scored = EvalScorer.Score(run.Photos, truths);
         var metrics = EvalRegression.Flatten(scored.Engines);
         var thresholdHash = EvalThresholds.Fingerprint(scoring ?? new ScoringThresholds());
@@ -57,11 +59,11 @@ public static class EvalReport
             thresholdHash,
             note,
             regroundedFrom);
-        return new EvaluatedRun(summary, scored.Misses, Markdown(summary, scored.Misses, serverReader, scored.SetAside, replayNote));
+        return new EvaluatedRun(summary, scored.Misses, Markdown(summary, scored.Misses, serverReader, scored.SetAside, replayNote, readerBoxes));
     }
 
     /// <summary>The report that stays on the PC: the gate table, the regression check and the worst misses by id (truth against what was read).</summary>
-    public static string Markdown(EvalSummary summary, IReadOnlyList<EvalMiss> misses, string? serverReader = null, IReadOnlyList<EvalSetAside>? setAside = null, string? replayNote = null)
+    public static string Markdown(EvalSummary summary, IReadOnlyList<EvalMiss> misses, string? serverReader = null, IReadOnlyList<EvalSetAside>? setAside = null, string? replayNote = null, IReadOnlyList<(string PhotoId, ReaderBoxMeasure Measure)>? readerBoxes = null)
     {
         var text = new StringBuilder();
         if (summary.RegroundedFrom is { } from)
@@ -162,6 +164,11 @@ public static class EvalReport
 
             AppendSlice(text, "Shelf", numbers.Shelf);
             AppendSlice(text, "Single", numbers.Single);
+            if (engine == ServerEngines.Model && readerBoxes is { Count: > 0 })
+            {
+                AppendReaderBoxes(text, readerBoxes);
+            }
+
             text.Append("Thermal state at the end: ").AppendLine(numbers.ThermalAtEnd ?? "n/a").AppendLine();
 
             var own = misses.Where(m => m.Engine == engine).OrderBy(m => Severity(m.Kind)).ThenBy(m => m.PhotoId, StringComparer.Ordinal).ToList();
@@ -196,6 +203,20 @@ public static class EvalReport
         }
 
         return text.ToString();
+    }
+
+    /// <summary>The reader's boxes turn against the phone's pieces, per photo and over all of them. Information only: not in the gate, the metrics, the baseline or the regression check.</summary>
+    private static void AppendReaderBoxes(StringBuilder text, IReadOnlyList<(string PhotoId, ReaderBoxMeasure Measure)> photos)
+    {
+        var matched = photos.Sum(p => p.Measure.Matched);
+        var contained = photos.Sum(p => p.Measure.Contained);
+        text.Append("- Reader boxes (information; not part of the gate or the regression check): ").Append(photos.Count).Append(" photos, ")
+            .Append(photos.Sum(p => p.Measure.Boxed)).Append(" of ").Append(photos.Sum(p => p.Measure.Items)).Append(" items boxed; the reader's box holds the matched phone piece's centre for ")
+            .Append(contained).Append(" of ").Append(matched).Append(matched == 0 ? string.Empty : " (" + Number(Math.Round(100.0 * contained / matched, 1)) + "%)").AppendLine(".");
+        foreach (var (photoId, measure) in photos)
+        {
+            text.Append("  - `").Append(photoId).Append("`: ").AppendLine(measure.Describe());
+        }
     }
 
     private static int Severity(string kind) => kind switch

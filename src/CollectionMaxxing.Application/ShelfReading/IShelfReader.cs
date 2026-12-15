@@ -20,13 +20,32 @@ public enum ShelfReadStatus
     Off,
 }
 
-/// <summary>One item the reader saw. <see cref="Creator"/> is empty when none is printed.</summary>
-public sealed record ShelfReadItem(string Title, string Creator, ShelfItemKind Kind);
+/// <summary>Where the reader says one item sits in the photo: x, y, width and height, each 0 to 1, origin top left. A hint, approximate on a dense shelf.</summary>
+public sealed record ShelfBox(double X, double Y, double Width, double Height)
+{
+    public double CentreX => X + (Width / 2);
 
-/// <summary>The items a picture showed, in the order read, and how the read ended.</summary>
+    public double CentreY => Y + (Height / 2);
+}
+
+/// <summary>One item the reader saw. <see cref="Creator"/> is empty when none is printed. <see cref="Box"/> is where the reader's boxes turn put it (null: none said).</summary>
+public sealed record ShelfReadItem(string Title, string Creator, ShelfItemKind Kind, ShelfBox? Box = null);
+
+/// <summary>
+/// The items a picture showed, in the order read, and how the read ended. <see cref="Locate"/> is the reader's boxes turn, not yet run: titles come first and the
+/// caller asks for the boxes when it has what it needs (the reader holds the picture and the first answer for it). Null when the reader has no such turn (it is
+/// off, the read failed or was cut short, or the settings turn it off). The delegate returns one entry per item, in order, null for an item with no box; it never
+/// fails (a boxes turn that fails, times out or is nonsense returns no boxes at all), and only the caller's own cancellation propagates.
+/// </summary>
 public sealed record ShelfReadResult(IReadOnlyList<ShelfReadItem> Items, ShelfReadStatus Status)
 {
+    public Func<CancellationToken, Task<IReadOnlyList<ShelfBox?>>>? Locate { get; init; }
+
     public static ShelfReadResult Empty(ShelfReadStatus status) => new([], status);
+
+    /// <summary>The same read with the boxes put on its items (a list as long as <see cref="Items"/>); the boxes turn is spent.</summary>
+    public ShelfReadResult WithBoxes(IReadOnlyList<ShelfBox?> boxes) =>
+        new([.. Items.Select((item, i) => i < boxes.Count && boxes[i] is { } box ? item with { Box = box } : item)], Status);
 }
 
 /// <summary>

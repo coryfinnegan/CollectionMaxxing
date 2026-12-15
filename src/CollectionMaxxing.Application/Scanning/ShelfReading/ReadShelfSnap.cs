@@ -16,8 +16,13 @@ using Microsoft.Extensions.Logging;
 
 namespace CollectionMaxxing.Application.Scanning.ShelfReading;
 
-/// <summary>What a shelf read answers: the rows it added, then the phone's rows it skipped, and how many items the reader read (for the log; never their words).</summary>
-public sealed record ShelfReadAnswer(CandidatesDto Candidates, int ItemsRead);
+/// <summary>
+/// What a shelf read answers: the rows it added, then the phone's rows it skipped, and how many items the reader read (for the log; never their words).
+/// <see cref="BoxesAfterwards"/> is the rest of the read when the reader has a boxes turn: the caller answers first, then runs it (with the token that
+/// stops the work, not the phone's request) and waits for it to return before it lets go of the scope the handler was made in. It holds the reader's turn
+/// until it returns, never fails, and gives the rows boxes when the reader found them. Null when there is nothing more to do.
+/// </summary>
+public sealed record ShelfReadAnswer(CandidatesDto Candidates, int ItemsRead, Func<CancellationToken, Task>? BoxesAfterwards = null);
 
 /// <summary>
 /// Use case: the phone has had <c>identify</c> answer a shelf snap, and now sends the same picture for the server's own reader (ADR-033).
@@ -153,20 +158,116 @@ public static class ReadShelfSnap
             }
             finally
             {
-                turn.Dispose();
+                turn.Dispose(); // reads go first: the reader is free again the moment the titles are read
             }
 
-            if (read.Status == ShelfReadStatus.Off)
             {
-                return ShelfReadErrors.ReaderOff;
-            }
+                if (read.Status == ShelfReadStatus.Off)
+                {
+                    return ShelfReadErrors.ReaderOff;
+                }
 
-            if (!PcShelfUpgrade.IsUsable(read.Status))
+                if (!PcShelfUpgrade.IsUsable(read.Status))
+                {
+                    return ShelfReadErrors.ReaderUnavailable; // nothing was changed; the snap can be sent again
+                }
+
+                _keptHere = false;
+                var answered = await KeepAsync(session, snap, read.Items, userId, cancellationToken);
+                if (answered.IsSuccess && _keptHere && read.Locate is { } locate)
+                {
+                    return answered.Value with { BoxesAfterwards = token => LocateAndApplyAsync(session, snap, read.Items, locate, token) };
+                }
+
+                return answered;
+            }
+        }
+
+        /// <summary>This request wrote the snap's server rows (not a twin before it): only then are the reader's boxes for them.</summary>
+        private bool _keptHere;
+
+        /// <summary>
+        /// Runs the boxes turn after the read's answer is out, then gives the snap's server rows their boxes (<see cref="ServerBoxes"/>), in the session's lock.
+        /// The turn takes the reader only when it is idle and no read waits (<see cref="ShelfReadGate.WaitWhenIdleAsync"/>), so a read always goes first; one that
+        /// cannot start within <see cref="ShelfReadGate.BoxesWait"/> is dropped. The reader is given back the moment the turn's HTTP call ends, before any
+        /// database work. Never fails the read: a dropped or empty turn, a session closed or cleaned up since, or any failure leaves the rows as they are. Only the
+        /// API stopping cancels it.
+        /// </summary>
+        private async Task LocateAndApplyAsync(
+            ScanSession session, ScanSnap snap, IReadOnlyList<ShelfReadItem> found, Func<CancellationToken, Task<IReadOnlyList<ShelfBox?>>> locate, CancellationToken stopping)
+        {
+            try
             {
-                return ShelfReadErrors.ReaderUnavailable; // nothing was changed; the snap can be sent again
-            }
+                IReadOnlyList<ShelfBox?> boxes;
+                using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(stopping))
+                {
+                    waiting.CancelAfter(gate.BoxesWait);
+                    IDisposable turn;
+                    try
+                    {
+                        turn = await gate.WaitWhenIdleAsync(waiting.Token);
+                    }
+                    catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
+                    {
+                        logger.LogInformation("The boxes turn could not start in time; the rows keep no boxes.");
+                        return;
+                    }
 
-            return await KeepAsync(session, snap, read.Items, userId, cancellationToken);
+                    using (turn)
+                    {
+                        boxes = await locate(stopping);
+                    }
+                }
+
+                var byRead = new Dictionary<int, ShelfBox>();
+                var readIndex = 0;
+                for (var i = 0; i < found.Count && readIndex < MaxItems; i++)
+                {
+                    if (string.IsNullOrWhiteSpace(found[i].Title))
+                    {
+                        continue; // not a read: it has no row, as in KeepAsync
+                    }
+
+                    if (i < boxes.Count && boxes[i] is { } box)
+                    {
+                        byRead[readIndex] = box;
+                    }
+
+                    readIndex++;
+                }
+
+                if (byRead.Count == 0)
+                {
+                    return;
+                }
+
+                await using (await sessionLock.AcquireAsync(session.Id, stopping))
+                {
+                    // The rows this scope's context still holds are as the read made them; whatever the person did since is in the database,
+                    // so ServerBoxes looks at the database's rows.
+                    var status = await db.ScanSessions.AsNoTracking().Where(s => s.Id == session.Id).Select(s => (ScanSessionStatus?)s.Status).FirstOrDefaultAsync(stopping);
+                    if (status != ScanSessionStatus.Open)
+                    {
+                        return; // closed or cleaned up since
+                    }
+
+                    var gained = await ServerBoxes.ApplyAsync(db, session.Id, snap.Id, byRead, stopping);
+                    if (logger.IsEnabled(LogLevel.Information))
+                    {
+                        logger.LogInformation("Shelf boxes put on {Rows} of {Items} server rows.", gained, byRead.Count);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+            {
+                // the API is stopping: the rows have no boxes
+            }
+#pragma warning disable CA1031 // The titles are answered and kept; whatever goes wrong with the boxes must not fail the read.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                logger.LogWarning("Putting the reader's boxes on the rows failed ({Failure}); the rows have none.", exception.GetType().Name);
+            }
         }
 
         /// <summary>
@@ -290,6 +391,7 @@ public static class ReadShelfSnap
 
                 snap.ServerReadAt = clock.GetUtcNow();
                 await db.SaveChangesAsync(cancellationToken);
+                _keptHere = true;
             }
 
             // A read the providers ran out of time for is finished by the same job that finishes identify's.
