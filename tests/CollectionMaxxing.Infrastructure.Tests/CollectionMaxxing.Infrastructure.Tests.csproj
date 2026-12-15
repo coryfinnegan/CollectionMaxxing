@@ -7,6 +7,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="WireMock.Net" />
+    <!-- Security pin: WireMock.Net brings ASP.NET Core 2.3's WebUtilities 2.3.0 (CVE-2026-118750). -->
+    <PackageReference Include="Microsoft.AspNetCore.WebUtilities" />
     <PackageReference Include="OpenCvSharp4" />
   </ItemGroup>
 
