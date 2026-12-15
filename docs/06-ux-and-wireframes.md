@@ -255,12 +255,12 @@ One layout, no modes (#896). At most two buttons in the action row; everything e
 │ │      Edit      ││    Lend it     │ │
 │ └────────────────┘└────────────────┘ │
 │  Your copy                           │
+│  Status         Owned                │
+│  Location       Living room › Shelf 2│
 │  Condition      Good                 │
-│  Location       Living room › Shelf 2 ›
 │  Acquired       Jun 2, 2024          │
 │  Tags           sci-fi               │
 │  Notes          Slipcover missing    │
-│  Added by       Sam                  │
 │ ──────────────────────────────────── │
 │  Also in your library                │
 │  [cv] The Matrix · VHS · Shelf B     │
@@ -270,13 +270,13 @@ One layout, no modes (#896). At most two buttons in the action row; everything e
 └──────────────────────────────────────┘
 ```
 
-- **The action row** holds the next sensible move first: **Edit** on an item you own, or **I got it**, **Found it**, **Got it back** beside **Edit** on a wishlist, missing or lent item. A viewer sees no action row.
+- **The action row** holds the next sensible move first: **Edit** on an item you own, or **I got it**, **Found it**, **Got it back** beside **Edit** on a wishlist, missing, lent or sold item. A viewer sees no action row.
 - **Lend it** opens a small sheet, "Lent to", and saves the status, the name and the date in one step, with Undo ("Lent to Sam"). Reminders come in v1.1.
-- **Your copy** shows only the rows that are set. **Location** opens the Move sheet; an owned item with no place says "Not placed" so it stays reachable.
+- **Your copy** always shows Status, and the other rows only when they are set. **Location** opens the Move sheet; an owned item with no place says "Not placed" so it stays reachable.
 - **Edit** also changes what the item is (#897): format, platform and edition. Condition, location, notes and everything else about your copy is kept.
-- **More** holds Mark as missing, Sold or gave it away, Scan the barcode, and **Delete** last, in the danger style. Delete asks first ("Delete The Matrix?", **Delete** / **Keep it**); a deleted item goes to "Recently deleted" for 30 days, and Undo works as before.
-- When the edition was never checked, the header says "Edition not checked" with **Scan the barcode** under it.
-- **Added by** appears once your library has more than one member.
+- **More** holds the rare moves: on an owned item Mark as missing and Sold or gave it away, plus Scan the barcode on the phone when the edition was never checked. **Delete** is always last, in the danger style. Delete asks first ("Delete The Matrix?", **Delete** / **Keep it**); a deleted item goes to "Recently deleted" for 30 days, and Undo works as before.
+- When the edition was never checked, the screen says "Edition not checked" below the cover, with **Scan the barcode** under it on the phone.
+- **Added by** (once your library has more than one member) is planned, not built yet.
 
 ### M7 · Me
 
