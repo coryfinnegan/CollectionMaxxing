@@ -1,10 +1,10 @@
-// Test doubles for the engines: a FakeVisionEngine fed from small fixture sets, and a cropper that makes up still names.
+// Test doubles for the engines: a FakeVisionEngine fed from small fixture sets.
 import { FakeVisionEngine } from '../../../../modules/cm-vision/src/FakeVisionEngine';
 import type { ModelItem, ReadItemsOptions, ReadItemsResult, Rect, TextLine } from '../../../../modules/cm-vision/src/types';
 import { DEFAULT_LOCAL_TUNING } from './defaults';
 import { ocrTextOf } from './FmTextEngine';
 import { cleanLines } from './lines';
-import type { Still, StillCropper } from './types';
+import type { Still } from './types';
 
 type FixtureSet = NonNullable<ConstructorParameters<typeof FakeVisionEngine>[0]>;
 
@@ -98,15 +98,6 @@ export class RecordingVision extends FakeVisionEngine {
   override async extractItems(ocrText: string, options: ReadItemsOptions, onItem?: (item: ModelItem) => void) {
     this.extractCalls.push({ ocrText, options });
     return super.extractItems(ocrText, options, onItem);
-  }
-}
-
-/** Makes up a still name for each crop and remembers the regions asked for. */
-export class FakeCropper implements StillCropper {
-  readonly regions: Rect[] = [];
-  async crop(still: Still, region: Rect): Promise<Still> {
-    this.regions.push(region);
-    return { uri: `${still.uri}#crop${this.regions.length}`, width: still.width * region.width, height: still.height * region.height };
   }
 }
 

@@ -36,11 +36,8 @@ export interface ReadItem {
   order: number;
   confidence: ModelConfidence;
   /**
-   * Set on a shelf shot's item that only the picture model read: at a place where the Vision pipeline found nothing, or beside a Vision item that read
-   * the place as something else (`addableItems`). The model can read a title that happens to exist, so the server matches such an item but keeps it for
-   * review (tier T2 at most) instead of adding it; it is also how the server tells the two engines' reads of one place apart, so that it shows the one
-   * that grounds better. An item Vision read, or that the model read the same way Vision did, is never unconfirmed; neither is any item of a single
-   * cover or of a model-only read.
+   * Set only on a shelf snap an earlier build read and has not sent yet: an item only the picture model read, which the server keeps for
+   * review (tier T2 at most) instead of adding. Nothing sets it any more (a shelf is read by Vision alone, #933), but a stored snap keeps it.
    */
   unconfirmed?: boolean;
 }
@@ -100,24 +97,12 @@ export interface SnapReading {
 export interface ReadOptions {
   /** What the framing said this shot was; absent on re-reads of snaps stored before classification. */
   shotKind?: ShotKind;
-  /**
-   * A shelf shot is read by the Vision pipeline first, and the picture model adds the items it found where Vision found nothing.
-   * `false` reads with the model alone; the eval runner does, because it reads and scores the Vision pipeline as its own engine.
-   */
-  combine?: boolean;
-  /** The shape the picture model is asked to write; the selector sets it from what Vision read. `full` when absent. */
-  modelSchema?: 'spine' | 'full';
 }
 
 export interface RecognitionEngine {
   readonly name: EngineName;
   isAvailable(): Promise<boolean>;
   read(still: Still, onItem: (item: ReadItem) => void, options?: ReadOptions): Promise<SnapReading>;
-}
-
-/** Cuts a region (normalized, origin top-left) out of a still and returns the new still. Only the halves of a wide shot use it. */
-export interface StillCropper {
-  crop(still: Still, region: Rect): Promise<Still>;
 }
 
 /** Thrown by the model engines when the model gave no usable reading; the selector reads that snap with the next tier down. */

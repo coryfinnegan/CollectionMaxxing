@@ -9,9 +9,7 @@ import { CloseScannerSheet } from '../close/CloseScannerSheet';
 import { useCloseScanner } from '../close/useCloseScanner';
 import { EngineSelector } from '../recognition/EngineSelector';
 import { DEFAULT_RECOGNITION_SETTINGS } from '../recognition/defaults';
-import { line, modelItem, okRead, RecordingVision, STILL, type Scene } from '../recognition/fakes';
-import type { Still, StillCropper } from '../recognition/types';
-import type { Rect } from '@/native/cm-vision';
+import { line, RecordingVision, type Scene } from '../recognition/fakes';
 import { MemoryKeyValueStore } from '../tray/trayStore';
 import { discardAllPictures, setPictureFiles, trackedPictures, trackPicture } from '../pictureFiles';
 import { clearPipelineData } from './clearPipelineData';
@@ -24,62 +22,40 @@ afterEach(() => resetKit());
 const dune = readItem('Dune', { box: { x: 0.05, y: 0.1, width: 0.2, height: 0.7 } });
 const mario = readItem('Super Mario 64', { kind: 'game', platform: 'Nintendo 64', box: { x: 0.3, y: 0.1, width: 0.2, height: 0.3 } });
 
-/** The two halves of a wide shot, cut into new files the way expo-image-manipulator does. */
-class FsCropper implements StillCropper {
-  readonly regions: Rect[] = [];
-  constructor(private readonly fs: FakeFileSystem) {}
-  async crop(still: Still, region: Rect): Promise<Still> {
-    this.regions.push(region);
-    return { uri: this.fs.create(`file:///cache/ImageManipulator/half-${this.regions.length}.jpg`), width: still.width * region.width, height: still.height * region.height };
-  }
-}
-
-const SNAP = 'snap-halves';
+const SNAP = 'snap-shelf';
 const spine = (name: string, x: number) => line(name, x, 0.1, 0.04, 0.6);
-const many = (names: string[]) => names.map((n, i) => modelItem(n, n, i));
 
-/** A real selector reading a six-spine shelf in two halves; the whole shot is the stored still of the snap. */
-function wideShelf(kit: ReturnType<typeof makeKit>) {
+/** A real selector reading a six-spine shelf; the whole shot is the stored still of the snap. */
+function sixSpines() {
   const stillUri = `file:///snaps/${SNAP}-still.jpg`;
-  const halves = (n: number) => `file:///cache/ImageManipulator/half-${n}.jpg`;
   const scenes: Record<string, Scene> = {
     [stillUri]: {
-      read: okRead(many(['Alpha', 'Bravo', 'Cujo', 'Delta'])),
-      text: [spine('Alpha', 0.05), spine('Bravo', 0.2), spine('Cujo', 0.45), spine('Delta', 0.8), spine('Echo', 0.9), spine('Foxtrot', 0.95)],
-    },
-    [halves(1)]: { read: okRead(many(['Alpha', 'Bravo', 'Cujo'])), text: [line('Alpha', 0.1, 0.1, 0.05, 0.6), line('Bravo', 0.4, 0.1, 0.05, 0.6), line('Cujo', 0.8, 0.1, 0.1, 0.6)] },
-    [halves(2)]: {
-      read: okRead(many(['Cujo', 'Delta', 'Echo', 'Foxtrot'])),
-      text: [line('Cujo', 0.0, 0.1, 0.05, 0.6), line('Delta', 0.5, 0.1, 0.05, 0.6), line('Echo', 0.7, 0.1, 0.05, 0.6), line('Foxtrot', 0.85, 0.1, 0.05, 0.6)],
+      text: [spine('Alpha', 0.05), spine('Bravo', 0.2), spine('Cujo', 0.45), spine('Delta', 0.65), spine('Echo', 0.8), spine('Foxtrot', 0.95)],
     },
   };
-  const settings = { ...DEFAULT_RECOGNITION_SETTINGS, splitting: { ...DEFAULT_RECOGNITION_SETTINGS.splitting, halvesWhenItemsOver: 3 } };
-  const cropper = new FsCropper(kit.fs);
   let n = 0;
-  const selector = new EngineSelector({ vision: new RecordingVision(scenes), settings: () => settings, newId: () => `local-${++n}`, cropper });
-  return { selector, cropper, recognition: { read: (still: Still, onItem: Parameters<typeof selector.read>[1]) => selector.read(still, onItem) } };
+  return new EngineSelector({ vision: new RecordingVision(scenes), settings: () => DEFAULT_RECOGNITION_SETTINGS, newId: () => `local-${++n}` });
 }
 
-/** A snap of a wide shelf: shutter capture, scaled, read in halves, crops made and stored. */
+/** A snap of a shelf: shutter capture, scaled, read, crops made and stored. */
 async function snapAShelf(kit: ReturnType<typeof makeKit>) {
-  const shelf = wideShelf(kit);
+  const selector = sixSpines();
   let ids = 0;
   const newId = () => (ids++ === 0 ? SNAP : `${SNAP}-again-${ids}`); // the snap's own id first; a later one is a new id for the server
-  const pipeline = new SnapPipeline({ ...kit.deps, recognition: shelf.recognition, newId });
+  const pipeline = new SnapPipeline({ ...kit.deps, recognition: selector, newId });
   await pipeline.onSnap(await kit.snapEvent());
-  await waitFor(() => expect(kit.snaps.list()[0]?.items.length).toBeGreaterThanOrEqual(6)); // the streamed items, then the merged six
+  await waitFor(() => expect(kit.snaps.list()[0]?.items.length).toBeGreaterThanOrEqual(6));
   await waitFor(() => expect(kit.snaps.list()[0]?.items.every((i) => i.cropUri)).toBe(true));
-  expect(shelf.cropper.regions).toHaveLength(2);
   return pipeline;
 }
 
 describe('a snap leaves no picture file behind once it is stored', () => {
-  it('deletes the camera capture, the scaled snap, both halves and every crop after copying them into the store', async () => {
+  it('deletes the camera capture, the scaled snap and every crop after copying them into the store', async () => {
     const kit = makeKit();
     await snapAShelf(kit);
 
     const stored = kit.snaps.list()[0]!;
-    expect(kit.fs.created.length).toBe(2 + 2 + 1 + 2 * stored.items.length); // capture, scaled snap, halves, the still, each crop made and its copy
+    expect(kit.fs.created.length).toBe(2 + 1 + 2 * stored.items.length); // capture, scaled snap, the still, each crop made and its copy
     expect(kit.fs.strays()).toEqual([]); // only the store's own copies are left
     expect(kit.fs.live().length).toBe(1 + stored.items.length);
   });
@@ -163,7 +139,7 @@ describe('a snap that is not used leaves no picture file behind', () => {
 });
 
 describe('Discard, sign-out and unpair leave no picture file anywhere', () => {
-  it('on Discard, after a snap with halves', async () => {
+  it('on Discard, after a snap of a shelf', async () => {
     const kit = makeKit();
     await snapAShelf(kit);
     // A second capture that is still being scaled when the person discards: its files are tracked and go too.
@@ -215,23 +191,5 @@ describe('Discard, sign-out and unpair leave no picture file anywhere', () => {
     expect(trackedPictures()).toEqual(['file:///cache/ImageManipulator/crop-from-before.jpg']);
     await discardAllPictures();
     expect(fs.live()).toEqual([]);
-  });
-});
-
-describe('the halves of a wide shot', () => {
-  it('are deleted when the shot has been read, also when a half fails', async () => {
-    const kit = makeKit();
-    const { selector, cropper } = wideShelf(kit);
-    await selector.read({ ...STILL, uri: `file:///snaps/${SNAP}-still.jpg` }, () => {});
-    expect(cropper.regions).toHaveLength(2);
-    expect(kit.fs.live()).toEqual([]);
-
-    const broken = new EngineSelector({
-      vision: new RecordingVision({ [STILL.uri]: { read: okRead(many(['A', 'B', 'C', 'D'])), text: [] } }),
-      settings: () => ({ ...DEFAULT_RECOGNITION_SETTINGS, splitting: { ...DEFAULT_RECOGNITION_SETTINGS.splitting, halvesWhenItemsOver: 3 } }),
-      cropper: new FsCropper(kit.fs), // the halves have no scene, so their reads fail
-    });
-    await broken.read(STILL, () => {});
-    expect(kit.fs.live()).toEqual([]);
   });
 });

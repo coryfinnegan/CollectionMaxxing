@@ -104,11 +104,11 @@ describe('RecognitionConfigStore', () => {
     const { store } = setup([{ status: 'ok', etag: '"e2"', body: v2 }]);
     const vision = new RecordingVision({ [STILL.uri]: { read: okRead([modelItem('Dune', 'Dune', 0)]), text: [line('Dune', 0.1, 0.1, 0.1, 0.5)] } });
     const selector = new EngineSelector({ vision, settings: () => store.current(), newId: testIds });
-    await selector.read(STILL, () => {});
+    await selector.read(STILL, () => {}, { shotKind: 'single_cover' });
     await store.refresh();
-    await selector.read(STILL, () => {});
+    await selector.read(STILL, () => {}, { shotKind: 'single_cover' });
     expect(vision.readCalls[0].options.prompt).toBe(promptOf(D));
-    expect(vision.readCalls[1].options).toEqual({ prompt: promptOf(v2), timeoutMs: 3000, maxItems: 10, repeatStop: 4 });
+    expect(vision.readCalls[1].options).toEqual({ prompt: promptOf(v2), timeoutMs: 3000, maxItems: 1, repeatStop: 4 }); // a cover is one item
   });
 
   it('gives the next extractItems call the new extraction prompt', async () => {

@@ -27,6 +27,8 @@ export const sceneFor = (id: string, overrides: Partial<Scene> = {}): Scene => (
 
 export interface KitOptions {
   photos?: number;
+  /** Puts every photo in the single set, where the model reads too; by default the first half are shelves, which only Vision reads. */
+  singles?: boolean;
   /** The app's TestFlight build number; none for web. */
   buildNumber?: string;
   /** Per photo id: replace parts of its scene. */
@@ -65,6 +67,7 @@ export interface KitOptions {
 export function makeKit(options: KitOptions = {}) {
   evalsMock.access = 'enabled';
   evalsMock.photos = goldenPhotos(options.photos ?? 4);
+  if (options.singles) evalsMock.photos = evalsMock.photos.map((p) => ({ ...p, set: 'single' as const }));
   // the runner reads shelf photos before single ones, each set in id order
   const ids = [...evalsMock.photos].sort((a, b) => (a.set === b.set ? a.id.localeCompare(b.id) : a.set.localeCompare(b.set))).map((p) => p.id);
   if (options.held) holdRun(options.held);
