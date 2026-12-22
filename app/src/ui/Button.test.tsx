@@ -1,7 +1,7 @@
 // Buttons keep their 44pt target (#269, #356): every labelled close and back
 // control in the app is a Button, so the target is asserted once, here.
 import { fireEvent, screen } from '@testing-library/react-native';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View, type PressableProps } from 'react-native';
 import { renderWithProviders } from '@/test/render';
 import { fixed } from '@/theme/tokens';
 import { Button } from './Button';
@@ -73,5 +73,55 @@ describe('Button', () => {
     const style = button.props.style;
     expect(StyleSheet.flatten(typeof style === 'function' ? style({ pressed: false }) : style).paddingHorizontal).toBe(7);
     expect(StyleSheet.flatten(button.parent!.props.style).paddingHorizontal).toBeUndefined();
+  });
+
+  // React Native's Yoga (not the web) gives a growing child all the height its parents have to give, so a pressable that
+  // always grows stretches down the screen (#932). It grows only into a size the caller gave the wrapper. Jest computes no
+  // layout: these pin the style.
+  describe('height', () => {
+    const originalOs = Platform.OS;
+    afterEach(() => {
+      Platform.OS = originalOs;
+    });
+
+    async function grow(style?: PressableProps['style']): Promise<number> {
+      await renderWithProviders(<Button label="Try again" style={style} onPress={() => undefined} />);
+      const own = screen.getByRole('button', { name: 'Try again' }).props.style;
+      return StyleSheet.flatten(typeof own === 'function' ? own({ pressed: false }) : own).flexGrow ?? 0;
+    }
+
+    it('is its own with no style', async () => {
+      expect(await grow()).toBe(0);
+    });
+
+    it('is its own with a function style, which only paints', async () => {
+      expect(await grow(() => ({ paddingHorizontal: 7 }))).toBe(0);
+    });
+
+    it.each([
+      ['flex', { flex: 1 }],
+      ['flexGrow', { flexGrow: 1 }],
+      ['a height', { height: 60 }],
+      ['a minimum height', { minHeight: 52 }],
+      ['a size inside an array', [{ marginTop: 4 }, { flex: 1 }]],
+    ])('fills a wrapper the caller sized with %s', async (_name, style) => {
+      expect(await grow(style)).toBe(1);
+    });
+
+    it.each([
+      ['a margin', { marginTop: 8 }],
+      ['an alignment', { alignSelf: 'flex-start' as const }],
+      ['a width', { width: 200 }],
+      ['flexGrow 0', { flexGrow: 0 }],
+      ['nothing in an array', [false as const, undefined]],
+    ])('is its own when the wrapper style only has %s', async (_name, style) => {
+      expect(await grow(style)).toBe(0);
+    });
+
+    // The web never over-stretches, and Unistyles hides a style's values there, so the sizes cannot be read.
+    it('always fills the wrapper on the web', async () => {
+      Platform.OS = 'web';
+      expect(await grow()).toBe(1);
+    });
   });
 });

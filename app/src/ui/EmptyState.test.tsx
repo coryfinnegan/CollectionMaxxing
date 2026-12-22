@@ -1,5 +1,6 @@
 // Empty states get a small looping spot above the words; errors stay bare.
 import { render, screen } from '@testing-library/react-native';
+import { StyleSheet } from 'react-native';
 import { useReduceMotion } from '@/lib/a11y/useReduceMotion';
 import { EmptyState } from './EmptyState';
 
@@ -23,5 +24,17 @@ describe('EmptyState', () => {
     reduceMotion(true);
     const still = await render(<EmptyState title="Nothing here yet." animation="empty-library" />);
     expect(still.queryByTestId('empty-spot')).toBeNull();
+  });
+
+  // React Native's Yoga lets a growing child take all the height its parents have to give (the web does not), so a
+  // growing button here stretched down the whole screen on the iPhone (#932). Jest computes no layout: this pins the style.
+  it('leaves its button at its own height, however tall the parent is', async () => {
+    reduceMotion(false);
+    await render(<EmptyState title="Couldn't load your library" actionLabel="Try again" onAction={() => undefined} />);
+
+    const style = screen.getByRole('button', { name: 'Try again' }).props.style;
+    const flat = StyleSheet.flatten(typeof style === 'function' ? style({ pressed: false }) : style);
+    expect(flat.flexGrow ?? 0).toBe(0);
+    expect(flat.minHeight).toBe(44);
   });
 });
