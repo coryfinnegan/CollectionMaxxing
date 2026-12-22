@@ -1,6 +1,6 @@
 // First: this module needs Unistyles configured before it runs (#305).
 import '@/theme/unistyles';
-import { ActivityIndicator, Pressable, type PressableProps } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet as NativeStyleSheet, type PressableProps, type ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from './Text';
@@ -23,12 +23,25 @@ type ButtonProps = Omit<PressableProps, 'children'> & {
   style?: PressableProps['style'];
 };
 
+/**
+ * Whether the pressable should grow to fill the wrapper: only when the caller's style gives the wrapper a height to fill (a minimum
+ * height, or a flex share that a row stretches). Otherwise it keeps its own height: React Native's Yoga (not the web) gives a growing
+ * child all the height its parents have to give, so a button on a screen that doesn't scroll ran down the whole of it (#932).
+ * The web never does that, and Unistyles hides a style's values there, so it always fills.
+ */
+function fillsWrapper(style: PressableProps['style']): boolean {
+  if (Platform.OS === 'web') return true;
+  if (!style || typeof style === 'function') return false;
+  const { flex = 0, flexGrow = 0, height, minHeight } = (NativeStyleSheet.flatten(style) ?? {}) as ViewStyle;
+  return flex > 0 || flexGrow > 0 || height !== undefined || minHeight !== undefined;
+}
+
 export function Button({ label, variant = 'primary', busy = false, disabled, style, haptic = 'tap', onPress, onPressIn, onPressOut, ...rest }: ButtonProps) {
   const { theme } = useUnistyles();
   const press = usePressFeedback(haptic);
   const isDisabled = disabled || busy;
   // An object style goes on the outer wrapper (layout: flex, width, margin); a function style stays on the pressable (paint: padding,
-  // background). The pressable fills the wrapper.
+  // background). The pressable fills a wrapper the caller sized.
   const outerStyle = typeof style === 'function' ? null : style;
   const textColor =
     variant === 'primary'
@@ -64,6 +77,7 @@ export function Button({ label, variant = 'primary', busy = false, disabled, sty
         }}
         style={(state) => [
           styles.button({ variant, disabled: isDisabled, pressed: state.pressed }),
+          fillsWrapper(style) ? styles.fill : null,
           typeof style === 'function' ? style(state) : null,
         ]}
       >
@@ -79,7 +93,6 @@ export function Button({ label, variant = 'primary', busy = false, disabled, sty
 const styles = StyleSheet.create((theme) => ({
   button: ({ variant, disabled, pressed }: { variant: ButtonVariant; disabled: boolean; pressed: boolean }) => ({
     minHeight: 44,
-    flexGrow: 1,
     paddingHorizontal: theme.spacing.lg,
     borderRadius: theme.radius.md,
     borderWidth: 1,
@@ -99,4 +112,5 @@ const styles = StyleSheet.create((theme) => ({
     opacity: disabled ? 0.5 : pressed ? 0.8 : 1,
   }),
   label: (color: string) => ({ color }),
+  fill: { flexGrow: 1 },
 }));

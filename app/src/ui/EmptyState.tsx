@@ -27,9 +27,7 @@ export function EmptyState({ title, body, actionLabel, onAction, animation }: Em
           {body}
         </Text>
       ) : null}
-      {/* A function style lands on the pressable. It turns off Button's fill-the-wrapper growth: React Native's Yoga (not the web)
-          gives a growing child all the height its parents have to give, so the button ran down the whole screen (#932). */}
-      {actionLabel && onAction ? <Button label={actionLabel} onPress={onAction} style={() => styles.action} /> : null}
+      {actionLabel && onAction ? <Button label={actionLabel} onPress={onAction} /> : null}
     </View>
   );
 }
@@ -37,5 +35,4 @@ export function EmptyState({ title, body, actionLabel, onAction, animation }: Em
 const styles = StyleSheet.create((theme) => ({
   root: { alignItems: 'center', gap: theme.spacing.md, paddingVertical: theme.spacing.xxl },
   centered: { textAlign: 'center' },
-  action: { flexGrow: 0 },
 }));

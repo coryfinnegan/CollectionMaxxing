@@ -34,7 +34,7 @@ describe('EmptyState', () => {
 
     const style = screen.getByRole('button', { name: 'Try again' }).props.style;
     const flat = StyleSheet.flatten(typeof style === 'function' ? style({ pressed: false }) : style);
-    expect(flat.flexGrow).toBe(0);
+    expect(flat.flexGrow ?? 0).toBe(0);
     expect(flat.minHeight).toBe(44);
   });
 });
