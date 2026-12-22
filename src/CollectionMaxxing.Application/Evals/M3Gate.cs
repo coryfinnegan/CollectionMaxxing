@@ -4,8 +4,8 @@ namespace CollectionMaxxing.Application.Evals;
 
 /// <summary>
 /// The M3 gate (docs/02, "The M3 gate"): what the app shows must meet every bar below on the golden photos. That is the
-/// combined row (<see cref="MeasuredEngine"/>, built by <see cref="EvalCombination"/>, ADR-032): on a shelf Vision's items plus the model's
-/// unconfirmed additions, on a single cover the model's own read with the cover checks. The bars are the ones in docs/02.
+/// combined row (<see cref="MeasuredEngine"/>, built by <see cref="EvalCombination"/>, ADR-032): on a shelf Vision's items (plus, where the run
+/// holds the model's shelf reads, the model's unconfirmed additions), on a single cover the model's own read with the cover checks. The bars are the ones in docs/02.
 /// Pure: the numbers come from <see cref="EvalScorer"/>. A measure with no photos behind it is <c>no_data</c>, which keeps
 /// the verdict from saying <c>pass</c> on a golden set that does not cover everything yet.
 /// </summary>
@@ -16,8 +16,9 @@ namespace CollectionMaxxing.Application.Evals;
 /// The second is information (<see cref="Info"/>): it is shown, and the verdict ignores it.
 /// </para>
 /// <para>
-/// A run needs both a model and a Vision row for a photo to have a combined row (the phone reads every photo with all three engines).
-/// A run without them has no combined row and every measure that reads it is <c>no_data</c>, so it is <c>incomplete</c>, never a pass.
+/// A shelf photo needs a Vision row for a combined row (the phone does not ask the model to read a shelf); a single picture needs
+/// both a model and a Vision row. A run without them has no combined row and every measure that reads it is <c>no_data</c>, so it is
+/// <c>incomplete</c>, never a pass.
 /// </para>
 /// </remarks>
 public static class M3Gate
@@ -86,8 +87,8 @@ public static class M3Gate
 
         // Information, not a bar (ADR-032): it compares the model's own row with Vision's, shows the numbers, and the verdict
         // ignores it.
-        var modelTop1 = OverallTop1(model);
-        var visionTop1 = OverallTop1(vision);
+        var modelTop1 = OverallTop1(model, asReadBy: model);
+        var visionTop1 = OverallTop1(vision, asReadBy: model);
         var beats = modelTop1 is { } at && visionTop1 is { } vt ? at > vt : (bool?)null;
         measures.Add(new GateMeasure(
             "top1.beats_vision_text",
@@ -186,8 +187,8 @@ public static class M3Gate
     /// <summary>
     /// Fifteen minutes of continuous scanning must not drop the engine below the speed bar. A run is a few minutes of photos, so
     /// this checks what that can show: the phone ended no hotter than "fair", and the last third of the single pictures still met the bar.
-    /// The combined row carries both numbers itself: its thermal state is that of the last photo's combined read (Vision's on a shelf,
-    /// the last engine the phone reads on a photo; the model's on a single cover), and its late single latency is the model's own.
+    /// The combined row carries both numbers itself: its thermal state is that of the last photo's combined read (Vision's on a shelf;
+    /// the model's on a single cover), and its late single latency is the model's own.
     /// </summary>
     private static GateMeasure Thermals(EngineSummary? shown)
     {
@@ -227,11 +228,16 @@ public static class M3Gate
         return (items, hits, top3);
     }
 
-    /// <summary>Top-1 over every golden item of the engine, shelf and single together.</summary>
-    private static double? OverallTop1(EngineSummary? engine)
+    /// <summary>
+    /// Top-1 over the engine's golden items, shelf and single together, in the slices <paramref name="asReadBy"/> has: the model is not
+    /// asked to read a shelf, so it is compared with Vision text only on what both read.
+    /// </summary>
+    private static double? OverallTop1(EngineSummary? engine, EngineSummary? asReadBy)
     {
-        var items = (engine?.Shelf?.TruthItems ?? 0) + (engine?.Single?.TruthItems ?? 0);
-        var hits = (engine?.Shelf?.Top1Hits ?? 0) + (engine?.Single?.Top1Hits ?? 0);
+        var shelf = asReadBy?.Shelf is null ? null : engine?.Shelf;
+        var single = asReadBy?.Single is null ? null : engine?.Single;
+        var items = (shelf?.TruthItems ?? 0) + (single?.TruthItems ?? 0);
+        var hits = (shelf?.Top1Hits ?? 0) + (single?.Top1Hits ?? 0);
         return EvalScorer.Pct(hits, items);
     }
 }

@@ -1,5 +1,5 @@
 // The on-phone eval runner (EVAL-1b). It reads the PC's golden photos one at a time as the scanner would: a single cover through the Apple
-// model (the scanner's own selector) and the Vision text engine, a shelf through the Vision text engine alone (#933). It sends each
+// model (the scanner's own selector) and the Vision text engine, a shelf through the Vision text engine alone. It sends each
 // photo's readings to the PC the moment they are read. It does no scoring and no
 // grounding: the PC does, in the background. The run lives on the PC, not here: it is opened there, the PC says which photos it already has, and the
 // phone only ever reads the ones it does not. So a run survives the phone leaving the app, the app being killed, and the PC restarting.
@@ -644,7 +644,7 @@ export class EvalRunner {
     const epoch = this.epoch;
     const index = (this.run?.photos ?? []).findIndex((p) => p.id === photo.id);
     const shotKind = shotKindOf(photo.set);
-    // The model reads only what the scanner asks it to: a single item. A shelf has a Vision row alone (#933).
+    // The model reads only what the scanner asks it to: a single item. A shelf has a Vision row alone.
     const engines = ENGINES.filter(({ engine }) => engine !== 'apple_model' || isSingleItemShot(shotKind));
     this.set({ current: index + 1, step: engines[0].step });
     let uri: string;

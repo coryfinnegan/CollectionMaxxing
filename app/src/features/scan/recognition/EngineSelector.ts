@@ -1,4 +1,4 @@
-// Picks the engine for each snap. A shelf shot is read by the Vision pipeline alone (#933). A single cover or loose item is read by
+// Picks the engine for each snap. A shelf shot is read by the Vision pipeline alone. A single cover or loose item is read by
 // the Apple model when it can see pictures; by Vision text for that one snap when the picture read declines, runs out of time or room,
 // or the model cannot see pictures at all. The next snap tries the model again. The OCR-text extraction tier (FmTextEngine) is
 // eval-only: the eval runner measures it, but the scanner never reads with it. A single cover read by either engine is checked against
@@ -80,7 +80,7 @@ export class EngineSelector {
 
   /**
    * A shelf shot (anything that is not a single cover or a loose item) is read by the Vision pipeline alone: the picture model's answers
-   * vary from run to run on the same shelf, and the kinds it named sent films to books (#933). That is how a shelf is read, not the model
+   * vary from run to run on the same shelf, and the kinds it named sent films to books. That is how a shelf is read, not the model
    * failing, so the reading has no fellBackFrom. A single cover or loose item is read by the model, with Vision when it cannot.
    */
   async read(still: Still, onItem: (item: ReadItem) => void, options: ReadOptions = {}): Promise<SnapReading> {

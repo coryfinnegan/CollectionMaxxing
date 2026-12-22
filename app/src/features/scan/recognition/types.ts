@@ -37,7 +37,7 @@ export interface ReadItem {
   confidence: ModelConfidence;
   /**
    * Set only on a shelf snap an earlier build read and has not sent yet: an item only the picture model read, which the server keeps for
-   * review (tier T2 at most) instead of adding. Nothing sets it any more (a shelf is read by Vision alone, #933), but a stored snap keeps it.
+   * review (tier T2 at most) instead of adding. Nothing sets it any more (a shelf is read by Vision alone), but a stored snap keeps it.
    */
   unconfirmed?: boolean;
 }

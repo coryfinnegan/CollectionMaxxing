@@ -8,13 +8,20 @@ using CollectionMaxxing.Domain.Scanning;
 namespace CollectionMaxxing.Application.Evals;
 
 /// <summary>
-/// The virtual engine <c>apple_vision</c>: what the scanner shows on a shelf shot, the Vision text engine's items first and then the
-/// picture model's items Vision missed (the two find different spines). It is built here from what the phone uploaded, per photo,
+/// The virtual engine <c>apple_vision</c>: what the scanner shows from the phone's own reads. On a shelf that is the Vision text
+/// engine's items alone (the scanner does not read a shelf with the picture model); an older run also holds the model's
+/// read of a shelf, and there it is Vision's items first and then the picture model's items Vision missed, as the scanner of that
+/// time showed them. On a single picture it is the model's read. It is built here from what the phone uploaded, per photo,
 /// so it needs no phone engine of its own. It is the row the M3 gate measures (<see cref="M3Gate.MeasuredEngine"/>, ADR-032), because
 /// it is what the app shows. The regression check reads it like any engine under its own metric keys, which a baseline taken before
 /// it existed does not have (a metric the baseline does not know is new, not a regression).
 /// </summary>
 /// <remarks>
+/// <para>
+/// A shelf photo with no <c>apple_model</c> row was never read by the model: its combined row is its <c>vision_pipeline</c> row as it
+/// is, with no <c>FellBackFrom</c>, because nothing failed. That covers every photo of the shelf set, whatever shot the truth labels
+/// it (the runner reads the whole set as shelves). What follows about two engines' reads applies only where the model row exists.
+/// </para>
 /// <para>
 /// One place holds one item, whatever either engine read there (<see cref="ReadPlaces"/>, the rule <c>/identify</c> applies to
 /// what the scanner sends): where both engines read a place, the read that grounds better is the row shown (Matched beats
@@ -85,7 +92,8 @@ public static class EvalCombination
     private const string PendingVerdict = "pending";
 
     /// <summary>
-    /// One combined photo for every photo that has both an <c>apple_model</c> and a <c>vision_pipeline</c> row (and a truth file).
+    /// One combined photo for every photo that has both an <c>apple_model</c> and a <c>vision_pipeline</c> row (and a truth file), and
+    /// for every shelf-set photo that has a <c>vision_pipeline</c> row and no <c>apple_model</c> one, which is that Vision row.
     /// A single-item picture (the single set, or a shelf-set photo labelled a single cover or a loose item) is not combined in
     /// the scanner, so its combined row is the model's own row whole (items, tiers, cover cue, time, thermal state); when the model
     /// failed on it, the row of the tier the scanner fell back to (<see cref="AfterTheModelFellThrough"/>).
@@ -98,12 +106,22 @@ public static class EvalCombination
             visionRows.TryAdd(photo.PhotoId, photo);
         }
 
+        var readByTheModel = photos.Where(p => p.Engine == M3Gate.Engine).Select(p => p.PhotoId).ToHashSet(StringComparer.Ordinal);
         var combined = new List<GroundedPhoto>();
-        foreach (var apple in photos.Where(p => p.Engine == M3Gate.Engine))
+        foreach (var photo in photos)
         {
-            if (truths.TryGetValue(apple.PhotoId, out var truth) && visionRows.TryGetValue(apple.PhotoId, out var vision))
+            if (!truths.TryGetValue(photo.PhotoId, out var truth) || !visionRows.TryGetValue(photo.PhotoId, out var vision))
             {
-                combined.Add(Combine(apple, vision, IsShelfShot(truth)) with { TimedOut = null }); // the model row reports its own timeouts; the combined row is not one
+                continue;
+            }
+
+            if (photo.Engine == M3Gate.Engine)
+            {
+                combined.Add(Combine(photo, vision, IsShelfShot(truth)) with { TimedOut = null }); // the model row reports its own timeouts; the combined row is not one
+            }
+            else if (ReferenceEquals(photo, vision) && truth.Set == GoldenSets.Shelf && !readByTheModel.Contains(photo.PhotoId))
+            {
+                combined.Add(VisionAlone(vision));
             }
         }
 
@@ -119,8 +137,7 @@ public static class EvalCombination
     /// server's items (the ones grounded with the shelf's printed kind lent, as on the model rows) all stand, in order, then the Vision
     /// items the rule keeps; the phone model's reads (<c>apple_model</c>) are left out. A server item is confirmed only when a Vision item
     /// names the same release; a kept Vision item is unconfirmed. When the server's read failed (an error row: it was neither answered nor
-    /// cut short) nothing changes on the phone, so the row is the <c>apple_vision</c> row of the photo (Vision's reading after the failure
-    /// when the photo has no <c>apple_model</c> row). A single cover or loose item is the server's own row whole, as the combination makes it.
+    /// cut short) nothing changes on the phone, so the row is the <c>apple_vision</c> row of the photo. A single cover or loose item is the server's own row whole, as the combination makes it.
     /// </remarks>
     public static IReadOnlyList<GroundedPhoto> OfServerRead(IReadOnlyList<GroundedPhoto> photos, IReadOnlyDictionary<string, TruthEntry> truths)
     {
@@ -151,8 +168,8 @@ public static class EvalCombination
             }
 
             var row = !IsShelfShot(truth) ? Combine(server, vision, shelf: false)
-                : server.Outcome != Ok ? phoneRows.GetValueOrDefault(server.PhotoId) ?? Combine(server, vision, shelf: true)
-                : ServerFirst(server, vision, phoneRows.GetValueOrDefault(server.PhotoId));
+                : server.Outcome != Ok ? phoneRows[server.PhotoId] // a shelf shot with a Vision row always has a combined row
+                : ServerFirst(server, vision, phoneRows[server.PhotoId]);
             rows.Add(row with { Engine = ServerEngines.Vision, TimedOut = null, ReaderBoxes = null }); // the server_model row reports its own timeouts
         }
 
@@ -167,12 +184,12 @@ public static class EvalCombination
     /// The rest of the row (the time both reads took, the counts) is the server's row's, with Vision's thermal state, as the combination
     /// reports it.
     /// </summary>
-    private static GroundedPhoto ServerFirst(GroundedPhoto server, GroundedPhoto vision, GroundedPhoto? phone)
+    private static GroundedPhoto ServerFirst(GroundedPhoto server, GroundedPhoto vision, GroundedPhoto phone)
     {
         var serverItems = server.ItemsLentPrint ?? server.Items;
         var visionItems = vision.Outcome == Ok ? vision.Items : [];
         var decision = PcShelfUpgrade.Decide([.. serverItems.Select(ShelfReadOf)], [.. visionItems.Select(ShelfReadOf)]);
-        if (decision.PhoneStands && serverItems.Count == 0 && phone is not null)
+        if (decision.PhoneStands && serverItems.Count == 0)
         {
             return phone; // the server read nothing: nothing changes on the phone
         }
@@ -182,7 +199,7 @@ public static class EvalCombination
         if (decision.PhoneStands)
         {
             // The server named no release: the phone's rows stand as the phone shows them, after the server's finds.
-            items.AddRange(phone?.Items ?? visionItems);
+            items.AddRange(phone.Items);
         }
         else
         {
@@ -214,7 +231,7 @@ public static class EvalCombination
         item.Read?.Creator,
         item.Best?.Creators);
 
-    /// <summary>The scanner combines the two engines on a shelf shot only: a single cover or a loose item is read by the model alone.</summary>
+    /// <summary>The scanner reads a shelf shot with Vision (older app builds with the model too): a single cover or a loose item is read by the model alone.</summary>
     private static bool IsShelfShot(TruthEntry truth) =>
         truth.Set == GoldenSets.Shelf && truth.ShotKind is not ("single_cover" or "loose_item");
 
@@ -284,6 +301,22 @@ public static class EvalCombination
             ItemsLentPrint = null,
         };
     }
+
+    /// <summary>
+    /// The scanner's snap of a shelf: Vision's reading as it is. The first item is Vision's first, or the end of its whole read when it
+    /// sent none. Its OCR lines and printed kind belong to its own row.
+    /// </summary>
+    private static GroundedPhoto VisionAlone(GroundedPhoto vision) =>
+        vision with
+        {
+            Engine = Engine,
+            FirstItemMs = vision.FirstItemMs ?? (vision.Items.Count > 0 ? vision.LatencyMs : null),
+            OcrLines = null,
+            OcrPieces = null,
+            OcrProbes = null,
+            CoverCue = null,
+            PrintKind = null,
+        };
 
     /// <summary>
     /// The scanner's snap when the model failed on a shelf and Vision read: Vision's reading stands as it was (its items, outcome,

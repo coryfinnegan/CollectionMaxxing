@@ -3,12 +3,12 @@ using System.Text.RegularExpressions;
 namespace CollectionMaxxing.Application.Evals;
 
 /// <summary>
-/// Whether a shelf's own print backs up a title only the picture model read: the rule the phone applies before it adds a
-/// model-only read to a shelf (<c>printSupport.ts</c>), repeated here so the <c>apple_vision</c> row the M3 gate measures
-/// (<see cref="EvalCombination"/>) shows what the app shows. A change to either is a change to both.
+/// Whether a shelf's own print backs up a title only the picture model read: the rule older app builds apply before they add a
+/// model-only read to a shelf, kept here so the <c>apple_vision</c> row (<see cref="EvalCombination"/>) of a run that holds the
+/// model's shelf reads scores as the app showed it. A run whose phone reads shelves with Vision alone has no such read.
 /// </summary>
 /// <remarks>
-/// On a shelf shot the model's reads carry no box of their own, so a read that is none of Vision's items goes out as an item beside
+/// On a shelf shot the model's reads carried no box of their own, so a read that is none of Vision's items goes out as an item beside
 /// them, and the model invents titles. A title is backed up when its words are on the shelf. The words of a title: lowercased,
 /// split on anything that is not a letter or a digit, with the stop words and the words under two characters dropped. The shelf's
 /// print: every word of every line Vision read on the shot, split the same way. A title word is printed when a print word equals it,
