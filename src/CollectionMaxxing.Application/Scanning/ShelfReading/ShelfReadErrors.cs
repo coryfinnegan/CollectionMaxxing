@@ -9,7 +9,10 @@ public static class ShelfReadErrors
         ErrorKind.Conflict, "scan.reader_off", "This server has no shelf reader set up, so it cannot read shelf pictures.");
 
     public static readonly DomainError NotAShelf = new(
-        ErrorKind.Conflict, "scan.not_a_shelf", "That snap is a single cover or a loose item, not a shelf, so the server does not read it.");
+        ErrorKind.Conflict, "scan.not_a_shelf", "That snap is a barcode or a kept photo, so the server does not read it.");
+
+    public static readonly DomainError BoundCover = new(
+        ErrorKind.Conflict, "scan.bound_cover", "That picture was taken for an item already scanned, so the server does not read it.");
 
     public static readonly DomainError SnapNotFound = new(
         ErrorKind.NotFound, "scan.snap_not_found", "That snap doesn't exist in this session, or its readings haven't been sent yet.");

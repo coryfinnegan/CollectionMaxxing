@@ -112,6 +112,7 @@ public sealed class ResolvePendingIdentify(
                 // A server shelf read whose release a phone row of the snap already shows: that row is the row, never a second item. A row the
                 // person acted on is theirs: it is left as it is, and the settle below decides about the phone row instead.
                 CandidateSkip.Apply(row, RepeatReads.StepName);
+                await LateShelfRow.SettleCoverRepeatAsync(db, row, cancellationToken);
             }
             else if (job.ProofItemId is null)
             {

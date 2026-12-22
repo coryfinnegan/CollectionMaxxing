@@ -48,7 +48,8 @@ public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<She
 
     public const int DefaultSecondLookFloorSeconds = 10;
 
-    public async Task<ShelfReadResult> ReadAsync(byte[] jpeg, CancellationToken cancellationToken)
+    /// <summary>The settings a read runs with, or the status it ends with at once: off (no endpoint), or unavailable (bad settings).</summary>
+    private (ShelfReaderOptions? Settings, ShelfReadStatus Status) Settings()
     {
         ShelfReaderOptions settings;
         try
@@ -58,18 +59,29 @@ public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<She
         catch (OptionsValidationException)
         {
             LogBadSettings(); // the failures name settings, not values; they are left out of the log anyway
-            return ShelfReadResult.Empty(ShelfReadStatus.Unavailable);
+            return (null, ShelfReadStatus.Unavailable);
         }
 
         if (string.IsNullOrWhiteSpace(settings.Endpoint))
         {
-            return ShelfReadResult.Empty(ShelfReadStatus.Off);
+            return (null, ShelfReadStatus.Off);
         }
 
         if (!ShelfReaderOptions.IsHttpUrl(settings.Endpoint))
         {
             LogBadSettings();
-            return ShelfReadResult.Empty(ShelfReadStatus.Unavailable);
+            return (null, ShelfReadStatus.Unavailable);
+        }
+
+        return (settings, ShelfReadStatus.Ok);
+    }
+
+    public async Task<ShelfReadResult> ReadAsync(byte[] jpeg, CancellationToken cancellationToken)
+    {
+        var (settings, status) = Settings();
+        if (settings is null)
+        {
+            return ShelfReadResult.Empty(status);
         }
 
         var clock = Stopwatch.StartNew();
@@ -77,7 +89,7 @@ public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<She
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, settings.TimeoutSeconds)));
         try
         {
-            var firstMessage = FirstMessage(jpeg, settings);
+            var firstMessage = FirstMessage(jpeg, settings.Prompt);
             var first = await SendAsync(settings, [firstMessage], settings.MaxTokens, timeout.Token);
             var result = first.Result;
             string? secondContent = null;
@@ -117,17 +129,17 @@ public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<She
     [LoggerMessage(Level = LogLevel.Information, Message = "Shelf read ended {Status} with {Count} items in {Milliseconds} ms (HTTP {HttpStatus}).")]
     private partial void LogRead(ShelfReadStatus status, int count, int milliseconds, int httpStatus);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Shelf reader settings are not valid (ShelfReader: Endpoint must be an http or https address; MaxTokens, MaxLongEdge, TimeoutSeconds, MaxRepeats and SecondLookMaxTokens above 0), so nothing was read.")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Shelf reader settings are not valid (ShelfReader: Endpoint must be an http or https address; MaxTokens, MaxLongEdge, TimeoutSeconds, MaxRepeats, SecondLookMaxTokens, CoverMaxLongEdge and CoverMaxTokens above 0), so nothing was read.")]
     private partial void LogBadSettings();
 
     /// <summary>The picture and prompt. Built once and sent unchanged in both turns, so llama-server reuses its cached prefix.</summary>
-    private static object FirstMessage(byte[] jpeg, ShelfReaderOptions settings) => new
+    private static object FirstMessage(byte[] jpeg, string prompt) => new
     {
         role = "user",
         content = new object[]
         {
             new { type = "image_url", image_url = new { url = "data:image/jpeg;base64," + Convert.ToBase64String(jpeg) } },
-            new { type = "text", text = settings.Prompt },
+            new { type = "text", text = prompt },
         },
     };
 

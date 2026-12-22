@@ -104,6 +104,15 @@ public static partial class PcShelfUpgrade
         return new Decision(confirmed, kept);
     }
 
+    /// <summary>
+    /// The rule for a snap of one item (a cover or a loose item): when the server's read names a release, it is the snap's row and no phone read
+    /// stands beside it (one naming the same release stands in for it, and only such a read confirms it); when it names none, the phone's reads all stand.
+    /// None of the shelf's guardrails apply. Pure.
+    /// </summary>
+    public static Decision DecideCover(ShelfRead server, IReadOnlyList<ShelfRead> phone) => server.Release is { } key
+        ? new Decision([phone.Any(read => read.Release == key)], [.. phone.Select(_ => false)])
+        : new Decision([false], [.. phone.Select(_ => true)], PhoneStands: true);
+
     /// <summary>The fewest letters a one-word read needs to be taken for a title run together: a short word is a name or a logo.</summary>
     public const int MinRunTogetherLetters = 6;
 

@@ -86,9 +86,8 @@ public class ShelfReadAnswersTests(ApiFixture api) : ShelfReadTest(api)
     }
 
     [Theory]
-    [InlineData("single_cover")]
-    [InlineData("loose_item")]
-    public async Task A_single_cover_or_a_loose_item_is_not_a_shelf(string shotKind)
+    [InlineData("barcode")]
+    public async Task A_barcode_shot_is_not_read(string shotKind)
     {
         var (client, sessionId, snap) = await ArrangeAsync(shotKind);
         using var _ = client;

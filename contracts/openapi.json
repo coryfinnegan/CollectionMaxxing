@@ -11122,6 +11122,10 @@
           "shelfReader": {
             "type": "boolean",
             "default": false
+          },
+          "coverReader": {
+            "type": "boolean",
+            "default": false
           }
         }
       },

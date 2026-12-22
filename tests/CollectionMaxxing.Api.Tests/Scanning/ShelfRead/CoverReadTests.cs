@@ -1,0 +1,193 @@
+using System.Net;
+using System.Text.Json;
+using CollectionMaxxing.Api.Tests.Support;
+using CollectionMaxxing.Application.ShelfReading;
+using CollectionMaxxing.Domain.Catalog;
+using CollectionMaxxing.Domain.Libraries;
+using CollectionMaxxing.Domain.Scanning;
+using CollectionMaxxing.TestSupport;
+using Microsoft.EntityFrameworkCore;
+
+namespace CollectionMaxxing.Api.Tests.Scanning.ShelfRead;
+
+// POST …/snaps/{snapId}:read-shelf on a single-cover or loose-item snap: the PC's reader reads the one item with the cover
+// prompt and the snap has one row. A fake reader; real Postgres; made-up game titles.
+public class CoverReadTests(ApiFixture api) : ShelfReadTest(api)
+{
+    private const string Harbor = "Quill Harbor Tides";
+    private const string Meadow = "Copper Meadow Song";
+
+    private static ShelfReadResult Cover(string title) =>
+        new([new ShelfReadItem(title, string.Empty, ShelfItemKind.Game, Format: ReleaseFormat.GameCartridge)], ShelfReadStatus.Ok);
+
+    private static Dictionary<string, object?> PhoneRead(string title) => Read(title: title, kind: "game", format: "game_cartridge", year: 1996);
+
+    private async Task<(TestLibrary Library, HttpClient Editor, Guid SessionId)> ArrangeAsync(object? session, params string[] catalogue)
+    {
+        var library = await CreateLibraryAsync();
+        for (var i = 0; i < catalogue.Length; i++)
+        {
+            await CatalogAsync(catalogue[i], ScanData.Upc(9800 + i));
+        }
+
+        var editor = As(library, LibraryRole.Editor);
+        var sessionId = session is null ? await StartSessionWithoutAutoCommitAsync(editor, library.Id) : await StartSessionAsync(editor, library.Id, session);
+        return (library, editor, sessionId);
+    }
+
+    private async Task<List<ScanCandidate>> RowsAsync(Guid sessionId)
+    {
+        await using var context = Db.CreateContext();
+        return await context.ScanCandidates.IgnoreQueryFilters().AsNoTracking().Where(c => c.SessionId == sessionId).OrderBy(c => c.Seq).ToListAsync();
+    }
+
+    private static string? SkipReason(JsonElement candidate) =>
+        candidate.TryGetProperty("skipReason", out var reason) && reason.ValueKind == JsonValueKind.String ? reason.GetString() : null;
+
+    [Theory]
+    [InlineData("single_cover")]
+    [InlineData("loose_item")]
+    public async Task A_cover_snap_is_read_as_one_item_with_the_cover_read_and_its_row_replaces_the_phones_weaker_one(string shotKind)
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null, Harbor);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, shotKind, PhoneRead("Zyxx Blorp"), PhoneRead("Ninten"));
+        Reader.Cover = _ => Cover(Harbor);
+
+        var answered = await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
+
+        Reader.CoverCalls.ShouldBe(1);
+        Reader.Calls.ShouldBe(1);
+        Stills.CoverCalls.ShouldBe(1);
+        var server = answered.Single(c => SourceOf(c) == "picture_server_model");
+        ReleaseTitle(server).ShouldBe(Harbor);
+        var phone = answered.Where(c => SourceOf(c) != "picture_server_model").ToList();
+        phone.Count.ShouldBe(2);
+        phone.ShouldAllBe(c => SkipReason(c) == "server_did_not_see" && Decision(c) == "rejected");
+
+        var putBack = await ReadJsonAsync(await DecideAsync(editor, sessionId, Id(phone[0]), new { decision = "undecided" }));
+        SkipReason(putBack).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_shelf_snap_is_still_read_with_the_shelf_read()
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null, Harbor);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", PhoneRead(Harbor));
+
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        Reader.CoverCalls.ShouldBe(0);
+        Stills.CoverCalls.ShouldBe(0);
+        Reader.Calls.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_server_cover_row_never_adds_itself_even_in_a_session_that_adds_sure_matches()
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(new { autoCommitTiers = new[] { "T0", "T1" } }, Harbor);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", PhoneRead("Ninten"));
+        Reader.Cover = _ => Cover(Harbor);
+
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        var server = (await RowsAsync(sessionId)).Single(r => r.Source == CandidateSource.PictureServerModel);
+        server.Resolution.ShouldBe(CandidateResolution.Matched);
+        server.Tier.ShouldBe(ScanTier.T2);
+        server.Decision.ShouldBe(CandidateDecision.Undecided);
+        server.CreatedItemId.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_phone_row_of_the_same_release_stands_in_for_the_servers_row()
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null, Harbor);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", PhoneRead(Harbor));
+        var before = (await RowsAsync(sessionId)).Single();
+        Reader.Cover = _ => Cover(Harbor);
+
+        var answered = await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
+
+        answered.ShouldBeEmpty("the phone's row is the card");
+        var rows = await RowsAsync(sessionId);
+        rows.Single(r => r.Id == before.Id).Decision.ShouldBe(before.Decision);
+        rows.Single(r => r.Source == CandidateSource.PictureServerModel).Decision.ShouldBe(CandidateDecision.Rejected);
+    }
+
+    [Theory]
+    [InlineData("Zzz Nothing Known Anywhere")]
+    [InlineData("")]
+    public async Task When_the_server_finds_nothing_the_phones_rows_stand_and_no_second_card_shows(string read)
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null, Harbor);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", PhoneRead(Harbor));
+        var before = (await RowsAsync(sessionId)).Single();
+        Reader.Cover = _ => read.Length == 0 ? ShelfReadResult.Empty(ShelfReadStatus.Ok) : Cover(read);
+
+        var answered = await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
+
+        answered.ShouldBeEmpty();
+        var phone = (await RowsAsync(sessionId)).Single(r => r.Id == before.Id);
+        phone.Decision.ShouldBe(before.Decision);
+    }
+
+    [Fact]
+    public async Task A_phone_row_the_person_acted_on_stays_beside_the_servers_row()
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null, Harbor, Meadow);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", PhoneRead(Meadow));
+        var mine = (await RowsAsync(sessionId)).Single();
+        (await DecideAsync(editor, sessionId, mine.Id, new { decision = "accepted" })).StatusCode.ShouldBe(HttpStatusCode.OK);
+        Reader.Cover = _ => Cover(Harbor);
+
+        var answered = await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
+
+        answered.Count.ShouldBe(1);
+        SourceOf(answered[0]).ShouldBe("picture_server_model");
+        (await RowsAsync(sessionId)).Single(r => r.Id == mine.Id).Decision.ShouldBe(CandidateDecision.Accepted);
+    }
+
+    [Fact]
+    public async Task Sending_a_cover_again_reads_nothing_more_and_answers_the_same_rows()
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null, Harbor);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", PhoneRead("Ninten"));
+        Reader.Cover = _ => Cover(Harbor);
+
+        var first = await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
+        var second = await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
+
+        Reader.Calls.ShouldBe(1);
+        second.Select(Id).ShouldBe(first.Select(Id));
+    }
+
+    [Fact]
+    public async Task A_cover_shot_for_an_item_already_scanned_is_refused_and_nothing_changes()
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null, Harbor, Meadow);
+        using var _1 = editor;
+        await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", PhoneRead(Meadow));
+        var row = (await RowsAsync(sessionId)).Single();
+        var bound = Guid.NewGuid();
+        var body = Body(bound, [PhoneRead(Harbor)]);
+        body["kind"] = "cover";
+        body["shotKind"] = "single_cover";
+        body["candidateId"] = row.Id;
+        var identified = await editor.PostAsync(IdentifyUrl(sessionId), Json(body));
+        identified.StatusCode.ShouldBe(HttpStatusCode.OK, await identified.Content.ReadAsStringAsync());
+        Reader.Cover = _ => Cover(Meadow);
+
+        var response = await ReadShelfAsync(editor, sessionId, bound);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        (await ProblemCodeAsync(response)).ShouldBe("scan.bound_cover");
+        Reader.Calls.ShouldBe(0);
+        (await RowsAsync(sessionId)).Count.ShouldBe(1);
+    }
+}

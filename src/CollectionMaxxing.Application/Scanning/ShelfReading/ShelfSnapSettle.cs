@@ -22,7 +22,8 @@ internal static class ShelfSnapSettle
         IReadOnlyDictionary<ScanCandidate, Place>? Places = null,
         IReadOnlyList<(ScanCandidate Server, ScanCandidate Phone)>? StandsIn = null,
         IReadOnlyDictionary<ScanCandidate, string>? Reasons = null,
-        IReadOnlyList<ScanCandidate>? Unskip = null);
+        IReadOnlyList<ScanCandidate>? Unskip = null,
+        IReadOnlyList<ScanCandidate>? PutAway = null);
 
     /// <summary>Where an added server row sits on the photo (#835): the phone's segment id, and the phone row whose box it takes (null: none agrees).</summary>
     internal sealed record Place(string? SegmentId, ScanCandidate? BoxFrom);
@@ -133,6 +134,74 @@ internal static class ShelfSnapSettle
         return new Settled(
             added, leftOut, PlacesOf(added, server, serverReads, phone, leftOut, kinds, lend: true, unskip), pairs,
             ReasonsOf(vision, visionReads, model, decision, standsIn, leftOut), unskip);
+    }
+
+    /// <summary>A snap of one item: its server read is settled by <see cref="SettleCover"/>, never by the shelf's rule.</summary>
+    internal static bool IsCover(ScanSnap snap) => snap.ShotKind is ShotKind.SingleCover or ShotKind.LooseItem;
+
+    /// <summary>
+    /// <see cref="PcShelfUpgrade.DecideCover"/> over a cover snap, which holds at most one server row. When that row names a release it is the snap's row:
+    /// every other picture row becomes a server skip while it is the server's to change, except one naming the same release, which stands in for it.
+    /// When it names none, the phone's rows stand and the server row is put away (<see cref="Settled.PutAway"/>: saved skipped, so the person sees one
+    /// card); one still Pending is left to show until the job answers it, and one with no phone row to stand beside is the card.
+    /// </summary>
+    internal static Settled SettleCover(
+        List<ScanCandidate> server,
+        List<ReadFacts> serverFacts,
+        List<ScanCandidate> phone,
+        IReadOnlySet<Guid> picked,
+        IReadOnlySet<ScanCandidate>? folded = null)
+    {
+        if (server.Count == 0)
+        {
+            return new Settled([], []);
+        }
+
+        var row = server[0];
+        var kinds = new Dictionary<Guid, WorkKind>();
+        var standing = phone.Where(p => !SkippedByTheReading(p) || folded?.Contains(p) == true).ToList();
+        var reads = standing.Select(p => ShelfReadOf(p, StoredRead.From(p).Facts, kinds)).ToList();
+        var serverRead = ShelfReadOf(row, serverFacts[0], kinds);
+        var decision = PcShelfUpgrade.DecideCover(serverRead, reads);
+        var segment = phone.Select(p => p.SegmentId).FirstOrDefault(id => id is not null);
+        var reasons = new Dictionary<ScanCandidate, string>(ReferenceEqualityComparer.Instance);
+
+        if (decision.PhoneStands)
+        {
+            foreach (var other in standing.Where(p => !IsSkipped(p)))
+            {
+                reasons[other] = other.Resolution == CandidateResolution.Pending ? Reasons.Pending : Reasons.PhoneStands;
+            }
+
+            var putAway = row.Resolution != CandidateResolution.Pending && standing.Count > 0;
+            return new Settled(
+                putAway ? [] : [row], [],
+                new Dictionary<ScanCandidate, Place>(ReferenceEqualityComparer.Instance) { [row] = new Place(segment, null) },
+                Reasons: reasons, PutAway: putAway ? [row] : []);
+        }
+
+        // The row the phone already has for this release: one that stands now before one folded away earlier, a confirmed read before the model's alone.
+        var same = standing.Where((_, i) => reads[i].Release == serverRead.Release)
+            .OrderBy(p => folded?.Contains(p) == true)
+            .ThenBy(p => StoredRead.IsUnconfirmed(p.InferredJson))
+            .ThenBy(p => p.Seq)
+            .FirstOrDefault();
+        var leftOut = standing.Where(p => !ReferenceEquals(p, same) && TheServersToChange(p, picked)).OrderBy(p => p.Seq).ToList();
+        foreach (var other in standing.Where(p => !leftOut.Contains(p) && !IsSkipped(p)))
+        {
+            reasons[other] = other.Resolution == CandidateResolution.Pending ? Reasons.Pending
+                : ReferenceEquals(other, same) ? Reasons.StandsIn
+                : Reasons.ActedOn;
+        }
+
+        // There is one item, so the box of a row that is going away is the server row's place.
+        var held = standing.Where(p => !leftOut.Contains(p)).Select(BoxOf).OfType<ReadBox>().ToList();
+        var donor = leftOut.FirstOrDefault(p => BoxOf(p) is { } box && !HeldByAStandingRow(box, held));
+        return new Settled(
+            same is null ? [row] : [], leftOut,
+            new Dictionary<ScanCandidate, Place>(ReferenceEqualityComparer.Instance) { [row] = new Place(donor?.SegmentId ?? segment, donor) },
+            same is null ? [] : [(row, same)],
+            reasons);
     }
 
     /// <summary>Why each phone row the settle keeps stands (<see cref="Reasons"/>). A row already skipped, and a row the settle leaves out, has none.</summary>
@@ -372,10 +441,19 @@ internal static class ShelfSnapSettle
         var server = rows.Where(c => c.Source == CandidateSource.PictureServerModel).ToList();
         var picked = await PickedAsync(db, phone, cancellationToken);
         var folded = new HashSet<ScanCandidate>(phone.Where(FoldedByTheServer), ReferenceEqualityComparer.Instance);
-        var settled = Settle(
-            server, [.. server.Select(row => StoredRead.From(row).Facts)], phone, await KindsAsync(db, [.. server, .. phone], cancellationToken), picked, folded);
+        List<ReadFacts> serverFacts = [.. server.Select(row => StoredRead.From(row).Facts)];
+        var settled = IsCover(snap)
+            ? SettleCover(server, serverFacts, phone, picked, folded)
+            : Settle(server, serverFacts, phone, await KindsAsync(db, [.. server, .. phone], cancellationToken), picked, folded);
 
         var skips = new Dictionary<Guid, string>();
+        foreach (var serverRow in settled.PutAway ?? [])
+        {
+            if (TheServersToChange(serverRow, picked))
+            {
+                skips[serverRow.Id] = RepeatReads.StepName;
+            }
+        }
         var viaServerRow = new HashSet<Guid>(); // the phone rows skipped here as the repeat of a server row: marked, so a later settle can stand them again
         var lends = new List<(ScanCandidate Server, ScanCandidate Phone)>();
         foreach (var (serverRow, phoneRow) in settled.StandsIn ?? [])

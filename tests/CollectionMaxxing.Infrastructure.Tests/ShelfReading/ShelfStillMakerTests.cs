@@ -41,6 +41,19 @@ public sealed class ShelfStillMakerTests
     private static bool IsJpeg(byte[] bytes) => bytes is [0xFF, 0xD8, 0xFF, ..];
 
     [Fact]
+    public void A_covers_still_is_shrunk_to_its_own_smaller_long_edge()
+    {
+        using var source = Drawn(3000, 1500);
+        var bytes = Encode(source, MagickFormat.Jpeg);
+
+        var cover = _maker.MakeCover(bytes)!;
+        var shelf = _maker.Make(bytes)!;
+
+        new MagickImageInfo(cover).Width.ShouldBe(1024u);
+        new MagickImageInfo(shelf).Width.ShouldBe(2048u);
+    }
+
+    [Fact]
     public void A_large_jpeg_is_shrunk_to_the_long_edge_and_stays_a_jpeg_without_metadata()
     {
         using var source = Drawn(3000, 1500);

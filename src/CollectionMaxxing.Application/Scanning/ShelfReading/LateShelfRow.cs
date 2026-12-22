@@ -56,6 +56,26 @@ internal static class LateShelfRow
     }
 
     /// <summary>
+    /// A cover snap's server row that the job answered with a release a phone row already shows (it is skipped as a repeat of that row): the snap's
+    /// other phone rows are still settled against it, as they would have been had the catalogue answered inside the request (<c>SettleCover</c>).
+    /// Nothing happens for a shelf snap, or for a row that is not the server's.
+    /// </summary>
+    public static async Task SettleCoverRepeatAsync(IAppDbContext db, ScanCandidate row, CancellationToken cancellationToken)
+    {
+        if (row.SnapId is not { } snapId
+            || await db.ScanSnaps.FirstOrDefaultAsync(s => s.Id == snapId && s.SessionId == row.SessionId, cancellationToken) is not { } snap)
+        {
+            return;
+        }
+
+        await db.ScanSnaps.Entry(snap).ReloadAsync(cancellationToken);
+        if (snap.ServerReadAt is not null && ShelfSnapSettle.IsCover(snap))
+        {
+            await ShelfSnapSettle.SettleAgainAsync(db, snap, row, cancellationToken);
+        }
+    }
+
+    /// <summary>
     /// The passes <c>/identify</c> makes over a photo's reads once they are answered: one book in one place (a repeat of a stronger read of the
     /// same release), and one item per place (the read that grounds better holds it). The rows answered so far are the photo: a row still Pending
     /// has no answer, so it neither takes a place nor loses one, and a row the person rejected holds no place against the late read. When the late row is the stronger it is the other row that is skipped.

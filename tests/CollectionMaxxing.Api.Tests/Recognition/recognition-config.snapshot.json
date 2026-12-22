@@ -27,5 +27,6 @@
   "fingerprints": {
     "maxDistance": 0.35
   },
-  "shelfReader": false
+  "shelfReader": false,
+  "coverReader": false
 }
