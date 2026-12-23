@@ -66,8 +66,8 @@ export interface PicSnap {
   shelfUpload?: true;
 }
 
-/** Why a photo the phone read nothing on came to nothing: the server found nothing either, or was too busy to say. */
-export type LostKind = 'unread' | 'busy';
+/** Why a photo the phone read nothing on came to nothing: the server found nothing either, was too busy to say, or could not read it. */
+export type LostKind = 'unread' | 'busy' | 'failed';
 
 export interface PipelineState {
   snaps: PicSnap[];

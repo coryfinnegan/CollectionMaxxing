@@ -83,15 +83,15 @@ it('holds Add back while a cover has no card yet', async () => {
   seedHeldCover();
   await open();
 
-  expect((await screen.findByRole('button', { name: /^Add 1 item/ })).props.accessibilityState).toMatchObject({ disabled: true });
+  expect((await screen.findByRole('button', { name: 'Add 1 item' })).props.accessibilityState).toMatchObject({ disabled: true });
 });
 
 /** A cover with nothing read on it, waiting on the server long after any hold. */
-function seedWordless(sent = true) {
+function seedWordless(sent = true, trigger: 'shutter' | 'auto' = 'shutter') {
   getPipelineStore().getState().addSnap({
     snapId: 'snap-2',
     libraryId: MOCK_LIBRARY_ID,
-    trigger: 'shutter',
+    trigger,
     shotKind: 'single_cover',
     createdAt: 2,
     thumbUri: 'file:///thumb.jpg',
@@ -103,18 +103,36 @@ function seedWordless(sent = true) {
   });
 }
 const emma = () => candidate({ release: release(2, 'Emma', { format: 'paperback' }) });
-const addButton = () => screen.findByRole('button', { name: /^Add 1 item/ });
+const addButton = () => screen.findByRole('button', { name: 'Add 1 item' });
 
-it.each([
-  ['being read by the server', true],
-  ['still waiting to be sent', false],
-])('does not close the scan over a wordless cover %s', async (_name, sent) => {
+it('does not close the scan over a wordless cover being read by the server', async () => {
   seed([emma()]);
-  seedWordless(sent);
+  seedWordless();
   await open();
 
   expect((await addButton()).props.accessibilityState).toMatchObject({ disabled: true });
   expect(screen.getByText('1 photo is still being read. Adding now leaves it out.')).toBeTruthy();
+});
+
+it('says a photo not sent yet goes into the next scan', async () => {
+  seed([emma()]);
+  seedWordless(false);
+  await open();
+
+  expect((await addButton()).props.accessibilityState).toMatchObject({ disabled: true });
+  expect(screen.getByText("1 photo hasn't been sent yet. It goes into your next scan.")).toBeTruthy();
+  expect(screen.queryByText(/leaves it out/)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Add 1 item without it' })).toBeTruthy();
+});
+
+it.each([true, false])('is not held back by a photo auto-snap took that shows no words (sent: %s)', async (sent) => {
+  seed([emma()]);
+  seedWordless(sent, 'auto');
+  if (sent) useCardsStore.getState().hold('snap-2', []);
+  await open();
+
+  expect((await addButton()).props.accessibilityState).toMatchObject({ disabled: false });
+  expect(screen.queryByText(/being read\. Adding|hasn't been sent/)).toBeNull();
 });
 
 it('adds without the photo when asked to', async () => {
@@ -122,14 +140,36 @@ it('adds without the photo when asked to', async () => {
   seedWordless();
   await open();
 
-  await act(async () => void fireEvent.press(await screen.findByRole('button', { name: 'Add without it' })));
+  await act(async () => void fireEvent.press(await screen.findByRole('button', { name: 'Add 1 item without it' })));
 
   await waitFor(() => expect(scanMock.sessions.get(SESSION)!.status).not.toBe('open'));
 });
 
 it.each([
+  ['Add without it', true, 'Add 1 item without it'],
+  ['the plain Add', false, 'Add 1 item'],
+])('adds only the rows listed at the tap (%s)', async (_name, photo, button) => {
+  const shown = emma();
+  const late = candidate({ release: release(3, 'Jaws', { format: 'paperback' }) });
+  seed([shown]);
+  if (photo) seedWordless();
+  await open();
+  const add = await screen.findByRole('button', { name: button });
+
+  await act(async () => {
+    fireEvent.press(add);
+    scanMock.sessions.get(SESSION)!.candidates.push(late);
+    useCardsStore.getState().merge([late]);
+  });
+  await waitFor(() => expect(scanMock.sessions.get(SESSION)!.status).not.toBe('open'));
+
+  expect(scanMock.sessions.get(SESSION)!.candidates.find((r) => r.id === late.id)).toMatchObject({ decision: 'undecided' });
+});
+
+it.each([
   ['unread', "1 photo couldn't be read. Move closer and snap it again."],
   ['busy', "Your library's server was busy, so 1 photo wasn't read. Snap it again."],
+  ['failed', "Your library's server couldn't read 1 photo. Snap it again."],
 ] as const)('says a photo was lost (%s) rather than that there is nothing, until it is dismissed', async (kind, line) => {
   seed([]);
   getPipelineStore().getState().noteLost(MOCK_LIBRARY_ID, kind);

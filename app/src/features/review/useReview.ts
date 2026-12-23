@@ -92,15 +92,19 @@ export function useReview({
   }, [skipped, serverSkipped, rescued]);
   const groups = useMemo(() => groupCandidates(list), [list]);
   // Photos with no card yet: a cover whose card is held, and a photo nothing was read on, however long the server takes. Adding
-  // closes the scan without them, so it takes a second, deliberate tap.
+  // closes the scan without the ones being read, and those not sent yet go into the next scan, so it takes a second, deliberate
+  // tap. A photo auto-snap took that shows no words holds nothing back.
   const held = useCardsStore((s) => s.held);
   const snaps = useStore(getPipelineStore(), (s) => s.snaps);
-  const unreadPhotos = snaps.filter(
+  const waitingPhotos = snaps.filter(
     (s) =>
       s.libraryId === libraryId &&
       (!s.sent || s.sessionId === sessionId) &&
+      !(s.trigger === 'auto' && s.items.length === 0) &&
       ((s.sent && !!held[s.snapId]) || (s.phase === 'read' && s.items.length === 0 && (!s.sent || !!s.shelfUpload))),
-  ).length;
+  );
+  const unreadPhotos = waitingPhotos.length;
+  const unsentPhotos = waitingPhotos.filter((s) => !s.sent).length;
   const snapsLost = useStore(getPipelineStore(), (s) => s.lost.some((l) => l.libraryId === libraryId));
   // Photos still being read for this scan, here or on the server: their finds join as they arrive.
   const reading = stillReadingLine(
@@ -302,6 +306,8 @@ export function useReview({
     inFlight.current = true;
     setCommitting(true);
     setCommitError(null);
+    // Only what was listed at the tap is added: a row can arrive during the awaits below, and nobody has seen it.
+    const listed = new Set([...list, ...rescued].map((c) => c.id));
     // What the phone still owes the server goes first. A keep or a discard queued offline would be refused once the commit
     // closes the session, and a discarded row that was accepted on a scanner card would still be added.
     await flushProvisionalOutbox({ libraryId, onStale: () => void loadIntoCards(sessionId).catch(() => {}) }).catch(() => 0);
@@ -342,7 +348,7 @@ export function useReview({
       setRowBusy((b) => ({ ...b, [c.id]: false }));
     }
     const settled: Draft = { ...draft, checked: { ...draft.checked, ...Object.fromEntries(flushed.map((id) => [id, true])) } };
-    const fresh = reviewable(Object.values(useCardsStore.getState().byId));
+    const fresh = reviewable(Object.values(useCardsStore.getState().byId)).filter((c) => listed.has(c.id));
     const chosen = committable(fresh, settled);
     // The key is tied to the exact request: the same key with different options is refused by the server.
     const signature = `${chosen.map((c) => `${c.id}:${c.copies}`).join(',')}|${JSON.stringify(commitBody(settled, chosen.map((c) => c.id)))}`;
@@ -421,6 +427,7 @@ export function useReview({
     count,
     committing,
     unreadPhotos,
+    unsentPhotos,
     lost: snapsLost,
     reading,
     commitError,

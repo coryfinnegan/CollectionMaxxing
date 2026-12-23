@@ -110,8 +110,6 @@ export class SnapPipeline {
   private readonly failures = new Map<string, number>();
   private readonly retryAt = new Map<string, number>();
   private readonly parked = new Set<string>();
-  /** Snaps a send of which failed: the next one holds its cover afresh. */
-  private readonly unsent = new Set<string>();
   private sessionBody: () => CreateScanSessionRequest = () => ({});
   private onNotice: (message: string | null) => void = () => undefined;
   private noticed = false;
@@ -169,7 +167,6 @@ export class SnapPipeline {
     // The shelf uploads are not stopped here: they belong to the scan, not to this screen (a library switch or sign-out stops them).
   }
 
-  /** Whether an answer for `sessionId` still belongs on screen: the scanner is still open and the scan was not discarded or replaced. */
   /** Whether a photo with no readable text can still be named by the server: its picture alone is sent. */
   private serverCanSee(shotKind: ShotKind | undefined) {
     const shelf = this.deps.shelf;
@@ -177,6 +174,7 @@ export class SnapPipeline {
     return isSingleItemShot(shotKind) || (shotKind === 'shelf_segment' && shelf.enabled());
   }
 
+  /** Whether an answer for `sessionId` still belongs on screen: the scanner is still open and the scan was not discarded or replaced. */
   private isCurrent(sessionId: string) {
     return !this.stopped && this.deps.tray.getState().sessionId === sessionId;
   }
@@ -247,9 +245,12 @@ export class SnapPipeline {
       const items = result.items.map(picItemOf);
       // Nothing read on the phone, but the server can look at the picture: a cover, or a shelf when its shelf reader is on too.
       // A photo taken without saying what it is (`unknown`) goes as a cover.
-      const bound = !!store.getState().snaps.find((s) => s.snapId === snapId)?.boundCandidateId;
+      const snap = store.getState().snaps.find((s) => s.snapId === snapId);
+      const bound = !!snap?.boundCandidateId;
       const sentAs = shotKind === 'unknown' ? ('single_cover' as const) : shotKind;
-      const forTheServer = items.length === 0 && !bound && this.serverCanSee(sentAs);
+      // Auto-snap framing a "shelf" with no words often only means its gate fired: that picture is not sent.
+      const misfire = snap?.trigger === 'auto' && sentAs === 'shelf_segment';
+      const forTheServer = items.length === 0 && !bound && !misfire && this.serverCanSee(sentAs);
       store.getState().finishRead(snapId, {
         items,
         unreadableCount: result.unreadableCount,
@@ -390,7 +391,7 @@ export class SnapPipeline {
         if (!snap) continue; // removed while waiting
         if (snap.items.length === 0 && !this.serverCanSee(snap.shotKind)) {
           // Read for a server that no longer says it can read it: there is nothing to send.
-          store.getState().noteLost(snap.libraryId, 'unread');
+          if (snap.trigger !== 'auto') store.getState().noteLost(snap.libraryId, 'failed');
           await this.drop(snap.snapId);
           continue;
         }
@@ -400,14 +401,13 @@ export class SnapPipeline {
           tray.getState().setSessionId(sessionId);
         }
         identifying = true;
-        this.upgrades.hold(snap.snapId, { again: this.unsent.has(snap.snapId) }); // a cover's rows wait for the server's read, however they arrive
+        this.upgrades.hold(snap.snapId); // a cover's rows wait for the server's read, however they arrive
         const candidates = await api.identify(sessionId, identifyRequestOf(snap));
         identifying = false;
         const byLocalId: Record<string, string> = {};
         for (const c of candidates) if (c.localId) byLocalId[c.localId] = c.id;
         store.getState().markSent(snap.snapId, sessionId, byLocalId); // the server has it, whoever is looking
         this.failures.delete(snap.snapId);
-        this.unsent.delete(snap.snapId);
         // The answer was asked for a scan that may be over by now (a Discard): it goes nowhere. The server's read is still asked
         // for when only the library was switched; the session snapshot brings the cards back if the person returns to it.
         if (tray.getState().sessionId !== sessionId) return;
@@ -424,7 +424,6 @@ export class SnapPipeline {
         this.upgrades.consider(snap.snapId); // the server's read follows, if it has one
         if (!this.stopped) this.finishBound(snap.snapId); // the row is upgraded now; a bound screen leaves
       } catch (error) {
-        this.unsent.add(next.snapId);
         const status = error instanceof ApiError ? error.status : undefined;
         if (identifying && error instanceof ApiError && status !== undefined && status >= 500 && !isServerAway(status)) {
           // The server is there and fell over on this picture. Another one may go through, so this one waits its turn

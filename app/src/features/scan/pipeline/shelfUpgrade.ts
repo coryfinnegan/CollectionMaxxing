@@ -27,7 +27,7 @@ export const SHELF_LONG_EDGE = 2048;
 export const COVER_LONG_EDGE = 1024;
 /** How long a cover's phone read is held back for the PC's: a cold start included. A later answer still settles the row. */
 export const COVER_WAIT_MS = 8_000;
-/** The wait starts over as the cover moves along (queued, then sending), but no card is held longer than this after the snap. */
+/** The wait starts over as the cover moves along (queued, then sending), but no card is held longer than this after it was first held. */
 export const COVER_HARD_WAIT_MS = 20_000;
 /**
  * A photo the phone read nothing on has only the server to name it, so a busy server is asked this many times before it is given up:
@@ -137,27 +137,30 @@ export class ShelfUpgrades {
 
   /**
    * A cover is about to be asked about: its rows stay off the screen until the server's read lands, cannot come, or `COVER_WAIT_MS`
-   * passes. Rows already shown stay shown. `again` is a send after one that never arrived: the hard limit counts from it, as nothing
-   * of the cover can have been shown by then.
+   * passes. Rows already shown stay shown. The hard limit counts from here, not from the snap: a cover sent late (after no
+   * connection, or a killed app) would otherwise show and then change.
    */
-  hold(snapId: string, { again = false } = {}) {
+  hold(snapId: string) {
     const snap = this.deps.store.getState().snaps.find((s) => s.snapId === snapId);
     if (!snap || !isCoverSnap(snap) || !this.readable(snap)) return;
     this.armed.add(snapId);
     useCardsStore.getState().hold(snapId, snap.items.map((i) => i.localId));
-    this.limits.set(snapId, (again ? this.now() : snap.createdAt) + COVER_HARD_WAIT_MS);
+    this.limits.set(snapId, this.now() + COVER_HARD_WAIT_MS);
     this.arm(snapId);
   }
 
   /** The wait starts over (the cover is queued, or its own upload starts), up to the hard limit. Only a cover still held. */
   private rearm(snapId: string) {
-    if (this.holds.has(snapId)) this.arm(snapId);
+    if (!this.holds.has(snapId)) return;
+    // Queued behind a shelf that is being read, it waits as long as it may: the usual wait would be over before its turn.
+    const ahead = this.inFlight && this.deps.store.getState().snaps.find((s) => s.snapId === this.inFlight?.snapId);
+    this.arm(snapId, ahead && ahead.snapId !== snapId && isShelfSnap(ahead) ? COVER_HARD_WAIT_MS : undefined);
   }
 
-  private arm(snapId: string) {
+  private arm(snapId: string, wait = this.shelf?.waitMs ?? COVER_WAIT_MS) {
     clearTimeout(this.holds.get(snapId));
     const left = (this.limits.get(snapId) ?? 0) - this.now();
-    const timer = setTimeout(() => this.show(snapId), Math.max(0, Math.min(this.shelf?.waitMs ?? COVER_WAIT_MS, left)));
+    const timer = setTimeout(() => this.show(snapId), Math.max(0, Math.min(wait, left)));
     (timer as { unref?: () => void }).unref?.();
     this.holds.set(snapId, timer);
   }
@@ -185,7 +188,7 @@ export class ShelfUpgrades {
     const snap = this.deps.store.getState().snaps.find((s) => s.snapId === snapId);
     if (!snap || !isWordless(snap)) return false;
     this.deps.store.getState().removeSnap(snapId);
-    this.deps.store.getState().noteLost(snap.libraryId, lost);
+    if (snap.trigger !== 'auto') this.deps.store.getState().noteLost(snap.libraryId, lost);
     this.deps.snaps.unpin(snapId);
     void Promise.all([this.deps.snaps.forget(snapId), discardPicturesOf(snapId)]);
     return true;
@@ -226,7 +229,7 @@ export class ShelfUpgrades {
     if (!snap || !snap.sessionId) return;
     if (!this.readable(snap)) {
       this.show(snapId);
-      if (this.dropEmpty(snapId)) this.onNothing(); // the server stopped saying it can read between identify and now
+      if (this.dropEmpty(snapId, 'failed')) this.onNothing(); // the server stopped saying it can read between identify and now
       return;
     }
     this.deps.store.getState().setShelfUpload(snapId, true);
@@ -286,7 +289,7 @@ export class ShelfUpgrades {
   }
 
   private clearAll() {
-    for (const snap of this.queued()) this.finish(snap.snapId, 'gave_up');
+    for (const snap of this.queued()) this.finish(snap.snapId, 'gave_up', undefined, 'failed');
   }
 
   private async loop() {
@@ -384,7 +387,7 @@ export class ShelfUpgrades {
       const wordless = !!snap && isWordless(snap);
       const limit = wordless ? WORDLESS_MAX_TRIES : SHELF_MAX_TRIES;
       if (tries >= limit)
-        return this.finish(snapId, 'gave_up', `status ${status} after ${limit} tries`, BUSY_STATUSES.includes(status) ? 'busy' : 'unread');
+        return this.finish(snapId, 'gave_up', `status ${status} after ${limit} tries`, BUSY_STATUSES.includes(status) ? 'busy' : 'failed');
       let wait = Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, error.retryAfterMs ?? DEFAULT_WAIT_MS));
       if (wordless && tries >= SHELF_MAX_TRIES) {
         this.later.add(snapId);
@@ -395,7 +398,7 @@ export class ShelfUpgrades {
     }
     // 404 (the server does not know the snap), 409 (not a shelf, the session is closed), 400, 413, 415 and the like: asking
     // again would only be refused again.
-    return this.finish(snapId, 'gave_up', `status ${status}`);
+    return this.finish(snapId, 'gave_up', `status ${status}`, 'failed');
   }
 
   /** A send that never reached the server does not count as a try. */

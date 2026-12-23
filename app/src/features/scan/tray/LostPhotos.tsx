@@ -5,7 +5,7 @@ import { Chip } from '@/ui';
 import { lostLine } from '../cards/copy';
 import { getPipelineStore, type LostKind } from '../pipeline/pipelineStore';
 
-const KINDS: readonly LostKind[] = ['unread', 'busy'];
+const KINDS: readonly LostKind[] = ['unread', 'busy', 'failed'];
 
 export function LostPhotos({ libraryId, store = getPipelineStore() }: { libraryId: string; store?: ReturnType<typeof getPipelineStore> }) {
   const lost = useStore(store, (s) => s.lost);

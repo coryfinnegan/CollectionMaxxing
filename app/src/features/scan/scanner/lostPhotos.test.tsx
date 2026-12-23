@@ -27,3 +27,12 @@ it('shows what was lost until it is dismissed', async () => {
   expect(screen.queryByRole('button', { name: /couldn't be read/ })).toBeNull();
   expect(kit.store.getState().lost).toEqual([]);
 });
+
+it('says nothing about another library’s', async () => {
+  const kit = makeKit();
+  kit.store.getState().noteLost('d0000000-0000-4000-8000-0000000000ff', 'unread');
+  await renderWithProviders(<ScannerScreen libraryId={MOCK_LIBRARY_ID} source={new FakeScannerSource()} pipeline={kit.deps} />);
+
+  expect(await screen.findByLabelText('Take picture')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /couldn't be read/ })).toBeNull();
+});
