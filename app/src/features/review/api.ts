@@ -193,6 +193,7 @@ export async function rowsNotAdded(sessionId: string, rows: readonly CandidateDt
   try {
     const { candidates } = await loadSessionSnapshot(sessionId);
     const added = new Set(candidates.filter((c) => c.createdItemId).map((c) => c.id));
+    if (added.size === 0) return 0; // the commit made items and this shows none of them: it cannot say which are missing
     return rows.filter((c) => !added.has(c.id)).length;
   } catch {
     return 0;
@@ -204,10 +205,12 @@ export async function rowsNotAdded(sessionId: string, rows: readonly CandidateDt
  * session and sends its results back with every decision, edit and copy count as they were. Then they are loaded into the cards
  * store, so Review shows them again. One Idempotency-Key per toast: a retry after a lost answer gets the first answer back.
  * Throws if it failed (a 409 means it is too late, or an item changed since): the items are left as they are then.
+ * `restore` runs as soon as the server has undone it and answers whether the phone takes the session back; when it does not,
+ * its rows stay out of the cards. A load that fails after that is not a failed undo: Review loads the session again itself.
  */
-export async function undoCommit(sessionId: string, key: string): Promise<UndoResultDto> {
+export async function undoCommit(sessionId: string, key: string, restore: () => boolean): Promise<UndoResultDto> {
   const response = await undoScanCommit(sessionId, { headers: { 'Idempotency-Key': key } });
   if (response.status !== 200) throw new ApiError(response.status, {});
-  await loadIntoCards(sessionId);
+  if (restore()) await loadIntoCards(sessionId).catch(() => {});
   return response.data;
 }

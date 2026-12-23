@@ -97,7 +97,8 @@ function ReviewListBody({
         </Text>
       ) : null}
       <LostPhotos libraryId={libraryId} />
-      {!review.loading && total === 0 && !review.lost ? (
+      {review.committing && total === 0 ? <LoadingState label="Loading…" /> : null}
+      {!review.loading && !review.committing && total === 0 && !review.lost ? (
         // A photo still being read is not nothing.
         review.reading ? (
           <LoadingState label={review.reading} />

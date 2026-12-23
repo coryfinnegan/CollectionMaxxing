@@ -46,6 +46,18 @@ export const DECISION_WAIT_MS = 3_000;
 
 const isCoverRow = (c: CandidateDto) => isSingleItemShot(c.shotKind ?? undefined);
 
+/** Every row the cards store holds now, whatever it shows of it. */
+const cardIds = () => {
+  const { byId, skipped, holding } = useCardsStore.getState();
+  return [byId, skipped, holding].flatMap((rows) => Object.keys(rows));
+};
+
+/** Takes away these rows only: another scan's cards are on the phone. */
+const forgetCards = (ids: readonly string[]) => {
+  const without = (rows: Record<string, CandidateDto>) => Object.fromEntries(Object.entries(rows).filter(([id]) => !ids.includes(id)));
+  useCardsStore.setState((s) => ({ byId: without(s.byId), skipped: without(s.skipped), holding: without(s.holding) }));
+};
+
 /** Waits for `work`, but no longer than the person should. */
 const withinWait = (work: Promise<unknown>) =>
   new Promise<void>((resolve) => {
@@ -425,29 +437,41 @@ export function useReview({
     const signature = `${chosen.map((c) => `${c.id}:${c.copies}`).join(',')}|${JSON.stringify(commitBody(settled, chosen.map((c) => c.id)))}`;
     if (attempt.current?.signature !== signature) attempt.current = { signature, key: newIdempotencyKey() };
     try {
+      const rowsOfThisScan = cardIds(); // while the tray still holds this scan, every row here is one of its own
       const result = await commitDraft(sessionId, fresh, settled, attempt.current.key);
       if (result.created === 0) {
         // Nothing went in, so the scan is still open: it stays. A new key, or the server would repeat this answer.
         attempt.current = null;
-        await loadIntoCards(sessionId).catch(() => {});
+        const reloaded = await loadIntoCards(sessionId).then(
+          () => true,
+          () => false,
+        );
         const still = new Set(committable(reviewable(Object.values(useCardsStore.getState().byId)), settled).map((c) => c.id));
-        setCommitError(chosen.every((c) => still.has(c.id)) ? 'Nothing was added, and your picks are still checked.' : 'Nothing was added.');
+        // Without the reload the phone cannot say what is still checked.
+        setCommitError(reloaded && chosen.every((c) => still.has(c.id)) ? 'Nothing was added, and your picks are still checked.' : 'Nothing was added.');
         return;
       }
+      attempt.current = null;
+      // The session is closed, and it is taken off the phone now, before any wait (#962): the person can start the next scan
+      // during one, and nothing after it may touch that. Its rows go (the ones not added would otherwise return, ticked, in the
+      // next Review and fail there), and so do the tray lines the server has in full. Scans still waiting on the phone stay and
+      // start the next session.
+      const held = store.getState().sessionId;
+      if (held === null || held === sessionId) {
+        useCardsStore.getState().endSession();
+        setSkipped([]); // its skipped rows can no longer be put back
+        store.getState().closeSession();
+        setDraft(emptyDraft());
+      } else {
+        forgetCards(rowsOfThisScan); // the tray has moved on to another scan already
+      }
+      walkStore.getState().forget(sessionId); // the scan is added: its walk is over
       // Fewer items than the button's rows ask for: a row is missing, or only copies of one. The session says which.
       let leftOut = 0;
       if (result.created < counted.reduce((n, c) => n + c.copies, 0)) await withinWait(rowsNotAdded(sessionId, counted).then((n) => (leftOut = n)));
       // The library list shows the new items by itself (#448): no pull-to-refresh.
       await invalidateLibraryItems(queryClient, libraryId);
       void syncLibrary(libraryId); // the offline "do I own this" copy learns the new items now, not at the next sync
-      attempt.current = null;
-      // The session is closed. Its rows go (the ones not added would otherwise return, ticked, in the next Review and fail
-      // there), and so do the tray lines the server has in full. Scans still waiting on the phone stay and start the next session.
-      useCardsStore.getState().endSession();
-      walkStore.getState().forget(sessionId); // the scan is added: its walk is over
-      setSkipped([]); // the session is closed: its skipped rows can no longer be put back
-      store.getState().closeSession();
-      setDraft(emptyDraft());
       const message = addedLine(result.created, leftOut);
       celebrationKey.current += 1;
       setCelebration({ key: celebrationKey.current, message });
@@ -477,14 +501,23 @@ export function useReview({
     undoing.current = true;
     setCelebration(null); // undone is not a moment to celebrate
     try {
-      await undoCommit(toast.sessionId, toast.undoKey);
+      let restored = false;
+      // The commit closed the tray's session: Review has the session and its results back now. That happens the moment the
+      // server answers, before any wait, and never over a scan started meanwhile (#962).
+      await undoCommit(toast.sessionId, toast.undoKey, () => {
+        const held = store.getState().sessionId;
+        restored = held === null || held === toast.sessionId;
+        if (restored) {
+          store.getState().setSessionId(toast.sessionId);
+          setDraft(emptyDraft());
+        }
+        return restored;
+      });
       // The taken-back items leave the library list by themselves (#448).
       await invalidateLibraryItems(queryClient, libraryId);
       void syncLibrary(libraryId); // the taken-back items leave the offline "do I own this" copy too
-      // The commit closed the tray's session: Review has the session and its results back now.
-      store.getState().setSessionId(toast.sessionId);
-      setDraft(emptyDraft());
-      setToast({ ...toast, message: 'Undone. What you scanned is back in Review.', canUndo: false });
+      // With another scan on the tray the old one is not back in Review, so nothing says it is.
+      setToast(restored ? { ...toast, message: 'Undone. What you scanned is back in Review.', canUndo: false } : null);
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         setToast({ ...toast, message: UNDO_REFUSED, canUndo: false });
