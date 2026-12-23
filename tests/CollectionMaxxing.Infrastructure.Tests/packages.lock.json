@@ -1641,7 +1641,7 @@
           "Microsoft.Extensions.Http.Resilience": "[10.11.0, )",
           "Npgsql.EntityFrameworkCore.PostgreSQL": "[10.0.3, )",
           "OpenCvSharp4": "[4.13.0.20260627, )",
-          "OpenCvSharp4.official.runtime.linux-x64": "[4.13.0.20260627, )",
+          "OpenCvSharp4.official.runtime.linux-x64.slim": "[4.13.0.20260627, )",
           "OpenCvSharp4.runtime.win": "[4.13.0.20260627, )"
         }
       },
@@ -1732,11 +1732,11 @@
           "Npgsql": "10.0.3"
         }
       },
-      "OpenCvSharp4.official.runtime.linux-x64": {
+      "OpenCvSharp4.official.runtime.linux-x64.slim": {
         "type": "CentralTransitive",
         "requested": "[4.13.0.20260627, )",
         "resolved": "4.13.0.20260627",
-        "contentHash": "Jy14YMCB9iBhT+vGLPmbFsZfgDi7Imbh8H9egzz8MH+UCbwO+ZQ+HHZFdUgqd18B2c7088QPsG+0aa1W3i554g=="
+        "contentHash": "EWyq/Z2P6vNDtq5qWumnQdbGrofTonsuGOUK6oZgyEJoxky/A3u7IFH/K27Wz4q4D3aQXvPTn9W5+xsQHmDdUw=="
       },
       "OpenCvSharp4.runtime.win": {
         "type": "CentralTransitive",
