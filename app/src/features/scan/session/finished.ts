@@ -35,6 +35,13 @@ export function holdScan(sessionId: string): () => void {
   };
 }
 
+/** Whether someone else is finding out what became of this scan. */
+export const isHeld = (sessionId: string) => held.has(sessionId);
+
+/** How many items the scan put in the library, as its own rows say. */
+export const addedCount = (candidates: readonly { createdItemId?: string | null; copies: number }[]) =>
+  candidates.reduce((sum, c) => (c.createdItemId ? sum + c.copies : sum), 0);
+
 /** Every row the cards store holds now, whatever it shows of it. */
 export const cardIds = () => {
   const { byId, skipped, holding } = useCardsStore.getState();

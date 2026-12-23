@@ -23,7 +23,7 @@ import { dropCandidateLocally, dropPictureItemLocally, flushDiscardOutbox, getDi
 import { loadSessionSnapshot, mergeSnapshotIntoCards } from '@/features/scan/session/sessionApi';
 import { seedFromSnapshot } from '@/features/scan/session/sessionCounters';
 import { deciding, recordDecision } from '@/features/scan/session/rowDecisions';
-import { isSessionClosed, letGoIfFinished, letGoOnClosed } from '@/features/scan/session/finished';
+import { addedCount, isSessionClosed, letGoIfFinished, letGoOnClosed } from '@/features/scan/session/finished';
 import type { TrayStore } from '@/features/scan/tray/trayStore';
 import { localDateString } from '@/lib/dates';
 import { ApiError } from '@/lib/http';
@@ -151,6 +151,8 @@ export async function submitBoundBarcode(
 export type SessionReviewContext = Pick<ScanSessionDto, 'status' | 'defaultLocationId' | 'defaultStatus' | 'channel'> & {
   /** The session's skipped rows (#709): not in the cards, but Review lists them so one can be put back. */
   skipped: CandidateDto[];
+  /** How many items the scan has put in the library. */
+  added: number;
 };
 
 /** Loads the whole session into the cards store (a resumed scan, or Review opened first) and returns its context. */
@@ -163,6 +165,7 @@ export async function loadIntoCards(sessionId: string): Promise<SessionReviewCon
     defaultStatus: session.defaultStatus,
     channel: session.channel,
     skipped: skippedCandidates(withoutDiscarded(session.candidates)),
+    added: addedCount(session.candidates),
   };
 }
 

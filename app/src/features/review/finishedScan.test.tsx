@@ -8,6 +8,7 @@ import { createElement, type ReactNode } from 'react';
 import { useWindowDimensions } from 'react-native';
 import type { CandidateDto } from '@/api/generated/models';
 import { useCardsStore } from '@/features/scan/cards/cardsStore';
+import { useScanSession } from '@/features/scan/session/useScanSession';
 import { useCloseScanner } from '@/features/scan/close/useCloseScanner';
 import { uploadCover, setCropReader } from '@/features/scan/detail/coverPhoto';
 import { createPipelineStore, setPipelineStore } from '@/features/scan/pipeline/pipelineStore';
@@ -270,5 +271,72 @@ describe('Add whose answer was lost', () => {
     await flush();
     expect(codesOn(tray().sessionId!)).toEqual(['999']);
     expect(sendsOf('999')).toHaveLength(2);
+  });
+});
+
+describe('a scan that was added, found when the app starts', () => {
+  const added = () => [row('Alien', 1, { createdItemId: 'i1', copies: 2 }), row('Jaws', 2, { createdItemId: 'i2' }), row('Cube', 3)];
+  const scanner = () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const sources: never[] = [];
+    return renderHook(() => useScanSession({ libraryId: MOCK_LIBRARY_ID, sources, store: getTrayStore(MOCK_LIBRARY_ID) }), { wrapper });
+  };
+
+  it('is let go of when Review opens, which says what was added', async () => {
+    seed(added(), 'committed');
+    sent('111');
+
+    await open();
+
+    expect(await screen.findByText('Added 3 items')).toBeTruthy();
+    expect(screen.queryByText('Undo')).toBeNull();
+    expect(tray().sessionId).toBeNull();
+    expect(tray().lines).toEqual([]);
+    expect(cards()).toEqual([]);
+  });
+
+  it('is let go of quietly by Review when it was discarded', async () => {
+    seed([row('Alien', 1)], 'abandoned');
+
+    await open();
+
+    await waitFor(() => expect(tray().sessionId).toBeNull());
+    expect(screen.queryByText(/Added/)).toBeNull();
+    expect(cards()).toEqual([]);
+  });
+
+  it('is let go of by the scanner, which says what was added and sends what was waiting', async () => {
+    seed(added(), 'committed');
+    tray().scan({ value: '999', symbology: 'ean-13' });
+
+    const { result } = await scanner();
+
+    await waitFor(() => expect(result.current.notice).toBe('Added 3 items'));
+    await waitFor(() => expect(result.current.sessionId).not.toBeNull());
+    await waitFor(() => expect(codesOn(tray().sessionId!)).toEqual(['999']));
+    expect(tray().sessionId).not.toBe(SESSION);
+  });
+
+  it('says nothing for a scan that came back to the tray', async () => {
+    seed(added(), 'committed');
+    tray().setSessionId(null);
+    tray().comeBackLater(SESSION);
+    tray().clear();
+
+    const { result } = await scanner();
+
+    await waitFor(() => expect(tray().sessionId).toBeNull());
+    expect(result.current.notice).toBeNull();
+  });
+
+  it('leaves an open scan on the scanner', async () => {
+    seed([row('Alien', 1)]);
+
+    const { result } = await scanner();
+
+    await waitFor(() => expect(result.current.cards).toHaveLength(1));
+    expect(tray().sessionId).toBe(SESSION);
+    expect(result.current.notice).toBeNull();
   });
 });

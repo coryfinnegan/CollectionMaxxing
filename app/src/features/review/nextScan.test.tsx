@@ -698,15 +698,14 @@ describe('a scan that never left the tray', () => {
     expect(tray().sessionId).toBe(SESSION);
   });
 
-  it('is not let go of when the server says it is finished', async () => {
-    const alien = row('Alien', 1);
-    seed([alien]);
+  // #964 changed this: a scan the phone still holds that the server has finished is let go of, or the scanner is stuck with it.
+  it('is let go of when the server says it is finished', async () => {
+    seed([row('Alien', 1)]);
     session().status = 'committed';
 
     await open();
 
-    await screen.findByLabelText('Add 1 item');
-    expect(tray().sessionId).toBe(SESSION);
-    expect(Object.keys(useCardsStore.getState().byId)).toEqual([alien.id]);
+    await waitFor(() => expect(tray().sessionId).toBeNull());
+    expect(Object.keys(useCardsStore.getState().byId)).toEqual([]);
   });
 });

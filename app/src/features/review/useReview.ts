@@ -13,7 +13,7 @@ import { flushDiscardOutbox, withoutDiscarded } from '@/features/scan/session/di
 import { snapshotGate, watchDecisions } from '@/features/scan/session/rowDecisions';
 import { isSingleItemShot } from '@/features/scan/shotkind/shotKind';
 import { loadSessionSnapshot, mergeSnapshotIntoCards } from '@/features/scan/session/sessionApi';
-import { cardIds, holdScan } from '@/features/scan/session/finished';
+import { cardIds, holdScan, letGoOfScan } from '@/features/scan/session/finished';
 import { shownLibraryId, useShownLibrary } from '@/features/scan/session/shownLibrary';
 import { loadSessionMemory, resolveReviewDefaults } from '@/features/scan/session/sessionContext';
 import { useLibraryRole } from '@/features/scan/session/useScanSession';
@@ -170,6 +170,8 @@ export function useReview({
       useCardsStore.getState().endSession(id);
       store.getState().dropSession(id);
     };
+    // Kept until the load says what became of the scan, so what is queued for a finished one does not take it away first.
+    const release = holdScan(sessionId);
     // Queued keeps and queued discards go first (a kill or a dead zone left them waiting), then the fresh snapshot.
     flushProvisionalOutbox({ libraryId, onStale: () => alive && void loadIntoCards(sessionId).catch(() => {}) })
       .catch(() => {})
@@ -177,8 +179,17 @@ export function useReview({
       .then(() => loadIntoCards(sessionId))
       .then((session) => {
         if (!alive) return;
-        // A scan that came back and is finished on the server is let go of, without a word.
-        if (session.status !== 'open' && store.getState().returned === sessionId) return letGo(sessionId);
+        // Finished on the server (#964): the phone lets go of it. What was added is said, except for a scan that had come back.
+        if (session.status !== 'open') {
+          const returned = store.getState().returned === sessionId;
+          release();
+          letGoOfScan(store, sessionId, libraryId);
+          if (session.status === 'committed' && !returned && session.added > 0) {
+            const message = addedLine(session.added, 0);
+            setToast({ message, sessionId, tray: store, undoKey: newIdempotencyKey(), canUndo: false });
+          }
+          return;
+        }
         setInStore(session.channel === 'in_store');
         setSkipped(session.skipped);
         if (!pristine.current) return;
@@ -190,7 +201,10 @@ export function useReview({
         if (e instanceof ApiError && e.status === 404 && store.getState().returned === sessionId) return letGo(sessionId);
         setLoadError(`${friendlyError(e)} What you scanned is still saved.`);
       })
-      .finally(() => alive && setLoading(false));
+      .finally(() => {
+        release();
+        if (alive) setLoading(false);
+      });
     return () => {
       alive = false;
     };
