@@ -44,7 +44,7 @@ No cloud AI, no vector database, and no AI bill. **On a shelf (ADR-033):** an op
 
 **The shelf row ends the same whenever its answer arrives (ADR-035).** Identify gives the catalogue about 2 seconds a row; a row that is still `Pending` when the server's read arrives is answered later by the resolve job, which then runs the same kind, place and repeat passes and settles the snap again with the rule `:read-shelf` uses, so a late phone row is left out or stands exactly as an in-time one would. A server read that a phone row stands in for is saved as a repeat-skipped server row (it shows as no card, under Skipped as "Read twice"), and comes back as the card if the stand-in later loses its place. Five guardrails keep the phone's Vision rows that stand beside the server's read honest: the row's family must be a leading family on the photo, a title made only of banner words (on 3 or more spines) does not stand, nor does a server read's creator name, nor part of a server read's release, and numbers are not title words. On the phone, `guardPieces` merges a spine's own pieces after the shelf split (title boxes overlapping by 0.35, or closer than half the median pitch, under a 1.5-times-median width cap), and a wide leftover piece is split again or goes out with no box, so it lights nothing and never blocks a server card from borrowing a spine's box. A read the reader has started is finished and kept when the phone's request drops: a second ask for the snap joins it and is answered from the stored rows, the app's first retry after a dropped send is 5 seconds, and the reader is woken when the app returns to the foreground signed in, as well as when the scanner opens.
 
-**The model never decides a match on its own.** Its title is a search query, not an answer. That contains the main weakness of a small on-device model, which can confidently invent a plausible title: an invented title either finds nothing in the catalogue (→ Fix it) or loses to the text, platform and artwork evidence.
+**The model never decides a match on its own.** Its title is a search query, not an answer. That contains the main weakness of a small open model, which can confidently invent a plausible title: an invented title either finds nothing in the catalogue (→ Fix it) or loses to the text, platform and artwork evidence.
 
 **Privacy:** photos stay on the phone. Only the recognised text and structured fields are sent to our API. A photo leaves the phone only if
 
@@ -268,7 +268,7 @@ At 100 free lookups per day, the initial cataloguing of, say, 800 DVDs and games
 
 1. **Local first.** A confirmed barcode never hits UPCitemdb again.
 2. **Daily quota tracking.** When the quota runs out, product codes resolve as **Pending**: "We'll look this up tomorrow. Hold up the front cover to identify it now." A nightly job drains the queue; the results are waiting the next time you open the app.
-3. **Cover fallback.** The front cover goes through the on-device picture path, which is free. The barcode is learned when you confirm.
+3. **Cover fallback.** The front cover goes through the same picture path as any cover (the phone, then the server's reader), which is free. The barcode is learned when you confirm.
 4. **Upgrade lever.** UPCitemdb's DEV plan can be switched on for one month during the big import. It's a config flag.
 
 ## 4. Shelves and piles: many items in one picture
@@ -288,7 +288,7 @@ Tapping a result shows **your photo with that item boxed**. The box comes from V
 
 ### Import from Photos
 
-The **Photos** button imports shelf pictures you've already taken. They go through exactly the same on-device pipeline.
+The **Photos** button imports shelf pictures you've already taken. They go through exactly the same pipeline, the server's reader included.
 
 **Dense shelves:** wide shots are split into halves for the model's context budget. If spines are still unreadable, the chip says "Get closer for these 6", with their boxes drawn on the photo.
 
@@ -321,7 +321,7 @@ Apple Vision's feature prints measure how visually similar two images are. They 
 
 **When it is skipped.** An item is a close call (`needsArt` on the candidate) only when text left it undecided: Ambiguous, or Matched with a lead under `scoring.art.closeCallMargin`. The server never asks for a barcode candidate (an exact code is not settled by a picture), for a shelf-segment shot that read several items (a shelf photo shows spines, not covers, so comparing it against cover art misranks — #519; a shot framed as a shelf that read exactly one item was a cover held up to the camera, and its candidate is stored as a single-cover shot so it is compared), for an item whose scoring profile gives the art term no weight (a spine on a shelf has no cover to compare), for one the person has already decided, or once artwork has been reported for it. Each alternative's `artworkUrl` is its release's cover, or its work's, when the caller may see that file; a provider-only release with no stored cover has none, and the phone then has nothing to compare, so the item stays as the text scored it and the person picks. A candidate the phone could not compare (no cover) scores no better on art than the weakest picture that was compared, and never above neutral, so it can not win because the picture matched nothing well (#519). The art term can lower scores as well as raise them: if it would leave nothing above the Ambiguous threshold, the item stays Ambiguous with the same alternatives, so a poor artwork match never takes the choice away from the person.
 
-There's no catalogue-wide image search: an item whose text can't be read at all and that you've never scanned before goes to **Fix it**. With Apple's model reading labels, that should be rare; the evals measure how rare.
+There's no catalogue-wide image search: an item whose text can't be read at all and that you've never scanned before goes to **Fix it**. With the server's reader reading labels, that should be rare; the evals measure how rare.
 
 ### What it feels like
 
@@ -371,9 +371,9 @@ The art weight is redistributed when there's no artwork comparison, which is the
 
 **Search fallback.** A title-and-author search that finds nothing close to the title is asked again with the title alone, and both rounds' releases are scored: a bare-words search with a misread author still answers, with unrelated books.
 
-**Model reads that run out of time.** The on-device model has `engine.modelTimeoutMs` (30 s) per picture. A dense shelf can stream for longer: whatever items had finished are kept as the reading, and only a read that produced nothing falls back to the next engine.
+**Model reads that run out of time (history: the Apple model, no longer used).** The on-device model had `engine.modelTimeoutMs` (30 s) per picture. A dense shelf can stream for longer: whatever items had finished are kept as the reading, and only a read that produced nothing falls back to the next engine.
 
-**What the read carries into the catalogue.** The server drops what the on-device model put in a field that can't hold it before anything scores or stores it: a platform on a book or film, the model's own words as a platform ("boxed", "looseCart"), a loose-cart completeness on a book, and ratings, bestseller lines and ISBNs as the edition. A read kind of `other` is no kind, so every provider is asked. A read format fills a provider release that names none, and a catalogue release stored with format Unknown is added in the read format at commit, so a DVD cover becomes a DVD. Provider hints are never filters: IGDB keeps games that aren't on the read platform (ranked after), and TMDB searches films and shows for any video read and retries a year that finds nothing.
+**What the read carries into the catalogue.** The server drops what a model put in a field that can't hold it before anything scores or stores it: a platform on a book or film, the model's own words as a platform ("boxed", "looseCart"), a loose-cart completeness on a book, and ratings, bestseller lines and ISBNs as the edition. A read kind of `other` is no kind, so every provider is asked. A read format fills a provider release that names none, and a catalogue release stored with format Unknown is added in the read format at commit, so a DVD cover becomes a DVD. Provider hints are never filters: IGDB keeps games that aren't on the read platform (ranked after), and TMDB searches films and shows for any video read and retries a year that finds nothing.
 
 | Outcome | Rule | UI |
 |---|---|---|

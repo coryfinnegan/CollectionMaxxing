@@ -5,7 +5,7 @@ const para = (re: RegExp) => PRIVACY_NOTE.find((p) => re.test(p))!;
 
 describe('privacy note', () => {
   it('says the phone reads barcodes and text, the server can read photos, and nothing goes to an outside AI service', () => {
-    expect(PRIVACY_NOTE[0]).toBe('Your iPhone reads barcodes and printed text itself. The server that hosts your library can read photos too. Nothing goes to an outside AI service.');
+    expect(PRIVACY_NOTE[0]).toBe('Your iPhone reads barcodes and printed text itself. If the server that hosts your library can read photos, it reads them too. Nothing goes to an outside AI service.');
   });
 
   it('reads right on the web too: it never says "this iPhone"', () => {

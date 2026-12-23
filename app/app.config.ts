@@ -26,7 +26,7 @@ const config: ExpoConfig = {
     // PrivacyInfo.xcprivacy (OPS-2a, #172): no tracking, no collected data, and the required-reason APIs the libraries use.
     privacyManifests: privacyManifest,
     infoPlist: {
-      NSCameraUsageDescription: 'CollectionMaxxing uses the camera to read barcodes and recognize items. Pictures are read on your phone and by the server that hosts your library.',
+      NSCameraUsageDescription: 'CollectionMaxxing uses the camera to read barcodes and recognize items. Pictures are read on your phone and, if it can read photos, by the server that hosts your library.',
       // Only HTTPS, which is exempt: without this every TestFlight build stops at the export compliance question.
       ITSAppUsesNonExemptEncryption: false,
     },
@@ -57,7 +57,7 @@ const config: ExpoConfig = {
     [
       'expo-image-picker',
       {
-        photosPermission: 'CollectionMaxxing reads the photos you pick to recognize the items in them. Pictures are read on your phone and by the server that hosts your library.',
+        photosPermission: 'CollectionMaxxing reads the photos you pick to recognize the items in them. Pictures are read on your phone and, if it can read photos, by the server that hosts your library.',
         microphonePermission: false,
       },
     ],

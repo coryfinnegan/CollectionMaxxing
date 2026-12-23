@@ -13,7 +13,7 @@
 //    (the crop is deleted); adding the row to the library makes the crop its cover (PromoteProvisional).
 //    An upload nobody claims by keeping the row is swept by the daily clean-up.
 export const PRIVACY_NOTE: string[] = [
-  'Your iPhone reads barcodes and printed text itself. The server that hosts your library can read photos too. Nothing goes to an outside AI service.',
+  'Your iPhone reads barcodes and printed text itself. If the server that hosts your library can read photos, it reads them too. Nothing goes to an outside AI service.',
   'The server that hosts your library keeps it: text read from covers, barcodes, the items you confirm and picture fingerprints for instant repeats (not the pictures).',
   'A photo goes to that server in four cases. When it can read photos, a photo of a shelf, a cover or a loose item is sent smaller, with its hidden photo details removed. A free model running on that server reads it, then the photo is thrown away, never kept.',
   'For a close call between editions, your scan photo and an outline of the cover are sent to be compared with each candidate’s cover. They are checked, then thrown away, never kept.',
