@@ -73,7 +73,7 @@ public sealed class ServerReadingsBoxesTests : IDisposable
     [Fact]
     public async Task The_boxes_are_asked_for_once_kept_with_the_reading_and_not_counted_in_the_reads_time()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new BoxingReader(_clock);
         var readings = Readings(reader);
 
@@ -91,7 +91,7 @@ public sealed class ServerReadingsBoxesTests : IDisposable
     [Fact]
     public async Task A_new_boxes_setting_reads_again()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new BoxingReader(_clock);
         ShelfReaderOptions Settings(Action<ShelfReaderOptions>? tweak = null)
         {
@@ -115,7 +115,7 @@ public sealed class ServerReadingsBoxesTests : IDisposable
     [Fact]
     public async Task With_the_boxes_turn_off_the_cache_key_is_the_one_the_reader_had_before_the_boxes_turn()
     {
-        var photo = _golden.AddSingle("c1", null);
+        var photo = _golden.AddShelf("c1", null);
         var settings = new ShelfReaderOptions { Endpoint = "http://127.0.0.1:1", Model = "example-vl" };
         await Readings(new BoxingReader(_clock), settings).ReadAsync("c1", false, _patience.Token).WaitAsync(Patience);
 
@@ -129,7 +129,7 @@ public sealed class ServerReadingsBoxesTests : IDisposable
     [Fact]
     public async Task A_boxes_setting_changes_the_key_only_while_the_boxes_turn_is_on()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new BoxingReader(_clock);
         ShelfReaderOptions Settings(Action<ShelfReaderOptions> tweak)
         {

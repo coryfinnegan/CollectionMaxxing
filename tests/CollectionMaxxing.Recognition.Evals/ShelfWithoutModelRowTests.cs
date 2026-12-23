@@ -7,7 +7,7 @@ namespace CollectionMaxxing.Recognition.Evals;
 /// <summary>
 /// The scanner reads a shelf with Vision alone (#933), so the phone sends no <c>apple_model</c> row for a shelf photo. The combined row there is
 /// Vision's, and a model row that was never asked for is not a failure or a missing read to the gate or the regression check. Single pictures are
-/// still read by both engines, and runs from before have model shelf rows, which score as they did (<see cref="CombinedEngineTests"/>).
+/// read by both engines in runs from before (<see cref="SingleCoverServerTests"/> has the new ones), which also have model shelf rows, which score as they did (<see cref="CombinedEngineTests"/>).
 /// </summary>
 public sealed class ShelfWithoutModelRowTests : IDisposable
 {
@@ -67,14 +67,6 @@ public sealed class ShelfWithoutModelRowTests : IDisposable
         var built = EvalCombination.Of([VisionShelf("Star Fox 64") with { FirstItemMs = null }], truths).Single();
 
         built.FirstItemMs.ShouldBe(700);
-    }
-
-    [Fact]
-    public void A_single_picture_with_no_model_row_still_gets_no_combined_row()
-    {
-        var truths = Arrange();
-
-        EvalCombination.Of([Photo("c1", Vision, [Guess("Banjo-Kazooie")])], truths).ShouldBeEmpty();
     }
 
     [Fact]

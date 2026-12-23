@@ -98,7 +98,7 @@ public sealed class ServerReadingsTests : IDisposable
     [Fact]
     public async Task A_photo_is_read_once_and_the_second_ask_is_answered_from_disk_with_the_time_the_read_took()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new CountingReader(Ok, _clock, TimeSpan.FromSeconds(7));
         var readings = Readings(reader);
 
@@ -116,7 +116,7 @@ public sealed class ServerReadingsTests : IDisposable
     [Fact]
     public async Task A_new_process_with_the_same_settings_finds_the_cache_a_new_model_prompt_or_setting_reads_again()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new CountingReader(Ok);
 
         await Readings(reader).ReadAsync("c1", false, _patience.Token).WaitAsync(Patience);
@@ -143,7 +143,7 @@ public sealed class ServerReadingsTests : IDisposable
     [Fact]
     public async Task A_different_reader_version_reads_again()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new CountingReader(Ok);
 
         await Readings(reader, version: 1).ReadAsync("c1", false, _patience.Token).WaitAsync(Patience);
@@ -158,7 +158,7 @@ public sealed class ServerReadingsTests : IDisposable
     [Fact]
     public async Task Cached_only_with_a_warm_cache_answers_without_calling_the_reader_or_the_still_maker()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new CountingReader(Ok);
         await Readings(reader).ReadAsync("c1", false, _patience.Token).WaitAsync(Patience);
         var stills = new CountingStills();
@@ -173,7 +173,7 @@ public sealed class ServerReadingsTests : IDisposable
     [Fact]
     public async Task Cached_only_with_a_cold_cache_gives_nothing_and_calls_neither_the_reader_nor_the_still_maker()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new CountingReader(Ok);
         var stills = new CountingStills();
 
@@ -188,7 +188,7 @@ public sealed class ServerReadingsTests : IDisposable
     [Fact]
     public async Task New_picture_bytes_read_again()
     {
-        var path = _golden.AddSingle("c1", null);
+        var path = _golden.AddShelf("c1", null);
         var reader = new CountingReader(Ok);
         var readings = Readings(reader);
 
@@ -205,7 +205,7 @@ public sealed class ServerReadingsTests : IDisposable
     [InlineData(ShelfReadStatus.TimedOut)]
     public async Task A_failed_read_is_given_back_but_never_kept(ShelfReadStatus status)
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new CountingReader(() => ShelfReadResult.Empty(status));
         var readings = Readings(reader);
 
@@ -220,7 +220,7 @@ public sealed class ServerReadingsTests : IDisposable
     [Fact]
     public async Task A_read_cut_short_keeps_its_items_in_the_cache()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new CountingReader(() => new ShelfReadResult(Ok().Items, ShelfReadStatus.CutShort));
         var readings = Readings(reader);
 
@@ -235,7 +235,7 @@ public sealed class ServerReadingsTests : IDisposable
     [Fact]
     public async Task A_cache_file_that_cannot_be_read_is_read_again_and_replaced()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new CountingReader(Ok);
         var readings = Readings(reader);
         await readings.ReadAsync("c1", false, _patience.Token).WaitAsync(Patience);
@@ -252,7 +252,7 @@ public sealed class ServerReadingsTests : IDisposable
     [Fact]
     public async Task Nothing_is_read_when_the_reader_is_off_the_evals_are_off_or_the_photo_is_not_listed()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new CountingReader(Ok);
 
         (await Readings(reader, new ShelfReaderOptions { Endpoint = "" }).ReadAsync("c1", false, _patience.Token).WaitAsync(Patience)).ShouldBeNull();
@@ -267,7 +267,7 @@ public sealed class ServerReadingsTests : IDisposable
     [Fact]
     public async Task A_picture_the_still_maker_refuses_is_an_unavailable_read_that_is_not_kept()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new CountingReader(Ok);
         var refuses = new Refusing();
 
@@ -281,9 +281,9 @@ public sealed class ServerReadingsTests : IDisposable
     [Fact]
     public async Task Reads_happen_one_at_a_time_even_when_asked_together()
     {
-        _golden.AddSingle("c1", null);
-        _golden.AddSingle("c2", null);
-        var path = Path.Combine(_golden.Golden, "single", "c2.jpg");
+        _golden.AddShelf("c1", null);
+        _golden.AddShelf("c2", null);
+        var path = Path.Combine(_golden.Golden, "shelf", "c2.jpg");
         await File.WriteAllBytesAsync(path, JpegFixtures.WithSize(5, 5)); // a different picture, so the second ask is no cache hit
         var reader = new CountingReader(Ok);
         var readings = Readings(reader);
@@ -297,7 +297,7 @@ public sealed class ServerReadingsTests : IDisposable
     [Fact]
     public async Task A_read_waits_while_the_scanner_has_the_reader_and_reads_once_it_is_free()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new CountingReader(Ok);
         var scanner = await _gate.EnterAsync(CancellationToken.None); // a person's :read-shelf holds the one reader
         scanner.ShouldNotBeNull();
@@ -318,7 +318,7 @@ public sealed class ServerReadingsTests : IDisposable
     [Fact]
     public async Task A_cancelled_run_stops_cleanly_and_keeps_nothing()
     {
-        _golden.AddSingle("c1", null);
+        _golden.AddShelf("c1", null);
         var reader = new CountingReader(Ok);
         using var cancelled = new CancellationTokenSource();
         await cancelled.CancelAsync();

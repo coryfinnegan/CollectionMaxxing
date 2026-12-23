@@ -35,7 +35,8 @@ public static class EvalReport
         string? baselineThresholdHash = null,
         EvalRegroundedFrom? regroundedFrom = null,
         string? serverReader = null,
-        string? replayNote = null)
+        string? replayNote = null,
+        bool serverReaderSetUp = false)
     {
         var readerBoxes = run.Photos.Where(p => p.Engine == ServerEngines.Model && p.ReaderBoxes is not null)
             .OrderBy(p => p.PhotoId, StringComparer.Ordinal).Select(p => (p.PhotoId, p.ReaderBoxes!)).ToList();
@@ -63,7 +64,7 @@ public static class EvalReport
             run.Photos.Count(p => truths.ContainsKey(p.PhotoId) && !ServerEngines.Is(p.Engine)),
             skipped,
             scored.Engines,
-            M3Gate.Evaluate(scored.Engines, run.Partial),
+            M3Gate.Evaluate(scored.Engines, run.Partial, [.. SlowCoverReads(run, truths), .. NoKeptReading(run, truths, serverReaderSetUp)]),
             check,
             metrics,
             run.Partial,
@@ -75,6 +76,67 @@ public static class EvalReport
             notRead);
         return new EvaluatedRun(summary, scored.Misses, Markdown(summary, scored.Misses, serverReader, scored.SetAside, replayNote, readerBoxes));
     }
+
+    private const string SlowReadsMeasure = "single.slow_pc_reads";
+
+    private const string NoReadingMeasure = "server_rows.no_kept_reading";
+
+    /// <summary>
+    /// The single-set covers whose PC read alone took longer than the app waits (<see cref="M3Gate.AppCoverWaitMs"/>), and the single top-1 if those
+    /// showed the phone's result instead. Nothing when the run has no server row on a single.
+    /// </summary>
+    private static IEnumerable<GateMeasure> SlowCoverReads(GroundedRun run, IReadOnlyDictionary<string, TruthEntry> truths)
+    {
+        var vision = run.Photos.Where(p => p.Engine == M3Gate.VisionEngine).Select(p => p.PhotoId).ToHashSet(StringComparer.Ordinal);
+        var reads = run.Photos.Where(p => p.Engine == ServerEngines.Model && p.NotRead is null && vision.Contains(p.PhotoId)
+            && truths.TryGetValue(p.PhotoId, out var truth) && truth.Set == GoldenSets.Single).ToList();
+        if (reads.Count == 0)
+        {
+            yield break;
+        }
+
+        // A read the app stops waiting for leaves the phone's result, which is what the cover rule makes of a read that never answered.
+        var slow = reads.Count(p => p.LatencyMs > M3Gate.AppCoverWaitMs);
+        var asShown = EvalScorer.Score(
+            [.. run.Photos.Select(p => p.Engine == ServerEngines.Model && p.LatencyMs > M3Gate.AppCoverWaitMs && truths.TryGetValue(p.PhotoId, out var truth) && truth.Set == GoldenSets.Single
+                ? p with { Outcome = "error", Items = [] }
+                : p)],
+            truths).Engines.GetValueOrDefault(ServerEngines.Vision)?.Single?.Top1Pct;
+        yield return new GateMeasure(
+            SlowReadsMeasure,
+            $"information: server_vision's single accuracy is once the PC has answered; the app stops waiting after {M3Gate.AppCoverWaitMs} ms (COVER_WAIT_MS)",
+            string.Create(CultureInfo.InvariantCulture, $"{slow} of {reads.Count} reads over {M3Gate.AppCoverWaitMs} ms; top-1 {asShown:0.##}% with the phone's result for those"),
+            M3Gate.Info);
+    }
+
+    /// <summary>
+    /// The photos the phone read that have no reading from a set-up PC reader at all (a read that failed has its row, and is named by
+    /// <see cref="ServerNotRead"/>): their set is then measured from the phone's row, which would otherwise happen without a word.
+    /// </summary>
+    private static IEnumerable<GateMeasure> NoKeptReading(GroundedRun run, IReadOnlyDictionary<string, TruthEntry> truths, bool serverReaderSetUp)
+    {
+        var (single, shelf) = serverReaderSetUp ? WithoutReading(run, truths) : (0, 0);
+        if (single + shelf == 0)
+        {
+            yield break;
+        }
+
+        yield return new GateMeasure(
+            NoReadingMeasure,
+            "information: no PC reading is kept for these photos, so a set holding one is measured from the phone's row; a live run starts no PC read",
+            $"single: {Photos(single)}, shelf: {Photos(shelf)}",
+            M3Gate.Info);
+    }
+
+    private static (int Single, int Shelf) WithoutReading(GroundedRun run, IReadOnlyDictionary<string, TruthEntry> truths)
+    {
+        var read = run.Photos.Where(p => p.Engine == ServerEngines.Model).Select(p => p.PhotoId).ToHashSet(StringComparer.Ordinal);
+        var missing = run.Photos.Where(p => p.Engine == M3Gate.VisionEngine && !read.Contains(p.PhotoId) && truths.ContainsKey(p.PhotoId))
+            .Select(p => p.PhotoId).Distinct(StringComparer.Ordinal).Select(id => truths[id].Set).ToList();
+        return (missing.Count(set => set == GoldenSets.Single), missing.Count(set => set != GoldenSets.Single));
+    }
+
+    private static string Photos(int count) => count + (count == 1 ? " photo" : " photos");
 
     private static string EngineOfMetric(string metric) => metric.Contains('.', StringComparison.Ordinal) ? metric[..metric.IndexOf('.', StringComparison.Ordinal)] : metric;
 
@@ -99,6 +161,8 @@ public static class EvalReport
                 [ServerEngines.Vision] = unread.Count(p => withVision.Contains(p.PhotoId)),
             });
     }
+
+    private static string Kept(string count, string set) => $"{count} {set} {(count == "1" ? "photo" : "photos")}";
 
     /// <summary>The report that stays on the PC: the gate table, the regression check and the worst misses by id (truth against what was read).</summary>
     public static string Markdown(EvalSummary summary, IReadOnlyList<EvalMiss> misses, string? serverReader = null, IReadOnlyList<EvalSetAside>? setAside = null, string? replayNote = null, IReadOnlyList<(string PhotoId, ReaderBoxMeasure Measure)>? readerBoxes = null)
@@ -147,14 +211,30 @@ public static class EvalReport
         }
 
         text.Append("## M3 gate: ").AppendLine(summary.Gate.Verdict.ToUpperInvariant()).AppendLine();
-        if (summary.Gate.Engine == M3Gate.ServerFirstMeasuredEngine)
+        if (summary.Gate.Engine is ServerEngines.Vision or M3Gate.ServerSinglesMeasuredEngine)
         {
-            text.AppendLine("The gate measures what the app shows when the PC's reader is on (`server_vision+apple_vision`): on a shelf the server-first row (`server_vision`), the server's items plus the Vision items the rule keeps; on a single cover the phone's combined row (`apple_vision`), the model's read with the cover checks. Speed and thermals read the phone's combined row. The model-only and Vision-only sections below are for diagnosis.").AppendLine();
+            text.Append("The gate measures what the app shows when the PC's reader is on (`").Append(summary.Gate.Engine)
+                .Append("`): the server-first row (`server_vision`) on ")
+                .Append(summary.Gate.Engine == ServerEngines.Vision ? "shelves and single covers" : "single covers, the phone's combined row (`apple_vision`) on shelves")
+                .AppendLine(". Single accuracy is once the PC has answered. A single cover's speed is reading time only, the PC's read plus Vision's: it is not how soon a cover shows, and leaves out ").Append(M3Gate.ServerSingleTimeLeavesOut)
+                .Append(". The app shows the phone's result when a read takes more than ").Append(M3Gate.AppCoverWaitMs)
+                .Append(" ms (`COVER_WAIT_MS` in `app/src/features/scan/pipeline/shelfUpgrade.ts`); `").Append(SlowReadsMeasure).Append("` counts those. Shelf speed and thermals read the phone's combined row. The model-only and Vision-only sections below are for diagnosis.").AppendLine();
+        }
+        else if (summary.Gate.Engine == M3Gate.ServerFirstMeasuredEngine)
+        {
+            text.AppendLine("The gate measures what the app shows when the PC's reader is on (`server_vision+apple_vision`): on a shelf the server-first row (`server_vision`), the server's items plus the Vision items the rule keeps; on a single cover the phone's combined row (`apple_vision`). Speed and thermals read the phone's combined row. The model-only and Vision-only sections below are for diagnosis.").AppendLine();
         }
         else
         {
             text.Append("The gate measures what the app shows, the combined row (`").Append(summary.Gate.Engine)
-                .AppendLine("`): on a shelf Vision's items plus the model's unconfirmed additions (where the run holds the model's shelf reads; the phone may read a shelf with Vision alone), on a single cover the model's read with the cover checks. The model-only and Vision-only sections below are for diagnosis.").AppendLine();
+                .AppendLine("`): on a shelf Vision's items plus the model's unconfirmed additions (where the run holds the model's shelf reads; the phone may read a shelf with Vision alone), on a single cover Vision's read (a run from before holds the model's read, with the cover checks). The model-only and Vision-only sections below are for diagnosis.").AppendLine();
+        }
+
+        if (summary.Gate.Measures.FirstOrDefault(m => m.Name == NoReadingMeasure) is { Actual: { } owed })
+        {
+            var counts = owed.Split(", ").Select(part => part.Split(": ")).ToDictionary(part => part[0], part => part[1].Split(' ')[0]);
+            text.Append("No PC reading is kept for ").Append(Kept(counts["single"], "single")).Append(" and ").Append(Kept(counts["shelf"], "shelf"))
+                .AppendLine(", so the gate reads the phone's row for a set that holds one. A live run uses kept readings only and starts no PC read; the re-score reads them.").AppendLine();
         }
 
         text.AppendLine(GateRowNote).AppendLine();
@@ -198,7 +278,7 @@ public static class EvalReport
             text.AppendLine().Append("## ").AppendLine(engine).AppendLine();
             if (engine == EvalCombination.Engine)
             {
-                text.AppendLine("The row the M3 gate measures, built from the rows above. A shelf is Vision's read, as the scanner shows it. A run from before may also hold the model's shelf reads: there it is the Vision text items first, then the Apple model's items Vision did not read, shelf latency is Vision's plus the model's (a failed model's wait included, and then Vision's items stand), and the first item is Vision's. Single pictures are the model's own.").AppendLine();
+                text.AppendLine("The row the M3 gate measures, built from the rows above. A shelf is Vision's read, as the scanner shows it. A run from before may also hold the model's shelf reads: there it is the Vision text items first, then the Apple model's items Vision did not read, shelf latency is Vision's plus the model's (a failed model's wait included, and then Vision's items stand), and the first item is Vision's. Single pictures are Vision's read; a run from before holds the model's read there, and it is that.").AppendLine();
             }
 
             if (ServerEngines.Is(engine))
@@ -206,7 +286,7 @@ public static class EvalReport
                 text.Append("The server read the golden photos itself with its own shelf reader")
                     .Append(serverReader is null ? string.Empty : " (" + serverReader + ")")
                     .AppendLine(engine == ServerEngines.Vision
-                        ? ". Built with the combination rule above from the `server_model` row and the `vision_pipeline` row. The M3 gate measures its shelf slice when it covers every shelf photo (see the gate section), and the regression check judges it."
+                        ? ". Built with the combination rule above from the `server_model` row and the `vision_pipeline` row. The M3 gate measures its shelf slice when it covers every shelf photo, and its single slice when it covers every single photo (see the gate section), and the regression check judges it."
                         : ". Its items are grounded as the phone model's are. This row is for diagnosis only: outside the gate, and the regression check never judges it.").AppendLine();
             }
 

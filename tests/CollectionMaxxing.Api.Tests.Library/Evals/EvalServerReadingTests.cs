@@ -22,6 +22,8 @@ public class EvalServerReadingTests(ApiFixture api) : RegroundTest(api)
 
         public int Calls => Volatile.Read(ref _calls);
 
+        public Task<ShelfReadResult> ReadCoverAsync(byte[] jpeg, CancellationToken cancellationToken) => ReadAsync(jpeg, cancellationToken);
+
         public Task<ShelfReadResult> ReadAsync(byte[] jpeg, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _calls);
@@ -68,7 +70,7 @@ public class EvalServerReadingTests(ApiFixture api) : RegroundTest(api)
     private static bool IsOld(string engine) => engine is not ("server_model" or "server_vision");
 
     [Fact]
-    public async Task A_re_ground_with_a_reader_adds_the_server_rows_and_every_old_row_the_gate_and_the_counts_stay_identical()
+    public async Task A_re_ground_with_a_reader_adds_the_server_rows_the_gate_measures_them_and_every_old_row_and_count_stays_identical()
     {
         StarFoxGolden("c1");
         var firstRun = await FirstRunAsync("c1");
@@ -85,11 +87,28 @@ public class EvalServerReadingTests(ApiFixture api) : RegroundTest(api)
         engines.TryGetProperty("server_vision", out _).ShouldBeTrue();
         model.GetProperty("single").GetProperty("photos").GetInt32().ShouldBe(1);
         RowsOf(rescored, IsOld).ShouldBe(RowsOf(original, IsOld));
-        rescored.GetProperty("gate").GetRawText().ShouldBe(original.GetProperty("gate").GetRawText());
+        original.GetProperty("gate").GetProperty("engine").GetString().ShouldBe("apple_vision");
+        rescored.GetProperty("gate").GetProperty("engine").GetString().ShouldBe("server_vision", "the server row covers every single photo");
         rescored.GetProperty("scoredPhotos").GetInt32().ShouldBe(original.GetProperty("scoredPhotos").GetInt32());
         rescored.GetProperty("regression").GetProperty("status").GetString().ShouldBe(original.GetProperty("regression").GetProperty("status").GetString());
         reader.Calls.ShouldBe(1);
         (await File.ReadAllTextAsync(Path.Combine(Golden.Results, "report.md"))).ShouldContain("The server read the golden photos itself");
+    }
+
+    [Fact]
+    public async Task A_live_run_with_no_kept_reading_says_so_and_starts_no_PC_read()
+    {
+        StarFoxGolden("c1");
+        var reader = new CountingReader(StarFox);
+        UseReader(reader);
+        await RedeployAsync(change: SetUpReader);
+
+        await FirstRunAsync("c1");
+
+        var measures = TryLatestSummary()!.Value.GetProperty("gate").GetProperty("measures").EnumerateArray();
+        var missing = measures.Single(m => m.GetProperty("name").GetString() == "server_rows.no_kept_reading");
+        missing.GetProperty("actual").GetString().ShouldBe("single: 1 photo, shelf: 0 photos");
+        reader.Calls.ShouldBe(0);
     }
 
     [Fact]

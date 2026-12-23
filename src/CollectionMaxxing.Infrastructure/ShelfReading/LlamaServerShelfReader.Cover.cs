@@ -21,7 +21,7 @@ public sealed partial class LlamaServerShelfReader
         ["game_cartridge"] = ReleaseFormat.GameCartridge,
     };
 
-    private static readonly object CoverSchema = new
+    internal static readonly object CoverSchema = new
     {
         type = "object",
         properties = new
