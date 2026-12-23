@@ -168,7 +168,8 @@ public sealed record GroundedItem(
     ReadBox? Box = null,
     bool Unconfirmed = false,
     bool Skipped = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool FoundByLine = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool FoundByLine = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool FromCode = false)
 {
     /// <summary>The best release, or null when there is none.</summary>
     [JsonIgnore]

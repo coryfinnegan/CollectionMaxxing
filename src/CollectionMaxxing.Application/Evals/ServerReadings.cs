@@ -35,8 +35,23 @@ public enum ServerReadMode
     Read,
 }
 
-/// <summary>One reading of a golden photo: what the reader said and how long it took (the reader's own time; a cached reading keeps the time it took).</summary>
-public sealed record ServerReading(ShelfReadResult Result, long LatencyMs);
+/// <summary>
+/// One reading of a golden photo: what the reader said and how long it took (the reader's own time; a cached reading keeps the time it took).
+/// <see cref="Cover"/> is true when it was a cover read (<see cref="IShelfReader.ReadCoverAsync"/>), which is grounded as one.
+/// </summary>
+public sealed record ServerReading(ShelfReadResult Result, long LatencyMs, bool Cover = false);
+
+/// <summary>Which golden photos are a picture of one item: the app reads those on the PC with the cover read.</summary>
+public static class EvalShots
+{
+    /// <summary>The single set, and a shelf-set photo whose truth labels it a single cover or a loose item.</summary>
+    public static bool IsOneItem(string set, string? shotKind) => set == GoldenSets.Single || shotKind is "single_cover" or "loose_item";
+
+    /// <summary><see cref="IsOneItem(string, string?)"/> of a golden photo, by its set and the shot its truth file labels; false for a photo the folder does not hold.</summary>
+    public static bool IsOneItem(IGoldenSet golden, string photoId) =>
+        golden.SetOf(photoId) is { } set
+        && IsOneItem(set, golden.ReadTruth(photoId) is { } text ? TruthFiles.Parse(photoId, set, text)?.ShotKind : null);
+}
 
 /// <summary>
 /// The server reading a golden photo with its own shelf reader. Reads happen one at a time, and a photo already read with the same reader settings is
@@ -73,7 +88,8 @@ public static class ServerReadInput
             ScanEngine.AppleModel, // the grounding is the model engine's; the row is labelled server_model afterwards
             ok ? EvalOutcome.Ok : EvalOutcome.Error,
             null,
-            ok ? [.. reading.Result.Items.Select(Item)] : [],
+            // A cover is its first item with a title, as the scan takes it.
+            ok ? [.. (reading.Cover ? reading.Result.Items.Where(item => !string.IsNullOrWhiteSpace(item.Title)).Take(1) : reading.Result.Items).Select(Item)] : [],
             0,
             reading.LatencyMs,
             null,
