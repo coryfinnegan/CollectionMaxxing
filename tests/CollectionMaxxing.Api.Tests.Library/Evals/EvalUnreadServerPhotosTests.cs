@@ -25,6 +25,8 @@ public class EvalUnreadServerPhotosTests(ApiFixture api) : RegroundTest(api)
 
         public int Calls => Volatile.Read(ref _calls);
 
+        public Task<ShelfReadResult> ReadCoverAsync(byte[] jpeg, CancellationToken cancellationToken) => ReadAsync(jpeg, cancellationToken);
+
         public Task<ShelfReadResult> ReadAsync(byte[] jpeg, CancellationToken cancellationToken) =>
             Task.FromResult(answer(Interlocked.Increment(ref _calls)));
     }

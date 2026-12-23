@@ -60,7 +60,7 @@ public class EvalServerReadLeadingWordTests
         var grounder = new EvalGrounder(
             new IdentifyGrounding(resolver, new FixedScoring()), null!, scanning,
             Options.Create(new EvalsOptions { GroundingParallelism = 4 }), new NoSerials(), TimeProvider.System);
-        return new EvalRunScoring(null!, null!, grounder, Options.Create(new EvalsOptions()), new FixedScoring(), NullLogger<EvalRunScoring>.Instance, server);
+        return new EvalRunScoring(new StubGoldenSet(), null!, grounder, Options.Create(new EvalsOptions()), new FixedScoring(), NullLogger<EvalRunScoring>.Instance, server);
     }
 
     private static EvalReadItemInput ModelItem(string title) => new(

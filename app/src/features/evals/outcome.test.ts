@@ -6,7 +6,6 @@ const done = (patch: Partial<EvalState> = {}, skipped: { photoId: string; reason
   total: 19,
   photosDone: 19,
   current: 0,
-  step: null,
   startedAt: null,
   endedAt: null,
   thermal: undefined,

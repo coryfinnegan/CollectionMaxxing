@@ -107,8 +107,7 @@ export function getEvalRunner(): EvalRunner {
       files: deviceFiles,
       // The scanner's own: the eval reads the 2576 px picture the camera path reads, not the golden original.
       resize: manipulatorResizer,
-      selector,
-      // The pipeline is the selector's own, cover cue and all: the eval measures what the scanner does.
+      // The pipeline is the scanner's own, cover cue and all: the eval measures what the scanner does.
       pipeline: selector.tiers.pipeline,
       config: store,
       vision: visionEngine,

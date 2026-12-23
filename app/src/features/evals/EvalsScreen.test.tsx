@@ -63,7 +63,6 @@ describe('EvalsScreen', () => {
 
     expect(await screen.findByText(/M3 gate: pass/)).toBeTruthy();
     expect(screenSeenMidRun).toMatch(/Photo 1 of 2/);
-    expect(screenSeenMidRun).toMatch(/Apple model/); // photo 2 is the single, which the model reads too
     expect(screen.getByText(/shelf_recall: 93%/)).toBeTruthy();
     expect(screen.getByText('Your PC scored 2 photos.')).toBeTruthy();
   });
@@ -197,7 +196,7 @@ describe('EvalsScreen', () => {
       const kit: ReturnType<typeof makeKit> = makeKit({
         photos: 4,
         onRead: async () => {
-          // photo-003 is a single, read by the model first, so the Vision step after it never starts
+          // the read under way finishes and is kept, so the PC has one more than the button said
           if (kit.downloaded.length === 3 && !stopped) {
             stopped = true;
             await act(async () => {
@@ -211,7 +210,7 @@ describe('EvalsScreen', () => {
 
       expect(await screen.findByText(/M3 gate: incomplete/)).toBeTruthy();
       expect(evalsMock.finishes).toEqual([{ partial: true }]);
-      expect(screen.getByText('Stopped early. Your PC scored 2 photos.')).toBeTruthy();
+      expect(screen.getByText('Stopped early. Your PC scored 3 photos.')).toBeTruthy();
     });
 
     it('says it is waiting for the PC when a photo does not go up, and that the readings are kept on the phone', async () => {

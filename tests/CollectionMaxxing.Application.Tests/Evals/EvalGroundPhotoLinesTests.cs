@@ -29,7 +29,7 @@ public class EvalGroundPhotoLinesTests
         var grounder = new EvalGrounder(
             new IdentifyGrounding(resolver, new FixedScoring()), null!, scanning,
             Options.Create(new EvalsOptions { GroundingParallelism = 4 }), new NoSerials(), TimeProvider.System);
-        return new EvalRunScoring(null!, null!, grounder, Options.Create(new EvalsOptions()), new FixedScoring(), NullLogger<EvalRunScoring>.Instance);
+        return new EvalRunScoring(new StubGoldenSet(), null!, grounder, Options.Create(new EvalsOptions()), new FixedScoring(), NullLogger<EvalRunScoring>.Instance);
     }
 
     private static EvalReadItemInput Spine(string text, string? title = null) => new(

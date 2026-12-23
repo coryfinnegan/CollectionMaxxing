@@ -1,4 +1,4 @@
-// Owner-only dev screen: run the golden photos through the engines on this iPhone and see the PC's gate table when it is done.
+// Owner-only dev screen: read the golden photos on this iPhone and see the PC's gate table when it is done.
 // The run lives on the PC. Each photo goes up as soon as it is read, so the owner can leave the screen or the app and pick up where it stopped.
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -120,7 +120,6 @@ export function EvalsScreen({ runner = getEvalRunner(), photos: addPhotosControl
   const [note, setNote] = useState('');
   const working = state.phase === 'starting' || state.phase === 'running' || state.phase === 'paused' || state.phase === 'waiting';
   const busy = working || state.phase === 'finishing';
-  const step = state.step === 'apple' ? 'Apple model' : 'Vision text';
 
   // Asks the PC what it holds when the screen opens, and keeps asking whether it has finished scoring for as long as the screen is open.
   useEffect(() => {
@@ -156,7 +155,7 @@ export function EvalsScreen({ runner = getEvalRunner(), photos: addPhotosControl
             {state.phase === 'starting'
               ? 'Opening a run on your PC'
               : state.current > 0
-                ? `Photo ${state.current} of ${state.total} · ${step}`
+                ? `Photo ${state.current} of ${state.total}`
                 : `${state.photosDone} of ${state.total} photos read`}
           </Text>
           <Text>{`Time: ${clock(elapsed)}`}</Text>
