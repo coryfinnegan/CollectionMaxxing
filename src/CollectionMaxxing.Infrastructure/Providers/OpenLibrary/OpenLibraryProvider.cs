@@ -27,7 +27,7 @@ public sealed class OpenLibraryOptions
 /// </summary>
 public sealed class OpenLibraryProvider(HttpClient http, IOptions<OpenLibraryOptions> options, ProviderRuntime runtime)
     : HttpCatalogProvider(http, runtime, ProviderName, Interval(options.Value)),
-    ISearchableCatalogProvider
+    ISearchableCatalogProvider, ISubtitleSearchProvider
 {
     public const string ProviderName = "openlibrary";
 
@@ -113,121 +113,58 @@ public sealed class OpenLibraryProvider(HttpClient http, IOptions<OpenLibraryOpt
             return []; // the same endpoint would not answer the general search either
         }
 
-        var found = byTitle;
-        if (found.Count == 0)
+        if (byTitle.Count > 0)
         {
-            // The title field wants the title alone; a read that ran the author or a series line into it ("DUNE FRANK HERBERT"
-            // off a spine) finds nothing there. The general search takes that soup, so it is the fallback.
-            var words = string.IsNullOrWhiteSpace(query.Creator) ? query.Title : $"{query.Title} {query.Creator}";
-            var general = await SearchDocsAsync("q", $"q={Uri.EscapeDataString(words)}", query, ct);
-            if (general is null)
-            {
-                return [];
-            }
-
-            found = general;
+            return byTitle;
         }
 
-        return await WithMainTitleAsync(query, found, ct);
+        // The title field wants the title alone; a read that ran the author or a series line into it ("DUNE FRANK HERBERT"
+        // off a spine) finds nothing there. The general search takes that soup, so it is the fallback.
+        var words = string.IsNullOrWhiteSpace(query.Creator) ? query.Title : $"{query.Title} {query.Creator}";
+        return await SearchDocsAsync("q", $"q={Uri.EscapeDataString(words)}", query, ct) ?? [];
     }
 
-    /// <summary>
-    /// A work is often titled without its subtitle ("Strangers" for "Strangers: A Memoir of Marriage"), and the title search
-    /// does not find it under the whole. So for a read of that form with an author, when <paramref name="found"/> holds no
-    /// work of exactly the read's title, the main title is asked for with the author too. A work titled with what follows the
-    /// colon ("House of Sky and Breath" for "Crescent City: House of Sky and Breath") is the read's book already, and asking
-    /// for the series would only put its other books beside it. The second search is optional: when it fails, or the caller's
-    /// time runs out during it, <paramref name="found"/> stands.
-    /// </summary>
-    private async Task<IReadOnlyList<ProviderRelease>> WithMainTitleAsync(
-        CatalogQuery query, IReadOnlyList<ProviderRelease> found, CancellationToken ct)
+    // Its own cache key and field list: the ordinary search of the same words asks for no subtitle, and keeps its own answer.
+    public async Task<IReadOnlyList<SubtitledRelease>?> SearchWithSubtitlesAsync(CatalogQuery query, CancellationToken ct)
     {
-        var colon = query.Title!.IndexOf(':', StringComparison.Ordinal);
-        if (colon < 0 || string.IsNullOrWhiteSpace(query.Creator) || ct.IsCancellationRequested)
+        if (string.IsNullOrWhiteSpace(query.Title) || string.IsNullOrWhiteSpace(query.Creator))
         {
-            return found;
+            return [];
         }
 
-        var main = query.Title[..colon].Trim();
-        var subtitle = query.Title[(colon + 1)..].Trim();
-        var mainKey = TitleNormalizer.Normalize(main);
-        var subtitleKey = TitleNormalizer.Normalize(subtitle);
-        var readKey = TitleNormalizer.Normalize(query.Title);
-        if (mainKey.Length == 0 || subtitleKey.Length == 0
-            || found.Any(r => TitleNormalizer.Normalize(r.Title) is var key && (key == readKey || key == subtitleKey)))
+        var url = SearchUrl($"title={Uri.EscapeDataString(query.Title)}&author={Uri.EscapeDataString(query.Creator)}", query.Limit) + ",subtitle";
+        var result = await FetchAsync(
+            SearchKey("main-title", query.Title, query.Creator, query.Limit),
+            _ => Task.FromResult(Get(url)),
+            ct,
+            isEmpty: doc => !doc.RootElement.Items("docs").Any(),
+            reportFailure: false,
+            noRetry: true);
+        if (result.Json is null)
         {
-            return found;
+            return result.Status == FetchStatus.NotFound ? [] : null;
         }
 
-        var url = SearchUrl($"title={Uri.EscapeDataString(main)}&author={Uri.EscapeDataString(query.Creator)}", query.Limit, ",subtitle");
-        var subtitleWords = TitleWordSet.Of(subtitle);
-        IReadOnlyList<ProviderRelease> works;
-        try
-        {
-            works = await DocsAsync(
-                SearchKey("main-title", main, query.Creator, query.Limit),
-                url,
-                doc => FromSearchDoc(doc) is { } release ? KnownWithSubtitle(release, doc.Str("subtitle"), mainKey, subtitleWords) : null,
-                query.Limit,
-                optional: true,
-                ct) ?? [];
-        }
-        catch (OperationCanceledException)
-        {
-            return found;
-        }
-
-        // The works of the main title go first, so that a full first answer cannot crowd them out.
-        return works.Where(r => TitleNormalizer.Normalize(r.Title) == mainKey)
-            .Concat(found)
-            .Concat(works)
-            .DistinctBy(r => r.ExternalId)
+        using var json = result.Json;
+        return json.RootElement.Items("docs")
+            .Select(doc => FromSearchDoc(doc) is { } release ? new SubtitledRelease(release, doc.Str("subtitle")) : null)
+            .OfType<SubtitledRelease>()
             .Take(query.Limit)
             .ToList();
     }
 
-    /// <summary>
-    /// The release, also known as "title: subtitle" to the scorer when it is titled with the read's main title and its
-    /// subtitle says what the read's does (the words of one are all among the other's). Any other subtitle is left out, so
-    /// that it cannot lift a work the read does not name. Never joined into the title: a read of the main title alone would
-    /// then match it less.
-    /// </summary>
-    private static ProviderRelease KnownWithSubtitle(ProviderRelease release, string? subtitle, string mainKey, HashSet<string> readWords)
-    {
-        var words = TitleWordSet.Of(subtitle);
-        return words.Count > 0 && readWords.Count > 0 && (words.IsSubsetOf(readWords) || readWords.IsSubsetOf(words))
-            && TitleNormalizer.Normalize(release.Title) == mainKey
-                ? release with { AlternativeTitles = [$"{release.Title}: {subtitle}"] }
-                : release;
-    }
+    private static string SearchUrl(string terms, int limit) =>
+        $"search.json?{terms}&limit={limit}&fields=key,title,author_name,first_publish_year,isbn,cover_i,publisher";
 
     /// <summary>The docs of one search.json call; null when Open Library could not be had (the failure is already reported).</summary>
-    private Task<IReadOnlyList<ProviderRelease>?> SearchDocsAsync(string field, string terms, CatalogQuery query, CancellationToken ct) =>
-        DocsAsync(
-            SearchKey(field, query.Title, query.Creator, query.Limit),
-            SearchUrl(terms, query.Limit),
-            FromSearchDoc,
-            query.Limit,
-            optional: false,
-            ct);
-
-    private static string SearchUrl(string terms, int limit, string moreFields = "") =>
-        $"search.json?{terms}&limit={limit}&fields=key,title,author_name,first_publish_year,isbn,cover_i,publisher{moreFields}";
-
-    /// <summary>
-    /// One search.json call; null when it failed. An <paramref name="optional"/> call is sent once and its failure is not
-    /// reported.
-    /// </summary>
-    private async Task<IReadOnlyList<ProviderRelease>?> DocsAsync(
-        string cacheKey, string url, Func<JsonElement, ProviderRelease?> map, int limit, bool optional, CancellationToken ct)
+    private async Task<IReadOnlyList<ProviderRelease>?> SearchDocsAsync(string field, string terms, CatalogQuery query, CancellationToken ct)
     {
+        var url = SearchUrl(terms, query.Limit);
         var result = await FetchAsync(
-            cacheKey,
+            SearchKey(field, query.Title, query.Creator, query.Limit),
             _ => Task.FromResult(Get(url)),
             ct,
-            isEmpty: doc => !doc.RootElement.Items("docs").Any(),
-            reportFailure: !optional,
-            noRetry: optional);
+            isEmpty: doc => !doc.RootElement.Items("docs").Any());
         if (result.Status == FetchStatus.Failed)
         {
             return null;
@@ -239,7 +176,7 @@ public sealed class OpenLibraryProvider(HttpClient http, IOptions<OpenLibraryOpt
         }
 
         using var json = result.Json;
-        return json.RootElement.Items("docs").Select(map).OfType<ProviderRelease>().Take(limit).ToList();
+        return json.RootElement.Items("docs").Select(FromSearchDoc).OfType<ProviderRelease>().Take(query.Limit).ToList();
     }
 
     private HttpRequestMessage Get(string relativeUrl)

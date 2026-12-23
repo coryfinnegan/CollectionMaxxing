@@ -504,13 +504,15 @@ public static class ReadShelfSnap
                     return (Index: i, Answers: await grounding.WithAlternativeTitlesAsync(
                         items[i].Facts, items[i].Profile, local[i], providers, cancellationToken, budget.Token));
                 }));
-                var scored = asked.Select(a => (a.Index, Answer: grounding.Score(items[a.Index].Facts, items[a.Index].Profile, local[a.Index], a.Answers))).ToList();
+                var scored = asked.Select(a => (a.Index, a.Answers, Answer: grounding.Score(items[a.Index].Facts, items[a.Index].Profile, local[a.Index], a.Answers))).ToList();
                 var retried = await grounding.RetryTrimmedAsync(
                     [.. scored.Select(s => new TrimmedRetry(items[s.Index].Facts, items[s.Index].Profile, s.Answer, Ask, budget.Token, local[s.Index]))],
                     cancellationToken);
+                var last = await Task.WhenAll(scored.Select((s, k) => grounding.WithSubtitledWorksAsync(
+                    items[s.Index].Facts, items[s.Index].Profile, local[s.Index], s.Answers, s.Answer, retried[k], cancellationToken, budget.Token)));
                 for (var k = 0; k < scored.Count; k++)
                 {
-                    answers[scored[k].Index] = retried[k];
+                    answers[scored[k].Index] = last[k];
                 }
 
                 if (cover)

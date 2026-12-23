@@ -168,6 +168,32 @@ public sealed class IdentifyGrounding(TextSearchResolver search, IOptionsMonitor
             : Task.FromResult(providers);
 
     /// <summary>
+    /// The last step for a read: for a book read as "Main: Subtitle" that nothing matched, the works of the main title whose
+    /// subtitle agrees (<see cref="TextSearchResolver.WithSubtitledWorksAsync"/>). <paramref name="first"/> is the answer before
+    /// the retries and <paramref name="answer"/> the one after them: an answer a retry changed, one that is Matched and one that
+    /// is Pending stay as they are. So does the answer when nothing is added or what is added is no match worth offering.
+    /// </summary>
+    public async Task<BarcodeResolution> WithSubtitledWorksAsync(
+        ReadFacts facts, ScoringProfileKind profile, LocalPool local, ProviderAnswers providers, BarcodeResolution first, BarcodeResolution answer,
+        CancellationToken callerToken, CancellationToken budgetToken)
+    {
+        if (!ReferenceEquals(first, answer) || facts.SearchText is null
+            || answer.Verdict is ResolutionVerdict.Matched or ResolutionVerdict.Pending)
+        {
+            return answer;
+        }
+
+        var added = await search.WithSubtitledWorksAsync(facts.ToReadItem(), ProfileFor(profile), local, providers, callerToken, budgetToken);
+        if (ReferenceEquals(added, providers))
+        {
+            return answer;
+        }
+
+        var again = Score(facts, profile, local, added);
+        return again.Verdict is ResolutionVerdict.Matched or ResolutionVerdict.Ambiguous ? again : answer;
+    }
+
+    /// <summary>
     /// The verdict. A read with nothing legible is NotFound. A read that found nothing good while a provider was down or slow
     /// is Pending, so it is asked again later instead of being called unknown.
     /// </summary>
@@ -224,14 +250,14 @@ public sealed class IdentifyGrounding(TextSearchResolver search, IOptionsMonitor
         var answer = Score(facts, profile, local, providers);
         if (!WantsRetry(facts, profile, answer, local))
         {
-            return answer;
+            return await WithSubtitledWorksAsync(facts, profile, local, providers, answer, answer, cancellationToken, timeout.Token);
         }
 
         // The read is asked again in the ways AttemptsFor lists, within the budget it has.
         var retried = await RetryTrimmedAsync(
             [new TrimmedRetry(facts, profile, answer, spanFacts => AskProvidersAsync(spanFacts, cancellationToken, timeout.Token), timeout.Token, local)],
             cancellationToken);
-        return retried[0];
+        return await WithSubtitledWorksAsync(facts, profile, local, providers, answer, retried[0], cancellationToken, timeout.Token);
     }
 
     /// <summary>

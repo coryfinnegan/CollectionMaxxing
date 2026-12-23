@@ -235,7 +235,8 @@ public sealed class EvalGrounder(
 
                 // An ask cut short by the app stopping may hand back a thin answer instead of an error: never remember that.
                 cancellationToken.ThrowIfCancellationRequested();
-                var answer = grounding.Score(claim.Facts, claim.Profile, local, providers);
+                var first = grounding.Score(claim.Facts, claim.Profile, local, providers);
+                var answer = first;
                 if (IdentifyGrounding.WantsRetry(claim.Facts, claim.Profile, answer, local))
                 {
                     var retried = await grounding.RetryTrimmedAsync(
@@ -245,6 +246,10 @@ public sealed class EvalGrounder(
                     answer = retried[0];
                     cancellationToken.ThrowIfCancellationRequested(); // same as above: a retry cut short by the app stopping is never remembered
                 }
+
+                answer = await grounding.WithSubtitledWorksAsync(
+                    claim.Facts, claim.Profile, local, providers, first, answer, cancellationToken, asking.Token);
+                cancellationToken.ThrowIfCancellationRequested();
 
                 claim.Complete(answer);
             }

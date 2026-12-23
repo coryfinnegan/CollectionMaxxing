@@ -300,6 +300,96 @@ public sealed class TextSearchResolver(
         }
     }
 
+    /// <summary>
+    /// For a book read as "Main: Subtitle" with an author that nothing matched, asks for the works of the main title and adds
+    /// those whose subtitle agrees with the read's, each also known to the scorer as "title: subtitle": a work is often titled
+    /// without its subtitle ("Strangers"), and is then not found under the whole. It runs after every provider finished its
+    /// ladder, and only adds: a work of the main title alone, with another subtitle or none, is left out, so a series name never
+    /// takes the place of a book. Nothing is asked when a candidate scores at <paramref name="profile"/>'s matched threshold,
+    /// or is titled with the whole read or with what follows its colon. A call that fails or runs out of time leaves the answers
+    /// as they were; only <paramref name="callerToken"/> cancelling escapes. Touches no database.
+    /// </summary>
+    public async Task<ProviderAnswers> WithSubtitledWorksAsync(
+        ReadItem read, ScoringProfile profile, LocalPool found, ProviderAnswers answers, CancellationToken callerToken, CancellationToken budgetToken)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(found);
+        ArgumentNullException.ThrowIfNull(answers);
+
+        if (read.Title?.Contains(':') != true || read.Kind is not (null or WorkKind.Book) || string.IsNullOrWhiteSpace(read.Creator) || budgetToken.IsCancellationRequested
+            || _providers.OfType<ISubtitleSearchProvider>().FirstOrDefault(p => p.Supports(WorkKind.Book)) is not { } provider)
+        {
+            return answers;
+        }
+
+        var title = TitleNormalizer.StripAccents(read.Title);
+        var split = title.IndexOf(':', StringComparison.Ordinal);
+        var main = title[..split].Trim();
+        var mainKey = TitleNormalizer.Normalize(main);
+        var readKey = TitleNormalizer.Normalize(title);
+        var subtitleKey = TitleNormalizer.Normalize(title[(split + 1)..]);
+        if (mainKey.Length == 0 || subtitleKey.Length == 0)
+        {
+            return answers;
+        }
+
+        var pool = PoolWith(found, answers);
+        if (pool.Any(o => TitleNormalizer.Normalize(o.Scoring.Title) is var key && (key == readKey || key == subtitleKey))
+            || (pool.Count > 0 && Math.Round(MatchScorer.Evaluate(read, pool.Select(o => o.Scoring).ToList(), profile).Ranked[0].Score, 9)
+                >= Math.Round(profile.Thresholds.MatchedScore, 9)))
+        {
+            return answers;
+        }
+
+        var started = Stopwatch.GetTimestamp();
+        IReadOnlyList<SubtitledRelease>? works;
+        try
+        {
+            works = await provider.SearchWithSubtitlesAsync(
+                new CatalogQuery { Title = main, Creator = read.Creator, Kind = WorkKind.Book }, budgetToken);
+        }
+        catch (OperationCanceledException) when (!callerToken.IsCancellationRequested)
+        {
+            return answers;
+        }
+#pragma warning disable CA1031 // An optional extra call: whatever goes wrong with it leaves the candidates as they were.
+        catch (Exception exception) when (exception is not OperationCanceledException)
+#pragma warning restore CA1031
+        {
+            logger.LogWarning("Provider {Provider} failed ({Failure}) when asked for subtitles.", provider.Name, exception.GetType().Name);
+            return answers;
+        }
+
+        var readWords = SubtitleWords(subtitleKey);
+        var agreeing = (works ?? [])
+            .Where(work => TitleNormalizer.Normalize(work.Release.Title) == mainKey && SubtitleWords(TitleNormalizer.Normalize(work.Subtitle)) is { Count: > 0 } words
+                && (words.IsSubsetOf(readWords) || readWords.IsSubsetOf(words)))
+            .Select(work => work.Release with { AlternativeTitles = [$"{work.Release.Title}: {work.Subtitle}"] })
+            .ToList();
+        if (agreeing.Count == 0)
+        {
+            return answers;
+        }
+
+        // A work the first searches already found gains its subtitle where it stands; the others follow what they found.
+        var byId = agreeing.DistinctBy(release => (release.Provider, release.ExternalId)).ToDictionary(release => (release.Provider, release.ExternalId));
+        var known = answers.Found.Select(release => (release.Provider, release.ExternalId)).ToHashSet();
+        return answers with
+        {
+            Found =
+            [
+                .. answers.Found.Select(release => byId.TryGetValue((release.Provider, release.ExternalId), out var subtitled) ? subtitled : release),
+                .. byId.Where(pair => !known.Contains(pair.Key)).Select(pair => pair.Value),
+            ],
+            Steps = [.. answers.Steps, new TraceStep("main_title", $"{byId.Count} added", (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds)],
+        };
+    }
+
+    // Every word of a normalised subtitle, the one-letter ones too: "Book A" is not "Book B".
+    private static HashSet<string> SubtitleWords(string normalized) =>
+        normalized.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+
     /// <summary>A found title at least this similar to the query's is close: the Ambiguous line of the default thresholds.</summary>
     internal const double CloseTitle = 0.6;
 
@@ -417,28 +507,7 @@ public sealed class TextSearchResolver(
 
         steps.AddRange(answers.Steps);
 
-        var pool = found.Items.ToList();
-        var known = pool.Select(o => CatalogProjection.DuplicateKey(o.Scoring.Title, o.Scoring.Year, o.Scoring.Platform, o.Scoring.Creators)).ToHashSet(StringComparer.Ordinal);
-        foreach (var release in answers.Found)
-        {
-            var duplicateKey = CatalogProjection.DuplicateKey(release.Title, release.Year, release.Platform, release.Creators);
-            if (known.Add(duplicateKey))
-            {
-                pool.Add((release.ToCandidate(), new ResolutionOption(null, release, 0)));
-            }
-            else if (release.AlternativeTitles.Count > 0)
-            {
-                // The catalogue already holds this release: the provider's copy is dropped, but the other titles it was asked for go on
-                // the catalogue's candidate, for scoring only (nothing is stored).
-                var at = pool.FindIndex(o => o.Scoring.AlternativeTitles.Count == 0
-                    && CatalogProjection.DuplicateKey(o.Scoring.Title, o.Scoring.Year, o.Scoring.Platform, o.Scoring.Creators) == duplicateKey);
-                if (at >= 0)
-                {
-                    pool[at] = (pool[at].Scoring with { AlternativeTitles = release.AlternativeTitles }, pool[at].Option);
-                }
-            }
-        }
-
+        var pool = PoolWith(found, answers);
         var nothing = pendingWhenProvidersFailed && answers.AnyFailed
             ? BarcodeResolution.Pending(steps)
             : new BarcodeResolution(ResolutionVerdict.NotFound, [], null, steps);
@@ -489,6 +558,34 @@ public sealed class TextSearchResolver(
         var options = offered.Take(Alternatives).Select(r => byKey[r.Release.Key] with { Score = r.Score, Terms = r.Terms }).ToList();
         return new BarcodeResolution(
             result.Outcome == MatchOutcome.Matched ? ResolutionVerdict.Matched : ResolutionVerdict.Ambiguous, options, null, steps);
+    }
+
+    /// <summary>The catalogue's candidates, then the providers' that the catalogue does not hold.</summary>
+    private static List<(CandidateRelease Scoring, ResolutionOption Option)> PoolWith(LocalPool found, ProviderAnswers answers)
+    {
+        var pool = found.Items.ToList();
+        var known = pool.Select(o => CatalogProjection.DuplicateKey(o.Scoring.Title, o.Scoring.Year, o.Scoring.Platform, o.Scoring.Creators)).ToHashSet(StringComparer.Ordinal);
+        foreach (var release in answers.Found)
+        {
+            var duplicateKey = CatalogProjection.DuplicateKey(release.Title, release.Year, release.Platform, release.Creators);
+            if (known.Add(duplicateKey))
+            {
+                pool.Add((release.ToCandidate(), new ResolutionOption(null, release, 0)));
+            }
+            else if (release.AlternativeTitles.Count > 0)
+            {
+                // The catalogue already holds this release: the provider's copy is dropped, but the other titles it was asked for go on
+                // the catalogue's candidate, for scoring only (nothing is stored).
+                var at = pool.FindIndex(o => o.Scoring.AlternativeTitles.Count == 0
+                    && CatalogProjection.DuplicateKey(o.Scoring.Title, o.Scoring.Year, o.Scoring.Platform, o.Scoring.Creators) == duplicateKey);
+                if (at >= 0)
+                {
+                    pool[at] = (pool[at].Scoring with { AlternativeTitles = release.AlternativeTitles }, pool[at].Option);
+                }
+            }
+        }
+
+        return pool;
     }
 
     /// <summary>How much higher a segment neighbour sorts, in score units. Small on purpose: it settles close calls, never landslides.</summary>

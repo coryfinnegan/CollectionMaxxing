@@ -653,13 +653,15 @@ public static class IdentifyItems
             }
 
             var asked = await Task.WhenAll(toAsk.Select(async entry => (entry.Candidate, entry.Item, Answers: await AskOneAsync(entry.Item.Facts, round, cancellationToken))));
-            var scored = asked.Select(a => (a.Candidate, a.Item, Answer: grounding.Score(a.Item.Facts, a.Item.Profile, local[a.Candidate.Id], a.Answers))).ToList();
+            var scored = asked.Select(a => (a.Candidate, a.Item, a.Answers, Answer: grounding.Score(a.Item.Facts, a.Item.Profile, local[a.Candidate.Id], a.Answers))).ToList();
 
             var retried = await grounding.RetryTrimmedAsync(
                 [.. scored.Select(s => new TrimmedRetry(
                     s.Item.Facts, s.Item.Profile, s.Answer, facts => AskOneAsync(facts, round, cancellationToken), round.Budget.Token, local[s.Candidate.Id]))],
                 cancellationToken);
-            return [.. scored.Select((s, i) => (s.Candidate, retried[i]))];
+            var last = await Task.WhenAll(scored.Select((s, i) => grounding.WithSubtitledWorksAsync(
+                s.Item.Facts, s.Item.Profile, local[s.Candidate.Id], s.Answers, s.Answer, retried[i], cancellationToken, round.Budget.Token)));
+            return [.. scored.Select((s, i) => (s.Candidate, last[i]))];
         }
 
         /// <summary>Asks the providers about one read when a place is free, within the round's budget; an ask the budget runs out on, or that fails, is a failed answer (Pending), never an exception.</summary>

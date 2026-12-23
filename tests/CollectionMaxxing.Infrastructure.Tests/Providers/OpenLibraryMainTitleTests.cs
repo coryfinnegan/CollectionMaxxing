@@ -1,13 +1,20 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using CollectionMaxxing.Application.Catalog;
 using CollectionMaxxing.Application.Catalog.Providers;
 using CollectionMaxxing.Application.Evals;
+using CollectionMaxxing.Application.Scanning;
+using CollectionMaxxing.Application.Scanning.Identify;
 using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Domain.Catalog.Matching;
+using CollectionMaxxing.Domain.Scanning;
+using CollectionMaxxing.Infrastructure.Providers.GoogleBooks;
 using CollectionMaxxing.Infrastructure.Providers.OpenLibrary;
 using CollectionMaxxing.TestSupport;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Shouldly;
 using WireMock;
 using WireMock.RequestBuilders;
@@ -19,15 +26,21 @@ using Xunit;
 namespace CollectionMaxxing.Infrastructure.Tests.Providers;
 
 /// <summary>
-/// #951. Open Library's <c>title=</c> wants the work's own title, and a work is often titled without its subtitle
-/// ("Strangers"), so a read of "Strangers: A Memoir of Marriage" found only an edition titled with the whole of it. When
-/// the first answer holds no work of exactly the read's title, the main title is asked for too.
+/// #951. A work is often titled without its subtitle ("Strangers"), so a read of "Strangers: A Memoir of Marriage" does
+/// not find it in Open Library. When no release of a book read is matched, the resolver asks for the works of the main
+/// title and adds those whose subtitle agrees with the read's. Both book providers, the real resolver and scorer.
 /// </summary>
 public class OpenLibraryMainTitleTests(PostgresFixture db) : DatabaseTest(db)
 {
     private const string Read = "Strangers: A Memoir of Marriage";
 
     private const string Author = "Belle Burden";
+
+    private const string Sapiens = "Sapiens: A Brief History of Humankind";
+
+    private const string Harari = "Yuval Noah Harari";
+
+    private const string Sarah = "Sarah J. Maas";
 
     private const string FirstFields = "key,title,author_name,first_publish_year,isbn,cover_i,publisher";
 
@@ -39,334 +52,380 @@ public class OpenLibraryMainTitleTests(PostgresFixture db) : DatabaseTest(db)
 
     private static readonly Doc Subtitled = new("OL2W", "Strangers", "A Memoir of a Marriage");
 
-    private const string Sarah = "Sarah J. Maas";
+    private sealed class EmptyCatalogue : ILocalCatalogSearch
+    {
+        public Task<IReadOnlyList<LocalHit>> FindAsync(LocalSearch search, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<LocalHit>>([]);
+    }
 
-    private static readonly Doc Boxed =
-        new("OL10W", "Crescent City", "House of Earth and Blood / House of Sky and Breath", Sarah);
+    private sealed class FixedScoring : IOptionsMonitor<ScoringOptions>
+    {
+        public ScoringOptions CurrentValue { get; } = new();
 
-    private static readonly Doc Series = new("OL11W", "Crescent city", By: Sarah);
+        public ScoringOptions Get(string? name) => CurrentValue;
 
-    private static readonly Doc EarthAndBlood = new("OL12W", "Crescent City", "House of Earth and Blood", Sarah);
+        public IDisposable? OnChange(Action<ScoringOptions, string?> listener) => null;
+    }
 
-    private static CatalogQuery Strangers => new() { Title = Read, Creator = Author, Kind = WorkKind.Book };
+    // An attempt is given time to finish: these tests are about which searches are made, not about retries.
+    private ProviderHost Host() => ProviderHost.Create(Db, settings: new() { ["Providers:Resilience:AttemptTimeout"] = "00:01:00" });
 
     private static string Docs(params Doc[] docs) => JsonSerializer.Serialize(new
     {
         docs = docs.Select(d => new { key = "/works/" + d.Id, title = d.Title, subtitle = d.Subtitle, author_name = new[] { d.By } }),
     });
 
-    /// <summary>Answers a search by its <c>title</c> (or <c>q</c>) parameter; anything not listed finds nothing.</summary>
-    private static void Stub(ProviderHost host, Func<string, string> answer, Func<string, int>? status = null, Action<string>? seen = null) =>
-        host.Server.Given(Request.Create().WithPath("/search.json").UsingGet()).RespondWith(Response.Create().WithCallback(request =>
-        {
-            var query = QueryOf(request.Url);
-            var terms = query.GetValueOrDefault("title") ?? query["q"];
-            seen?.Invoke(terms);
-            var message = new ResponseMessage
-            {
-                StatusCode = status?.Invoke(terms) ?? 200,
-                BodyData = new BodyData { BodyAsString = answer(terms), DetectedBodyType = BodyType.String },
-            };
-            message.AddHeader("Content-Type", "application/json");
-            return message;
-        }));
+    private static string Volumes(params Doc[] docs) => JsonSerializer.Serialize(new
+    {
+        totalItems = docs.Length,
+        items = docs.Select(d => new { id = d.Id, volumeInfo = new { title = d.Title, subtitle = d.Subtitle, authors = new[] { d.By } } }),
+    });
 
     private static Dictionary<string, string> QueryOf(string url) =>
         new Uri(url).Query.TrimStart('?').Split('&').Select(p => p.Split('=', 2))
             .ToDictionary(p => p[0], p => Uri.UnescapeDataString(p[1]), StringComparer.Ordinal);
 
-    private static void StubStrangers(ProviderHost host) =>
-        Stub(host, terms => terms switch
-        {
-            Read => Docs(Spanish),
-            "Strangers" => Docs(Plain, Subtitled, Spanish),
-            _ => Docs(),
-        });
+    private static bool AsksSubtitles(string url) => QueryOf(url).GetValueOrDefault("fields")?.EndsWith(",subtitle", StringComparison.Ordinal) == true;
 
-    private static Task<IReadOnlyList<ProviderRelease>> SearchAsync(ProviderHost host, CatalogQuery query) =>
-        host.Get<OpenLibraryProvider>().SearchAsync(query, TestContext.Current.CancellationToken);
+    /// <summary>
+    /// Open Library: <paramref name="first"/> answers its ordinary searches by their <c>title</c> (or <c>q</c>), and
+    /// <paramref name="works"/> the search that asks for subtitles.
+    /// </summary>
+    private static void OpenLibrary(
+        ProviderHost host, Func<string, string> first, Func<string, string>? works = null, int worksStatus = 200, TimeSpan? worksDelay = null)
+    {
+        Stub(false, first, 200, null);
+        Stub(true, works ?? (_ => Docs()), worksStatus, worksDelay);
+
+        void Stub(bool subtitles, Func<string, string> answer, int status, TimeSpan? delay)
+        {
+            var response = Response.Create().WithCallback(request =>
+            {
+                var query = QueryOf(request.Url);
+                var message = new ResponseMessage
+                {
+                    StatusCode = status,
+                    BodyData = new BodyData
+                    {
+                        BodyAsString = answer(query.GetValueOrDefault("title") ?? query["q"]),
+                        DetectedBodyType = BodyType.String,
+                    },
+                };
+                message.AddHeader("Content-Type", "application/json");
+                return message;
+            });
+            if (delay is { } wait)
+            {
+                response = response.WithDelay(wait);
+            }
+
+            host.Server.Given(Request.Create().WithPath("/search.json").UsingGet().WithUrl(url => AsksSubtitles(url) == subtitles))
+                .RespondWith(response);
+        }
+    }
+
+    private static void GoogleBooks(ProviderHost host, string body, int status = 200) =>
+        host.Server.Given(Request.Create().WithPath("/books/v1/volumes").UsingGet())
+            .RespondWith(Response.Create().WithStatusCode(status).WithHeader("Content-Type", "application/json").WithBody(body));
+
+    private static IdentifyGrounding Grounding(ProviderHost host) => new(
+        new TextSearchResolver(
+            null!, new EmptyCatalogue(), [host.Get<OpenLibraryProvider>(), host.Get<GoogleBooksProvider>()], new ScanningOptions(),
+            NullLogger<TextSearchResolver>.Instance),
+        new FixedScoring());
+
+    private static Task<BarcodeResolution> GroundAsync(
+        ProviderHost host, string title, string? creator, ScoringProfileKind profile = ScoringProfileKind.Cover,
+        WorkKind kind = WorkKind.Book, TimeSpan? budget = null)
+    {
+        var facts = ReadSanitizer.Sanitize(new ReadFacts(title, null, creator, null, null, kind, null, null, null));
+        return Grounding(host).GroundAsync(facts, profile, budget ?? TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+    }
+
+    private static List<string> Offered(BarcodeResolution answer) => [.. answer.Options.Select(o => o.Provider!.ExternalId)];
 
     private static List<string> Urls(ProviderHost host) =>
-        [.. host.Server.LogEntries.OrderBy(e => e.RequestMessage!.DateTime).Select(e => new Uri(e.RequestMessage!.Url).Query)];
+        [.. host.Server.LogEntries.Where(e => e.RequestMessage!.Path == "/search.json").OrderBy(e => e.RequestMessage!.DateTime)
+            .Select(e => e.RequestMessage!.Url)];
 
-    private static MatchResult Rank(CatalogQuery query, IReadOnlyList<ProviderRelease> releases) =>
-        MatchScorer.Evaluate(
-            new ReadItem { Title = query.Title, Creator = query.Creator, Kind = WorkKind.Book },
-            [.. releases.Select(r => r.ToCandidate())],
-            new ScoringOptions().Profile(ScoringProfileKind.ShelfSpine));
+    private static List<string> WorksSearches(ProviderHost host) => [.. Urls(host).Where(AsksSubtitles).Select(u => QueryOf(u)["title"])];
 
-    [Fact]
-    public async Task A_subtitled_read_also_searches_the_main_title_with_the_author_and_asks_for_subtitles()
+    private static string StrangersFirst(string terms) => terms == Read ? Docs(Spanish) : Docs();
+
+    private static string StrangersWorks(string terms) => terms == "Strangers" ? Docs(Plain, Subtitled, Spanish) : Docs();
+
+    [Theory]
+    [InlineData(ScoringProfileKind.Cover)]
+    [InlineData(ScoringProfileKind.ShelfSpine)]
+    public async Task A_read_google_books_matches_asks_nothing_more(ScoringProfileKind profile)
     {
-        using var host = ProviderHost.Create(Db);
-        StubStrangers(host);
+        using var host = Host();
+        OpenLibrary(host, StrangersFirst, StrangersWorks);
+        GoogleBooks(host, Volumes(new Doc("g1", "Strangers", "A Memoir of Marriage")));
 
-        await SearchAsync(host, Strangers);
+        var answer = await GroundAsync(host, Read, Author, profile);
 
-        Urls(host).ShouldBe(
-            [
-                $"?title=Strangers%3A%20A%20Memoir%20of%20Marriage&author=Belle%20Burden&limit=10&fields={FirstFields}",
-                $"?title=Strangers&author=Belle%20Burden&limit=10&fields={FirstFields},subtitle",
-            ]);
-    }
-
-    [Fact]
-    public async Task A_work_of_the_main_title_keeps_its_title_and_is_also_known_with_its_subtitle()
-    {
-        using var host = ProviderHost.Create(Db);
-        StubStrangers(host);
-
-        var results = await SearchAsync(host, Strangers);
-
-        results.Select(r => (r.ExternalId, r.Title)).ShouldBe([("OL1W", "Strangers"), ("OL2W", "Strangers"), ("OL3W", Spanish.Title)]);
-        results[1].AlternativeTitles.ShouldBe(["Strangers: A Memoir of a Marriage"]);
-        results[0].AlternativeTitles.ShouldBeEmpty();
-        results[2].AlternativeTitles.ShouldBeEmpty();
-    }
-
-    [Fact]
-    public async Task The_english_work_with_the_subtitle_ranks_above_the_spanish_edition()
-    {
-        using var host = ProviderHost.Create(Db);
-        StubStrangers(host);
-
-        var ranked = Rank(Strangers, await SearchAsync(host, Strangers)).Ranked;
-
-        ranked[0].Release.Key.ShouldBe((await SearchAsync(host, Strangers))[1].ToCandidate().Key);
-        ranked[0].Score.ShouldBeGreaterThan(ranked.Single(r => r.Release.Title == Spanish.Title).Score);
-    }
-
-    [Fact]
-    public async Task A_first_answer_with_nothing_in_it_is_followed_by_the_main_title_too()
-    {
-        using var host = ProviderHost.Create(Db);
-        Stub(host, terms => terms == "Strangers" ? Docs(Subtitled) : Docs());
-
-        var results = await SearchAsync(host, Strangers);
-
-        results.Select(r => r.ExternalId).ShouldBe(["OL2W"]);
-        host.Requests("/search.json").ShouldBe(3); // the title, the general search as before, then the main title
-    }
-
-    [Fact]
-    public async Task A_work_titled_with_the_whole_read_but_for_its_colon_asks_nothing_more()
-    {
-        using var host = ProviderHost.Create(Db);
-        Stub(host, _ => Docs(new Doc("OL13W", "Crescent City House of Sky and Breath", By: Sarah)));
-
-        await SearchAsync(host, new() { Title = "Crescent City: House of Sky and Breath", Creator = Sarah });
-
-        host.Requests("/search.json").ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task A_work_titled_with_what_follows_the_colon_asks_nothing_more()
-    {
-        using var host = ProviderHost.Create(Db);
-        var query = new CatalogQuery { Title = "Crescent City: House of Sky and Breath", Creator = Sarah };
-        Stub(host, terms => terms == query.Title ? Docs(new Doc("OL14W", "House of Sky and Breath", By: Sarah)) : Docs(Series, Boxed));
-
-        var results = await SearchAsync(host, query);
-
-        results.Select(r => r.ExternalId).ShouldBe(["OL14W"]);
-        host.Requests("/search.json").ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task Other_books_of_the_series_never_outrank_the_book_read()
-    {
-        using var host = ProviderHost.Create(Db);
-        var query = new CatalogQuery { Title = "Crescent City: House of Sky and Breath", Creator = Sarah };
-        var right = new Doc("OL15W", "Crescent City House of Sky and Breath", By: Sarah);
-        Stub(host, terms => terms == "Crescent City" ? Docs(Boxed, Series, EarthAndBlood, right) : Docs());
-
-        var results = await SearchAsync(host, query);
-        var match = Rank(query, results);
-
-        results.Select(r => r.ExternalId).Order().ShouldBe(["OL10W", "OL11W", "OL12W", "OL15W"]);
-        match.Ranked[0].Release.Title.ShouldBe(right.Title);
-        match.Outcome.ShouldBe(MatchOutcome.Matched);
-    }
-
-    [Fact]
-    public async Task A_subtitle_the_read_does_not_carry_earns_nothing()
-    {
-        using var host = ProviderHost.Create(Db);
-        var query = new CatalogQuery { Title = "Crescent City: House of Sky and Breath", Creator = Sarah };
-        Stub(host, terms => terms == query.Title ? Docs() : Docs(EarthAndBlood));
-
-        var results = await SearchAsync(host, query);
-
-        results.ShouldHaveSingleItem().AlternativeTitles.ShouldBeEmpty();
-    }
-
-    [Fact]
-    public async Task A_work_of_another_title_earns_nothing_from_a_subtitle_like_the_reads()
-    {
-        using var host = ProviderHost.Create(Db);
-        Stub(host, terms => terms == "Strangers" ? Docs(new Doc("OL4W", "Committed", "A Memoir of Marriage")) : Docs());
-
-        var results = await SearchAsync(host, Strangers);
-
-        results.ShouldHaveSingleItem().AlternativeTitles.ShouldBeEmpty();
-    }
-
-    [Fact]
-    public async Task A_full_first_answer_still_makes_room_for_the_work_of_the_main_title()
-    {
-        using var host = ProviderHost.Create(Db);
-        Stub(host, terms => terms == Read ? Docs(Spanish, new Doc("OL5W", "Strangers Abroad")) : Docs(Subtitled, Spanish));
-
-        var results = await SearchAsync(host, Strangers with { Limit = 2 });
-
-        results.Select(r => r.ExternalId).ShouldBe(["OL2W", "OL3W"]);
+        answer.Verdict.ShouldBe(ResolutionVerdict.Matched);
+        Offered(answer).ShouldBe(["g1", "OL3W"]);
+        WorksSearches(host).ShouldBeEmpty();
     }
 
     [Theory]
-    [InlineData(Read, null)]
-    [InlineData(Read, "  ")]
-    [InlineData("Strangers", Author)]
-    [InlineData("Strangers A Memoir of Marriage", Author)]
-    [InlineData("Strangers:", Author)]
-    [InlineData(": A Memoir of Marriage", Author)]
-    public async Task A_read_without_an_author_or_a_subtitle_asks_nothing_more(string title, string? creator)
+    [InlineData(ScoringProfileKind.Cover)]
+    [InlineData(ScoringProfileKind.ShelfSpine)]
+    public async Task Without_google_books_the_english_work_with_the_subtitle_is_offered_first(ScoringProfileKind profile)
     {
-        using var host = ProviderHost.Create(Db);
-        Stub(host, _ => Docs(Spanish));
+        using var host = Host();
+        OpenLibrary(host, StrangersFirst, StrangersWorks);
+        GoogleBooks(host, Volumes());
 
-        await SearchAsync(host, new() { Title = title, Creator = creator });
+        var answer = await GroundAsync(host, Read, Author, profile);
 
-        host.Requests("/search.json").ShouldBe(1);
+        Offered(answer).ShouldBe(["OL2W", "OL3W"]); // the work with no subtitle is not added
+        answer.Options[0].Provider!.Title.ShouldBe("Strangers");
+        WorksSearches(host).ShouldBe(["Strangers"]);
     }
 
     [Fact]
-    public async Task A_first_answer_with_the_exact_title_asks_nothing_more()
+    public async Task The_first_searches_are_sent_as_before()
     {
-        using var host = ProviderHost.Create(Db);
-        Stub(host, _ => Docs(Spanish, new Doc("OL6W", "STRANGERS - A Memoir of Marriage")));
+        using var host = Host();
+        OpenLibrary(host, StrangersFirst, StrangersWorks);
+        GoogleBooks(host, Volumes());
 
-        await SearchAsync(host, Strangers);
+        await GroundAsync(host, Read, Author);
 
-        host.Requests("/search.json").ShouldBe(1);
+        var queries = Urls(host).Select(u => new Uri(u).Query).ToList();
+        queries[0].ShouldBe($"?title=Strangers%3A%20A%20Memoir%20of%20Marriage&author=Belle%20Burden&limit=10&fields={FirstFields}");
+        queries.Count(q => q.EndsWith(",subtitle", StringComparison.Ordinal)).ShouldBe(1);
+        queries[^1].ShouldBe($"?title=Strangers&author=Belle%20Burden&limit=10&fields={FirstFields},subtitle");
     }
 
     [Fact]
-    public async Task A_short_read_scores_as_it_did()
+    public async Task Sapiens_that_google_books_matches_asks_nothing_more()
     {
-        using var host = ProviderHost.Create(Db);
-        StubStrangers(host);
-        var query = new CatalogQuery { Title = "Strangers", Creator = Author };
+        using var host = Host();
+        OpenLibrary(host, _ => Docs(), _ => Docs(new Doc("OL20W", "Sapiens", "A Brief History of Humankind", Harari)));
+        GoogleBooks(host, Volumes(new Doc("g2", "Sapiens", "A Brief History of Humankind", Harari)));
 
-        var results = await SearchAsync(host, query);
+        var answer = await GroundAsync(host, Sapiens, Harari);
 
-        Urls(host).ShouldHaveSingleItem().ShouldEndWith(FirstFields);
-        results.ShouldAllBe(r => r.AlternativeTitles.Count == 0);
-        Rank(query, results).Ranked[0].Score.ShouldBe(1.0);
+        answer.Verdict.ShouldBe(ResolutionVerdict.Matched);
+        Offered(answer).ShouldBe(["g2"]);
+        WorksSearches(host).ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task A_read_of_the_same_main_title_shares_that_answer_and_judges_the_subtitles_for_itself()
+    public async Task Sapiens_without_google_books_is_found_under_its_main_title()
     {
-        using var host = ProviderHost.Create(Db);
-        Stub(host, terms => terms == "Strangers" ? Docs(Subtitled) : Docs());
+        using var host = Host();
+        OpenLibrary(host, _ => Docs(), _ => Docs(new Doc("OL20W", "Sapiens", "A Brief History of Humankind", Harari)));
+        GoogleBooks(host, Volumes());
 
-        var first = await SearchAsync(host, Strangers);
-        var second = await SearchAsync(host, Strangers with { Title = "Strangers: Stories of the Night" });
+        var answer = await GroundAsync(host, Sapiens, Harari);
 
-        first[0].AlternativeTitles.ShouldNotBeEmpty();
-        second[0].AlternativeTitles.ShouldBeEmpty();
-        Urls(host).Count(u => u.EndsWith(",subtitle", StringComparison.Ordinal)).ShouldBe(1);
+        answer.Verdict.ShouldBe(ResolutionVerdict.Matched);
+        Offered(answer).ShouldBe(["OL20W"]);
+        answer.Options[0].Provider!.Title.ShouldBe("Sapiens");
+    }
+
+    [Theory]
+    [InlineData("Mistborn: The Final Empire", "The Final Empire", "Mistborn", "Brandon Sanderson")]
+    [InlineData("Red Rising: Golden Son", "Golden Son", "Red Rising", "Pierce Brown")]
+    [InlineData("Percy Jackson: The Lightning Thief", "The Lightning Thief", "Percy Jackson", "Rick Riordan")]
+    public async Task A_series_name_work_neither_stops_the_ladder_nor_joins_the_offer(
+        string read, string book, string series, string author)
+    {
+        using var host = Host();
+        OpenLibrary(
+            host,
+            terms => terms == book ? Docs(new Doc("OL30W", book, By: author)) : Docs(),
+            _ => Docs(new Doc("OL31W", series, By: author)));
+        GoogleBooks(host, Volumes());
+
+        var answer = await GroundAsync(host, read, author, ScoringProfileKind.ShelfSpine);
+
+        answer.Verdict.ShouldBe(ResolutionVerdict.Ambiguous); // a title that is only the part after the colon is never matched alone
+        Offered(answer).ShouldBe(["OL30W"]);
+        WorksSearches(host).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("Mistborn: The Final Empire", "The Final Empire", "Mistborn", "Brandon Sanderson")]
+    [InlineData("Red Rising: Golden Son", "Golden Son", "Red Rising", "Pierce Brown")]
+    [InlineData("Percy Jackson: The Lightning Thief", "The Lightning Thief", "Percy Jackson", "Rick Riordan")]
+    public async Task A_series_read_google_books_matches_stays_matched(string read, string book, string series, string author)
+    {
+        using var host = Host();
+        OpenLibrary(
+            host,
+            terms => terms == book ? Docs(new Doc("OL30W", book, By: author)) : Docs(),
+            _ => Docs(new Doc("OL31W", series, By: author)));
+        GoogleBooks(host, Volumes(new Doc("g3", series, book, author)));
+
+        var answer = await GroundAsync(host, read, author, ScoringProfileKind.ShelfSpine);
+
+        answer.Verdict.ShouldBe(ResolutionVerdict.Matched);
+        Offered(answer).ShouldBe(["g3", "OL30W"]);
+        WorksSearches(host).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("Crescent City House of Sky and Breath")]
+    [InlineData("House of Sky and Breath")]
+    public async Task A_work_titled_with_the_whole_read_or_what_follows_the_colon_asks_nothing_more(string title)
+    {
+        using var host = Host();
+        const string read = "Crescent City: House of Sky and Breath";
+        OpenLibrary(
+            host,
+            terms => terms == read ? Docs(new Doc("OL14W", title, By: Sarah)) : Docs(),
+            _ => Docs(new Doc("OL11W", "Crescent City", By: Sarah)));
+        GoogleBooks(host, Volumes());
+
+        var answer = await GroundAsync(host, read, Sarah, ScoringProfileKind.ShelfSpine);
+
+        Offered(answer).ShouldBe(["OL14W"]);
+        WorksSearches(host).ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("Saga", "Book A")]
+    [InlineData("Saga", null)]
+    [InlineData("Saga", "A Novel of the North")]
+    [InlineData("Another Saga", "Book B")]
+    public async Task A_work_whose_subtitle_or_main_title_disagrees_is_not_added(string title, string? subtitle)
+    {
+        using var host = Host();
+        OpenLibrary(host, _ => Docs(), _ => Docs(new Doc("OL40W", title, subtitle)));
+        GoogleBooks(host, Volumes());
+
+        var answer = await GroundAsync(host, "Saga: Book B", Author);
+
+        answer.Verdict.ShouldBe(ResolutionVerdict.NotFound);
+        answer.Options.ShouldBeEmpty();
+        WorksSearches(host).ShouldBe(["Saga"]);
+    }
+
+    [Theory]
+    [InlineData("Saga: Book B", "Book B")]
+    [InlineData("Saga: A Tale of the North", "A Tale of the North and Its People")] // the work says more than the read
+    [InlineData("Saga: A Tale of the North and Its People", "A Tale of the North")] // the read says more than the work
+    public async Task A_work_whose_subtitle_agrees_with_the_reads_is_added(string read, string subtitle)
+    {
+        using var host = Host();
+        OpenLibrary(host, _ => Docs(), _ => Docs(new Doc("OL40W", "Saga", subtitle)));
+        GoogleBooks(host, Volumes());
+
+        var answer = await GroundAsync(host, read, Author);
+
+        Offered(answer).ShouldBe(["OL40W"]);
     }
 
     [Fact]
-    public async Task Different_main_titles_authors_or_limits_never_share_an_answer()
+    public async Task The_main_title_is_what_stands_before_the_first_colon()
     {
-        using var host = ProviderHost.Create(Db);
-        Stub(host, _ => Docs(Spanish));
+        using var host = Host();
+        OpenLibrary(host, _ => Docs());
+        GoogleBooks(host, Volumes());
 
-        await SearchAsync(host, Strangers);
-        await SearchAsync(host, Strangers with { Title = "Drifters: A Memoir of Marriage" });
-        await SearchAsync(host, Strangers with { Creator = "Ann Other" });
-        await SearchAsync(host, Strangers with { Limit = 5 });
-        await SearchAsync(host, Strangers);
+        await GroundAsync(host, "Saga: Book B: The Return", Author);
 
-        Urls(host).Count(u => u.EndsWith(",subtitle", StringComparison.Ordinal)).ShouldBe(4);
+        WorksSearches(host).ShouldBe(["Saga"]);
+    }
+
+    [Theory]
+    [InlineData(Read, null, WorkKind.Book)]
+    [InlineData(Read, Author, WorkKind.Film)]
+    [InlineData("Strangers A Memoir of Marriage", Author, WorkKind.Book)]
+    [InlineData("Strangers:", Author, WorkKind.Book)]
+    [InlineData(": A Memoir of Marriage", Author, WorkKind.Book)]
+    public async Task A_read_that_is_not_a_book_with_an_author_and_a_subtitle_asks_nothing_more(string read, string? creator, WorkKind kind)
+    {
+        using var host = Host();
+        OpenLibrary(host, _ => Docs(), StrangersWorks);
+        GoogleBooks(host, Volumes());
+
+        await GroundAsync(host, read, creator, kind: kind);
+
+        WorksSearches(host).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task A_read_of_the_main_title_alone_never_gets_the_subtitle_searchs_answer()
+    {
+        using var host = Host();
+        OpenLibrary(host, terms => terms == "Strangers" ? Docs(Plain) : Docs(), _ => Docs(Subtitled));
+        GoogleBooks(host, Volumes());
+        await GroundAsync(host, Read, Author);
+
+        var results = await host.Get<OpenLibraryProvider>().SearchAsync(
+            new CatalogQuery { Title = "Strangers", Creator = Author }, TestContext.Current.CancellationToken);
+
+        results.Select(r => r.ExternalId).ShouldBe(["OL1W"]);
+        Urls(host).Count(u => QueryOf(u).GetValueOrDefault("title") == "Strangers").ShouldBe(2);
     }
 
     [Theory]
     [InlineData(500)]
     [InlineData(429)]
-    public async Task A_failed_main_title_search_leaves_the_first_answer_standing(int failure)
+    public async Task A_failed_subtitle_search_leaves_the_answer_as_it_was(int status)
     {
-        using var host = ProviderHost.Create(Db);
-        Stub(host, _ => Docs(Spanish), terms => terms == "Strangers" ? failure : 200);
+        using var host = Host();
+        OpenLibrary(host, StrangersFirst, StrangersWorks, worksStatus: status);
+        GoogleBooks(host, Volumes());
         using var report = ProviderCalls.Observe();
 
-        var results = await SearchAsync(host, Strangers);
+        var answer = await GroundAsync(host, Read, Author);
 
-        results.Select(r => r.ExternalId).ShouldBe(["OL3W"]);
+        answer.Verdict.ShouldBe(ResolutionVerdict.Ambiguous);
+        Offered(answer).ShouldBe(["OL3W"]);
         report.Failed.ShouldBeFalse();
-        host.Requests("/search.json").ShouldBe(2); // the optional search is sent once, never retried
+        WorksSearches(host).Count.ShouldBe(1); // sent once, never retried
     }
 
     [Fact]
-    public async Task A_failed_first_search_is_not_followed_by_the_main_title()
+    public async Task A_subtitle_search_cut_off_after_an_empty_first_answer_leaves_the_read_not_found()
     {
-        using var host = ProviderHost.Create(Db);
-        Stub(host, _ => Docs(), _ => 400);
+        using var host = Host();
+        OpenLibrary(host, _ => Docs(), StrangersWorks, worksDelay: TimeSpan.FromSeconds(30));
+        GoogleBooks(host, Volumes());
 
-        (await SearchAsync(host, Strangers)).ShouldBeEmpty();
+        var answer = await GroundAsync(host, Read, Author, budget: TimeSpan.FromSeconds(5));
 
-        host.Requests("/search.json").ShouldBe(1);
+        answer.Verdict.ShouldBe(ResolutionVerdict.NotFound);
+        answer.Options.ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task Running_out_of_time_during_the_main_title_search_leaves_the_first_answer_standing()
+    public async Task A_read_left_pending_by_a_provider_that_failed_stays_pending()
     {
-        using var host = ProviderHost.Create(Db);
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        Stub(host, _ => Docs(Spanish), seen: terms => CancelWhen(budget, terms == "Strangers"));
+        using var host = Host();
+        OpenLibrary(host, _ => Docs(), StrangersWorks);
+        GoogleBooks(host, "{}", status: 500);
 
-        var results = await host.Get<OpenLibraryProvider>().SearchAsync(Strangers, budget.Token);
+        var answer = await GroundAsync(host, Read, Author);
 
-        results.Select(r => r.ExternalId).ShouldBe(["OL3W"]);
+        answer.Verdict.ShouldBe(ResolutionVerdict.Pending);
+        WorksSearches(host).ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task Running_out_of_time_during_the_first_search_is_still_a_cancellation()
-    {
-        using var host = ProviderHost.Create(Db);
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        Stub(host, _ => Docs(Spanish), seen: terms => CancelWhen(budget, terms == Read));
-
-        await Should.ThrowAsync<OperationCanceledException>(
-            () => host.Get<OpenLibraryProvider>().SearchAsync(Strangers, budget.Token));
-    }
-
-    private static void CancelWhen(CancellationTokenSource budget, bool now)
-    {
-        if (now)
-        {
-            budget.Cancel();
-        }
-    }
-
-    [Fact]
-    public async Task An_eval_recording_holds_both_answers_and_replays_them_with_no_call()
+    public async Task An_eval_recording_holds_both_searches_and_replays_them_with_no_call()
     {
         var ct = TestContext.Current.CancellationToken;
-        using var host = ProviderHost.Create(Db);
-        StubStrangers(host);
+        using var host = Host();
+        OpenLibrary(host, StrangersFirst, StrangersWorks);
+        GoogleBooks(host, Volumes());
         var first = new EvalAnswerRecording("run1", new DateTimeOffset(2026, 3, 1, 12, 0, 0, TimeSpan.Zero), EvalRecordingOrigin.PhoneRun);
         using (first.Begin())
         {
-            await SearchAsync(host, Strangers);
+            await GroundAsync(host, Read, Author);
         }
 
         // The first search keeps the key it has always had, so answers recorded before this change still replay.
         var firstKey = "search:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             "title|strangers: a memoir of marriage|belle burden|10"))).ToLowerInvariant();
-        first.Count.ShouldBe(2);
         first.Answers().Select(a => a.Key).ShouldContain(firstKey);
 
         host.Server.ResetLogEntries();
@@ -378,9 +437,9 @@ public class OpenLibraryMainTitleTests(PostgresFixture db) : DatabaseTest(db)
         var replay = new EvalAnswerRecording("run1", first.ReadAt, EvalRecordingOrigin.Replay, first.Answers());
         using (replay.Begin())
         {
-            (await SearchAsync(host, Strangers))[1].AlternativeTitles.ShouldNotBeEmpty();
+            Offered(await GroundAsync(host, Read, Author)).ShouldBe(["OL2W", "OL3W"]);
         }
 
-        host.Requests("/search.json").ShouldBe(0);
+        host.Server.LogEntries.ShouldBeEmpty();
     }
 }
