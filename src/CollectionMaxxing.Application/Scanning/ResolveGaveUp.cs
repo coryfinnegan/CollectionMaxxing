@@ -57,10 +57,7 @@ internal static class ResolveGaveUp
             if (rows is not null)
             {
                 // On a cover, a row giving up changes which row is the card.
-                var ids = rows.Select(r => r.Id).ToList();
-                var picked = await db.MatchFeedback.IgnoreQueryFilters().AsNoTracking().Where(f => ids.Contains(f.CandidateId)).Select(f => f.CandidateId)
-                    .ToListAsync(cancellationToken);
-                CoverSettle.Apply(db, snap!, rows, picked.ToHashSet());
+                CoverSettle.Apply(db, snap!, rows);
             }
 
             await db.SaveChangesAsync(cancellationToken);

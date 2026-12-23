@@ -3,6 +3,7 @@ using CollectionMaxxing.Application.Catalog;
 using CollectionMaxxing.Application.Catalog.Providers;
 using CollectionMaxxing.Application.Common;
 using CollectionMaxxing.Application.Items;
+using CollectionMaxxing.Application.Scanning.ShelfReading;
 using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Domain.Catalog.Matching;
 using CollectionMaxxing.Domain.Common;
@@ -698,7 +699,8 @@ public static class SearchForCandidate
 
     public sealed record Command(Guid SessionId, Guid CandidateId, string? Text, IReadOnlyList<Guid>? ContextWorkIds = null);
 
-    public sealed class Handler(IAppDbContext db, ICurrentUser currentUser, CandidateResolver resolver, TextSearchResolver search)
+    public sealed class Handler(
+        IAppDbContext db, ICurrentUser currentUser, ISessionLock sessionLock, CandidateResolver resolver, TextSearchResolver search)
     {
         public async Task<Result<CandidateDto>> HandleAsync(Command command, CancellationToken cancellationToken)
         {
@@ -752,6 +754,36 @@ public static class SearchForCandidate
             var started = Stopwatch.GetTimestamp();
             var found = await search.SearchAsync(
                 text, candidate.EditedFormat, candidate.EditedPlatform, candidate.EditedEdition, command.ContextWorkIds, cancellationToken);
+
+            // On a cover shot the server has read, a searched row is the person's: it stands, and the rule runs again. The lock is taken only
+            // now, never across the providers' call above.
+            var shot = await CoverSettle.ShotOfAsync(db, session.Id, candidate.Id, cancellationToken);
+            await using var held = shot is null ? null : await sessionLock.AcquireAsync(session.Id, cancellationToken);
+            var cover = await CoverSettle.ReadShotAsync(db, session.Id, shot, cancellationToken);
+            if (shot is not null)
+            {
+                await db.ScanCandidates.Entry(candidate).ReloadAsync(cancellationToken); // what another request did meanwhile
+                var status = await db.ScanSessions.AsNoTracking().Where(s => s.Id == session.Id).Select(s => s.Status).SingleAsync(cancellationToken);
+                if (status != ScanSessionStatus.Open)
+                {
+                    return ScanningErrors.SessionClosed;
+                }
+
+                if (candidate.AutoCommittedItemIds is { Length: > 0 })
+                {
+                    return ScanningErrors.AutoCommitted;
+                }
+            }
+
+            if (cover is not null)
+            {
+                CoverSettle.TakeForThePerson(candidate);
+                if (ShelfSnapSettle.IsSkipped(candidate))
+                {
+                    candidate.Decision = CandidateDecision.Undecided; // the server's skip goes; only the person's own rejection stays
+                }
+            }
+
             await resolver.ApplyAsync(session.LibraryId, candidate, found, cancellationToken);
             resolver.SetVisibleText(candidate, text);
 
@@ -766,6 +798,11 @@ public static class SearchForCandidate
                     new TraceStep("search", command.ContextWorkIds is { Count: > 0 } ? "biased" : "plain", (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds),
                 ],
             });
+
+            if (cover is not null)
+            {
+                await CoverSettle.AfterPersonAsync(db, cover, cancellationToken);
+            }
 
             await db.SaveChangesAsync(cancellationToken);
             return (await CandidateProjection.ToDtosAsync(db, [candidate], cancellationToken))[0];

@@ -408,7 +408,7 @@ public static class ReadShelfSnap
                 {
                     var rows = await CoverSettle.RowsAsync(db, snap, cancellationToken);
                     rows.AddRange(made); // not saved yet, so not found by the query
-                    var verdict = CoverSettle.Apply(db, snap, rows, await ShelfSnapSettle.PickedAsync(db, rows, cancellationToken));
+                    var verdict = CoverSettle.Apply(db, snap, rows);
                     added = [.. made.Where(verdict.Cards.Contains)];
                     skipped = verdict.NewlySkipped;
                 }

@@ -183,7 +183,7 @@ public sealed class ResolvePendingIdentify(
             CandidateSkip.Apply(row, step);
         }
 
-        var verdict = CoverSettle.Apply(db, snap, rows, await ShelfSnapSettle.PickedAsync(db, rows, cancellationToken));
+        var verdict = CoverSettle.Apply(db, snap, rows);
         if (!verdict.MayAdd)
         {
             return;
