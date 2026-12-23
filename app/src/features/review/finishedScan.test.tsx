@@ -881,6 +881,37 @@ describe('Undo while the phone is finding out whether a scan is over', () => {
   });
 });
 
+describe('Review left while Add is on its way', () => {
+  it.each([
+    ['is lost', () => HttpResponse.error()],
+    ['is a server error', () => new HttpResponse(null, { status: 500 })],
+  ])('does not leave the scanner stuck when the answer %s', async (_name, answered) => {
+    seed([row('Alien', 1)]);
+    const answer = gate();
+    server.use(
+      http.post(
+        COMMIT,
+        async () => {
+          session().status = 'committed';
+          await answer.held;
+          return answered();
+        },
+        { once: true },
+      ),
+    );
+    const view = await open();
+    await press('Add 1 item');
+    await act(async () => void view.unmount());
+    await answer.release();
+    tray().scan({ value: '999', symbology: 'ean-13' });
+
+    await flush();
+
+    expect(tray().sessionId).not.toBe(SESSION);
+    expect(codesOn(tray().sessionId!)).toEqual(['999']);
+  });
+});
+
 describe('Undo refused because the items are not as they were', () => {
   const UNDO = /\/api\/v1\/scan-sessions\/([^/]+)\/commit:undo$/;
   const lostThenRefused = async (serverUndid: boolean) => {

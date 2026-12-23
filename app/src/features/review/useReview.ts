@@ -99,8 +99,11 @@ export function useReview({
   const celebrationKey = useRef(0);
   /** The scan of an Add whose outcome is not known: it stays on the phone, so the same Add can be sent again (#964). */
   const unanswered = useRef<(() => void) | null>(null);
+  /** Goes up when this screen is left, or shows another scan: from then on nothing here can send that Add again. */
+  const shownScan = useRef(0);
   useEffect(
     () => () => {
+      shownScan.current += 1;
       unanswered.current?.();
       unanswered.current = null;
     },
@@ -426,6 +429,7 @@ export function useReview({
     unanswered.current?.();
     unanswered.current = null;
     const release = holdScan(sessionId);
+    const view = shownScan.current;
     const rowsOfThisScan = cardIds(); // at the tap: after a wait the tray and the cards can be another scan's
     // Only what was listed at the tap is added: a row can arrive during the awaits below, and nobody has seen it.
     const listed = new Set([...list, ...rescued].map((c) => c.id));
@@ -529,7 +533,8 @@ export function useReview({
       void haptics.succeed();
     } catch (error) {
       // No answer, or a server that fell over: it may have added them. Sending the same Add again finds out.
-      if (!(error instanceof ApiError) || error.status >= 500) unanswered.current = holdScan(sessionId);
+      // Kept only while the same Add can still be tapped here. Left meanwhile, nothing would ever let it go again.
+      if (shownScan.current === view && (!(error instanceof ApiError) || error.status >= 500)) unanswered.current = holdScan(sessionId);
       setCommitError(`${friendlyError(error)} Nothing was added, and your picks are still checked.`);
     } finally {
       release();
