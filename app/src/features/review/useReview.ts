@@ -27,7 +27,7 @@ import { getWalkStore } from './walkStore';
 import { flushProvisionalOutbox, keepAsUnverified } from './provisionals';
 import { contextWorkIdsFor } from './searchContext';
 import { skippedCandidates, skippedRows } from './skipped';
-import { addCount, commitBody, committable, emptyDraft, isChecked, picked, selectedPick, type Draft, type LineOverride, type ReviewStatus } from './plan';
+import { addCount, addedLine, commitBody, committable, emptyDraft, isChecked, picked, selectedPick, type Draft, type LineOverride, type ReviewStatus } from './plan';
 
 /** How long the "Added 11 items" toast offers Undo (docs/06 M5). */
 export const UNDO_MS = 10_000;
@@ -425,6 +425,15 @@ export function useReview({
     if (attempt.current?.signature !== signature) attempt.current = { signature, key: newIdempotencyKey() };
     try {
       const result = await commitDraft(sessionId, fresh, settled, attempt.current.key);
+      if (result.created === 0) {
+        // Nothing went in, so the scan is still open: it stays. A new key, or the server would repeat this answer.
+        attempt.current = null;
+        await loadIntoCards(sessionId).catch(() => {});
+        setCommitError('Nothing was added, and your picks are still checked.');
+        return;
+      }
+      // What the button promised: its rows, each as many times as it has copies.
+      const promised = chosen.reduce((n, c) => n + c.copies, 0) + Math.max(0, count - chosen.length);
       // The library list shows the new items by itself (#448): no pull-to-refresh.
       await invalidateLibraryItems(queryClient, libraryId);
       void syncLibrary(libraryId); // the offline "do I own this" copy learns the new items now, not at the next sync
@@ -436,7 +445,7 @@ export function useReview({
       setSkipped([]); // the session is closed: its skipped rows can no longer be put back
       store.getState().closeSession();
       setDraft(emptyDraft());
-      const message = `Added ${result.created} ${result.created === 1 ? 'item' : 'items'}`;
+      const message = addedLine(result.created, promised);
       celebrationKey.current += 1;
       setCelebration({ key: celebrationKey.current, message });
       setToast({

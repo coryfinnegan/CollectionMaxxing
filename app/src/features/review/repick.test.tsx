@@ -557,7 +557,7 @@ describe('a pick row the server preselected an edition on', () => {
     await open();
 
     await screen.findByText('Pick one · 1');
-    expect(screen.getByLabelText('Select Heat (1996), DVD').props.accessibilityState.selected).toBe(false);
+    expect(screen.getByLabelText('Select Heat (1996), DVD, Cover match').props.accessibilityState.selected).toBe(false);
     expect(screen.getByText('Cover match')).toBeTruthy();
     await press('Add 1 item');
     await committed();
@@ -570,7 +570,7 @@ describe('a pick row the server preselected an edition on', () => {
     wide();
     await open();
 
-    await press('Select Heat (1996), DVD');
+    await press('Select Heat (1996), DVD, Cover match');
     await press('Add 1 item');
 
     await committed();
@@ -611,5 +611,130 @@ describe('a pick row the server preselected an edition on', () => {
 
     await screen.findByText('Pick one · 1');
     expect(screen.getByLabelText('Add 0 items').props.accessibilityState.disabled).toBe(true);
+  });
+});
+
+// The server may have changed a cover's row since the phone last heard of it (a discard sent later, a fetch that failed, another
+// phone). Add takes what the button promised.
+describe('Add on a cover whose rows the phone holds old copies of', () => {
+  const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+  const kept = (title: string, n: number) => ({ ...sure(title, n), decision: 'accepted' as const });
+  const junk = () => unfound('Junk', { shotKind: 'single_cover' });
+  const unaccept = (id: string) => Object.assign(onServer(id), { decision: 'undecided', changeSeq: ++session().seq });
+  const committed = () => waitFor(() => expect(session().status).not.toBe('open'));
+  const seedThree = () => {
+    const [bad, good, other] = [junk(), kept('Brazil', 2), barcode('Cube', 3)];
+    seed([bad, good, other]);
+    wide();
+    return { good };
+  };
+
+  it('adds it when a discard queued offline reached the server only at Add', async () => {
+    const { good } = seedThree();
+    await open();
+    server.use(http.patch(PATCH, () => HttpResponse.error(), { once: true }));
+    await press('Discard all 1 not found item');
+    await screen.findByLabelText('Add 2 items');
+    onDecision(() => unaccept(good.id));
+
+    await press('Add 2 items');
+
+    await committed();
+    expect(reviewMock.made.get(SESSION)).toHaveLength(2);
+  });
+
+  it('adds it when the fetch after a discard failed', async () => {
+    const { good } = seedThree();
+    await open();
+    onDecision(() => {
+      unaccept(good.id);
+      server.use(http.get(SNAPSHOT, () => new HttpResponse(null, { status: 500 })));
+    });
+    await press('Discard all 1 not found item');
+
+    await press('Add 2 items');
+
+    await committed();
+    expect(reviewMock.made.get(SESSION)).toHaveLength(2);
+  });
+
+  const answerCommit = (created: number) =>
+    server.use(http.post('*/api/v1/scan-sessions/:id/commit', () => HttpResponse.json({ created, skipped: 2 - created, itemIds: [] }), { once: true }));
+
+  it('keeps the scan and says so when the server added nothing, and adds it on the next tap', async () => {
+    seed([kept('Brazil', 2)]);
+    wide();
+    await open();
+    answerCommit(0);
+
+    await press('Add 1 item');
+
+    expect(await screen.findByText('Nothing was added, and your picks are still checked.')).toBeTruthy();
+    expect(screen.queryByText('Added 0 items')).toBeNull();
+    expect(getTrayStore(MOCK_LIBRARY_ID).getState().sessionId).toBe(SESSION);
+    await press('Add 1 item');
+    await committed();
+    expect(reviewMock.commits).toHaveLength(1);
+    expect(reviewMock.made.get(SESSION)).toHaveLength(1);
+  });
+
+  it('says how many were left out when the server added fewer than the button said', async () => {
+    seed([kept('Brazil', 2), barcode('Cube', 3)]);
+    wide();
+    await open();
+    await press('2 items ready. Show them');
+    answerCommit(1);
+
+    await press('Add 2 items');
+
+    expect((await screen.findAllByText('Added 1 of 2 items. 1 was left out.')).length).toBeGreaterThan(0);
+  });
+
+  it('says nothing was left out when every copy of every row was added', async () => {
+    seed([{ ...kept('Brazil', 2), copies: 3 }]);
+    wide();
+    await open();
+
+    await press('Add 1 item');
+
+    expect((await screen.findAllByText('Added 3 items')).length).toBeGreaterThan(0);
+  });
+});
+
+describe('a pick row Add leaves out', () => {
+  const editions = [release(11, 'Heat', { year: 1995 }), release(12, 'Heat', { year: 1996 })];
+  const unanswered = () => candidate({ source: 'picture_text', shotKind: 'single_cover', resolution: 'ambiguous', release: editions[0], alternatives: editions as never });
+  const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+
+  it('is named above Add until an edition is chosen', async () => {
+    seed([sure('Cube', 3), unanswered()]);
+    wide();
+    await open();
+
+    expect(await screen.findByText('1 item still needs a pick. Add leaves it out.')).toBeTruthy();
+    await press('Select Heat (1996), DVD');
+    expect(screen.queryByText(/still needs? a pick/)).toBeNull();
+  });
+
+  it('counts them when there are several', async () => {
+    seed([sure('Cube', 3), unanswered(), unanswered()]);
+    wide();
+    await open();
+
+    expect(await screen.findByText('2 items still need a pick. Add leaves them out.')).toBeTruthy();
+  });
+});
+
+describe('a flagged row the person has already answered for', () => {
+  const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+
+  it('is ticked once it is accepted, whatever the flag says', async () => {
+    seed([sure('Alien', 1), { ...sure('Brazil', 2), replacesRejected: true, decision: 'accepted' }]);
+    wide();
+    await open();
+
+    await press('2 items ready. Show them');
+
+    expect((await screen.findByLabelText('Add Brazil')).props.accessibilityState.checked).toBe(true);
   });
 });

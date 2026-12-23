@@ -56,6 +56,19 @@ export const addCount = (list: readonly CandidateDto[], draft: Draft): number =>
 
 export const addLabel = (count: number) => (count === 1 ? 'Add 1 item' : `Add ${count} items`);
 
+/** After Add. Fewer than the button promised is said outright: the rest did not go in. */
+export function addedLine(created: number, promised: number): string {
+  if (created < promised) {
+    const left = promised - created;
+    return `Added ${created} of ${promised} items. ${left} ${left === 1 ? 'was' : 'were'} left out.`;
+  }
+  return `Added ${created} ${created === 1 ? 'item' : 'items'}`;
+}
+
+/** Above Add in the list while pick rows have no edition chosen: Add closes the scan without them. */
+export const unpickedLine = (n: number) =>
+  n === 1 ? '1 item still needs a pick. Add leaves it out.' : `${n} items still need a pick. Add leaves them out.`;
+
 /** Above Add while rows are still being looked up: Add closes the scan, so they cannot come along. */
 export const leftOutLine = (pending: number) =>
   pending === 1 ? '1 item is still looking up. Add leaves it out.' : `${pending} items are still looking up. Add leaves them out.`;
