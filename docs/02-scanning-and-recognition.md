@@ -11,7 +11,7 @@ You open the scanner and point it at things. It works out what it's looking at a
 | What the camera sees | What happens | Match quality |
 |---|---|---|
 | **One or more barcodes** | Every code in the frame is read instantly. No tap needed. | exact release/edition |
-| **One item with no barcode in view**: a loose cartridge, VHS sleeve or bare tape, game box, disc, book cover | The phone snaps a picture by itself once the camera is steady and **Apple's on-device model reads it** (§5) | title and platform reliably; edition from printed marks and artwork comparison |
+| **One item with no barcode in view**: a loose cartridge, VHS sleeve or bare tape, game box, disc, book cover | The phone snaps a picture by itself once the camera is steady and **the server's reader or the phone's text engine reads it** (§5) | title and platform reliably; edition from printed marks and artwork comparison |
 | **Many items at once**: a shelf of spines, a row of VHS, covers spread on the floor | The same automatic snap. The model lists every item in the picture (§4). | title-level; edition may be unsure |
 | **Something you already own** | Whichever of the above applies, and the result **leads with ownership**: "You own this: VHS, Shelf B" | — |
 
@@ -38,9 +38,9 @@ Every recognition job has one tool:
 
 No cloud AI, no vector database, and no AI bill. **On a shelf (ADR-033):** an open-source vision-language model on the server that hosts your library (today, your own PC) also reads the snap, because it reads far more spines than the phone does: on the 20 golden shelf photos the phone's read gets 256 of 358 items right and the two reads combined, server first, get 318 (books 82% to 94%). Apple's read still shows first; the server's rows arrive some seconds later through `POST /api/v1/scan-sessions/{id}/snaps/{snapId}:read-shelf`, and phone rows the server's read leaves out move to skipped unless the person has acted on them.
 
-**On a single cover or a loose item (ADR-036):** the same model reads the picture with one question at 1024 px. The card waits for it for 8 seconds from the upload, and at most 20, then shows what the phone read from the printed text. One rule (`CoverCard.Pick`) picks the card for the snap: a row the person kept; a phone row a printed product code identified; the server's release, or a sure phone row of the same release in its place; the phone's rows; the server's title. It runs again when a lookup answers late or gives up, and when the person decides or searches. A server row never adds itself. A cover snapped for a row in Review ("Snap cover") is read on the phone only.
+**On a single cover or a loose item (ADR-036):** the same model reads the picture with one question at 1024 px. The card waits for it for 8 seconds from the upload, and at most 20, then shows what the phone read from the printed text. One rule (`CoverCard.Pick`) picks the card for the snap: a row the person kept; a phone row a printed product code identified; the server's release, or a phone row of the same release in its place (unless only the phone was unsure); the phone's rows; the server's title. It runs again when a lookup answers late or gives up, and when the person decides or searches. A server row never adds itself. A cover snapped for a row in Review ("Snap cover") is read on the phone only.
 
-**A photo with no readable text** (a cover, a loose item, or a shelf the person snapped) is still sent: `identify` takes an empty list for it when the config says `coverReader`. If the server finds nothing either, the person is told.
+**A photo with no readable text** (a cover, a loose item, or a shelf the person snapped) is still sent: `identify` takes an empty list for it when the config says `coverReader`. If the server finds nothing either, the person is told, unless auto-snap took the photo by itself.
 
 **The shelf row ends the same whenever its answer arrives (ADR-035).** Identify gives the catalogue about 2 seconds a row; a row that is still `Pending` when the server's read arrives is answered later by the resolve job, which then runs the same kind, place and repeat passes and settles the snap again with the rule `:read-shelf` uses, so a late phone row is left out or stands exactly as an in-time one would. A server read that a phone row stands in for is saved as a repeat-skipped server row (it shows as no card, under Skipped as "Read twice"), and comes back as the card if the stand-in later loses its place. Five guardrails keep the phone's Vision rows that stand beside the server's read honest: the row's family must be a leading family on the photo, a title made only of banner words (on 3 or more spines) does not stand, nor does a server read's creator name, nor part of a server read's release, and numbers are not title words. On the phone, `guardPieces` merges a spine's own pieces after the shelf split (title boxes overlapping by 0.35, or closer than half the median pitch, under a 1.5-times-median width cap), and a wide leftover piece is split again or goes out with no box, so it lights nothing and never blocks a server card from borrowing a spine's box. A read the reader has started is finished and kept when the phone's request drops: a second ask for the snap joins it and is answered from the stored rows, the app's first retry after a dropped send is 5 seconds, and the reader is woken when the app returns to the foreground signed in, as well as when the scanner opens.
 
@@ -193,7 +193,7 @@ still
 
 *Reference: this layout follows the Flippr scanner from the reel you shared. We leave out its category picker, because we detect instead.*
 
-**Offline:** barcodes and pictures are read on the phone. The on-device model needs no network. Only the catalogue match waits, as **Queued**. Items you've confirmed before match instantly, even offline.
+**Offline:** barcodes and pictures are read on the phone. The phone's text engine needs no network. The catalogue match waits, as **Queued**, and so does the server's read of the photo. Items you've confirmed before match instantly, even offline.
 
 **Ergonomics:** torch toggle, bottom-anchored controls, the screen stays awake while scanning, and scanning pauses while the receipt is pulled up.
 
@@ -302,7 +302,7 @@ The **Photos** button imports shelf pictures you've already taken. They go throu
 
 ### What it recognises, and from what
 
-| The camera sees | Main signals (all on the phone) | Notes |
+| The camera sees | Main signals ("the model" is the server's reader, ADR-036; the phone reads printed text and compares artwork) | Notes |
 |---|---|---|
 | **Loose cartridge** | the model reads the label text and recognises **the shell shape → platform** (N64 vs SNES vs Game Boy vs Genesis) | Completeness defaults to *Cart only*; your photo becomes the cover by default |
 | **Game box** | title, platform banding and edition marks (*Player's Choice*, *Greatest Hits*) read by the model; artwork comparison against candidate box art for close calls | |
@@ -325,7 +325,7 @@ There's no catalogue-wide image search: an item whose text can't be read at all 
 
 ### What it feels like
 
-- Hold the cart up and the phone snaps it on its own. A card usually appears in **1–3 seconds**: the on-device model's read, then the catalogue match.
+- Hold the cart up and the phone snaps it on its own. A card usually appears in **1–3 seconds**: the server's read (the phone's own when the server cannot answer in time), then the catalogue match. A reader that has been asleep takes longer the first time.
 - The detail shows **your photo beside the matched artwork**, inferred chips (*Loose cartridge*, *NTSC*), ownership, and **Wrong item? Fix it**.
 - If a barcode comes into view, the barcode wins.
 
@@ -404,7 +404,7 @@ Every result runs this check, so the scanner always answers "do I own this?". Ow
 | Operation | Cost |
 |---|---|
 | Barcode scan | $0 |
-| Picture of one item / a shelf | **$0**: Apple's on-device model and Vision |
+| Picture of one item / a shelf | **$0**: Apple Vision on the phone and an open model on your own server |
 | Server matching | pennies of CPU (text search + cached provider calls) |
 
 There's no AI bill, no budget breaker to manage and no model hosting.

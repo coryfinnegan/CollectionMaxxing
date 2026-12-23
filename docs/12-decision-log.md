@@ -680,8 +680,9 @@ Short Architecture Decision Records. Status is **Proposed** until you approve th
   - Show the phone's read at once and replace it: rejected. It is right on 7 of 19 covers, so the card would often change under the person's eyes.
   - Add a cover by itself when the server is sure: rejected. One model's word is not evidence enough.
 - **Consequences:**
-  - With the server off or busy, a cover is read from its printed text alone, which is much weaker, and a shelf loses the few titles the model added.
-  - Every cover read by the server waits in Review, so the eval's review rate for singles rises to 100% by design.
-  - The graphics card is shared with whatever else the PC does. In the first re-score with covers, 17 of 19 cover reads timed out while other programs were using it (#945), so **the accuracy after matching is not measured yet**.
+  - With the server off or busy, a cover is read from its printed text alone, which is much weaker.
+  - A shelf the server cannot read also loses the few titles the Apple model used to add to the phone's own read.
+  - A cover whose card is the server's own row always waits in Review. Only a phone row can still be added by itself, as before. More covers therefore need a look, and the eval's review rate for singles is expected to rise.
+  - The graphics card is shared with whatever else the PC does. In the first re-score with covers, 17 of 19 cover reads timed out. Other programs were using the card right afterwards, which is the likely cause but was not recorded during the run (#945). So **the accuracy after matching is not measured yet**.
   - Apple Vision is still Apple-only. An Android app would need its own text and barcode reading.
   - Old scans and eval runs keep the engine name `apple_model`.

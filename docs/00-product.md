@@ -29,13 +29,13 @@ There are no modes. The scanner looks at what's in front of it and does the righ
 
 1. **Multi-barcode, live.** Lay items barcode-up (for example 6–10 game cases on the floor) and hold the phone over them. Every barcode in each camera frame is decoded on the device. Each new one gives a haptic tick and lands on the receipt tray.
 2. **Sweep.** Keep the scanner open and sweep across a stack. Codes are de-duplicated within the session, so you can't double-add by accident. Tapping **+1** on a tray line records a genuine second copy.
-3. **One item with no barcode → automatic picture (on-device text + artwork matching).** Hold up the item and keep it steady:
+3. **One item with no barcode → automatic picture (reading + artwork matching).** Hold up the item and keep it steady:
    - a loose N64 or Game Boy cartridge
    - a VHS sleeve or a bare tape
    - a game box, a disc, a cover
 
-   The phone snaps it by itself (a barcode in view always wins), then identifies it from the picture. It reads the label, uses the cartridge shape for the platform, and compares the artwork against known covers. All of that runs on the iPhone, so it's free and the photo stays on your phone. You don't wait: move to the next item and each one resolves onto the receipt in a few seconds. A box of 10 loose carts takes about a minute.
-4. **Many items → automatic picture of the whole shelf (AI).** Point at a shelf of spines or a floor spread of covers and hold steady. The phone reads every legible spine and cover itself (typically 10–30 per photo), with no cloud AI involved. This is the path for books on shelves and rows of VHS tapes.
+   The phone snaps it by itself (a barcode in view always wins), then identifies it from the picture. It reads the label, uses the cartridge shape for the platform, and compares the artwork against known covers. The phone and the server that hosts your library (today, your own PC) do all of that, so it's free. The server reads the photo in memory and never keeps it. You don't wait: move to the next item and each one resolves onto the receipt in a few seconds. A box of 10 loose carts takes about a minute.
+4. **Many items → automatic picture of the whole shelf (AI).** Point at a shelf of spines or a floor spread of covers and hold steady. The phone reads the printed text and your own server reads the photo with an open model (typically 10–30 items per photo), with no cloud AI involved. This is the path for books on shelves and rows of VHS tapes.
 
 Every result also says whether **you already own it**, so the same scanner answers "do I own this?" at a thrift store. Nothing is added until you tap **Add**.
 
@@ -49,8 +49,8 @@ Barcodes give exact matches down to the edition and format. Single-item pictures
 - **Libraries:** each person can own up to 3 and belong to others. Books, VHS, DVD, Blu-ray, 4K UHD, video games (+ "other")
 - **Sharing:** invite people as **Editor** or **Viewer** by link or short code; each has their own account and iPhone; items show who added them
 - **One scanner, no modes:** barcodes (many per frame, continuous) plus automatic pictures when no barcode is in view, all onto one receipt tray; works offline and resolves when back online
-- **Single-item pictures (on-device text + artwork matching):** loose cartridges, VHS sleeves and tapes, boxes, discs; your photo shown beside the matched artwork; "use my photo" as the cover
-- **Shelf pictures (on-device):** shelves, stacks, floor spreads; results stream in as cards; tap one to see **that item boxed on your photo** so you can find it on the shelf
+- **Single-item pictures (reading + artwork matching):** loose cartridges, VHS sleeves and tapes, boxes, discs; your photo shown beside the matched artwork; "use my photo" as the cover
+- **Shelf pictures:** shelves, stacks, floor spreads; results stream in as cards; tap one to see **that item boxed on your photo** so you can find it on the shelf
 - **Import from Photos:** run shelf pictures you already took through the same pipeline
 - **Review and commit:** matched / ambiguous (pick from top 3) / not found (search manually); bulk set location and status
 - **Ownership on every result** ("You own this: Shelf B"), so the scanner doubles as "do I own this?" at the thrift store, loose carts included

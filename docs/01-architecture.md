@@ -163,7 +163,7 @@ sequenceDiagram
   participant API as API
   participant P as Providers
   U->>App: Hold steady on a shelf
-  App->>App: Auto-snap → on-device model streams 17 items (title, creator, kind)
+  App->>App: Auto-snap → Vision text, split into 17 items
   App->>App: Vision text boxes → each item's exact box on the photo
   App->>API: POST /scan-sessions/{id}/identify (text only, no photo)
   loop each item
@@ -171,6 +171,9 @@ sequenceDiagram
     API->>P: Open Library / IGDB / TMDB search (cached)
     API--)App: SSE candidate.updated → card
   end
+  App->>API: POST …/snaps/{snapId}:read-shelf (the photo, where a reader is set up)
+  API->>API: Open model reads it in memory, then the photo is dropped
+  API--)App: SSE → the server's rows
   U->>App: Tap a card → photo with that spine boxed (drawn on the phone)
 ```
 
@@ -183,9 +186,11 @@ sequenceDiagram
   participant API as API
   participant P as Providers
   U->>App: Hold up a loose N64 cart
-  App->>App: Auto-snap → model reads "Super Mario 64", platform N64 (cart shape), loose cart
+  App->>App: Auto-snap → Vision reads the printed text
   App->>App: Feature print vs your confirmed items (no match yet)
-  App->>API: POST /identify { title, platform: N64, completeness: cartOnly }
+  App->>API: POST /identify (text only)
+  App->>API: POST …/snaps/{snapId}:read-shelf (the photo, where a reader is set up)
+  API->>API: Open model reads "Super Mario 64", N64, loose cart
   API->>P: IGDB "Super Mario 64" (cached)
   API->>API: Score (cartridge profile) → Matched
   API--)App: SSE → "SUPER MARIO 64 · N64 · READY"
