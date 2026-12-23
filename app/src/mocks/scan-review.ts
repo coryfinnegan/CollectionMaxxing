@@ -10,7 +10,7 @@ import type { CommitBody } from '@/features/review/plan';
 import { localDateString } from '@/lib/dates';
 import { MOCK_LIBRARY_ID, newMockId } from './data';
 import { itemsState, type MockItem } from './items';
-import { scanMock, type MockSession } from './scan';
+import { candidateNotFound, conflict, scanMock, sessionClosed, sessionNotFound, type MockSession } from './scan';
 
 export const mockPlatforms: PlatformDto[] = [
   { id: 'e0000000-0000-4000-8000-000000000001', name: 'Nintendo 64', shortName: 'N64', manufacturer: 'Nintendo' },
@@ -141,7 +141,9 @@ export const handlers = [
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
     const session = scanMock.sessions.get(String(params.id));
     const candidate = session?.candidates.find((c) => c.id === params.cid);
-    if (!session || !candidate) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
+    if (!candidate) return candidateNotFound();
+    if (session.status !== 'open') return sessionClosed();
     const body = (await request.json()) as { decision?: CandidateDto['decision'] | null; releaseId?: string | null; copies?: number | null; format?: ReleaseDto['format'] | null; platform?: string | null; edition?: string | null };
     if (body.releaseId) {
       const chosen = alternativesOf(candidate).find((r) => r.id === body.releaseId);
@@ -151,7 +153,6 @@ export const handlers = [
     }
     if (body.decision) candidate.decision = body.decision;
     if (body.copies) candidate.copies = body.copies;
-    if (session.status !== 'open') return problem(409, 'This scan was already finished.');
     if (body.format !== undefined || body.platform !== undefined || body.edition !== undefined) {
       const before = candidate.edits;
       const edits = {
@@ -179,7 +180,9 @@ export const handlers = [
     const candidateId = parts[parts.length - 1]?.replace(':search', '');
     const session = scanMock.sessions.get(String(sessionId));
     const candidate = session?.candidates.find((c) => c.id === candidateId);
-    if (!session || !candidate) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
+    if (!candidate) return candidateNotFound();
+    if (session.status !== 'open') return sessionClosed();
     const body = (await request.json()) as { text?: string | null; contextWorkIds?: string[] | null };
     const text = (body.text ?? '').trim().toLowerCase();
     if (!text) return problem(400, 'Type a title to search for.');
@@ -193,7 +196,7 @@ export const handlers = [
   http.post('*/api/v1/scan-sessions/:id/commit', async ({ params, request }) => {
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
     const session = scanMock.sessions.get(String(params.id));
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
     const key = request.headers.get('Idempotency-Key');
     const text = await request.text();
     const body = text ? (JSON.parse(text) as CommitBody) : null;
@@ -205,7 +208,8 @@ export const handlers = [
       reviewMock.failNextCommit = false;
       return problem(500, 'Something went wrong.');
     }
-    if (session.status !== 'open') return problem(409, 'This scan was already finished.');
+    if (session.status === 'committed') return conflict('scan.already_committed', 'This scan session was already added to the library.');
+    if (session.status !== 'open') return sessionClosed();
     const accepted = session.candidates.filter((c) => c.decision === 'accepted' && !c.createdItemId);
     if (accepted.length === 0) return problem(422, 'Nothing is ready to add.');
 
@@ -245,18 +249,18 @@ export const handlers = [
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
     const parts = new URL(request.url).pathname.split('/');
     const session = scanMock.sessions.get(String(parts[parts.indexOf('scan-sessions') + 1]));
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
     const key = request.headers.get('Idempotency-Key');
     reviewMock.undos.push({ sessionId: session.id, key });
     if (!key) return problem(400, 'An Idempotency-Key header is required.');
     const replay = reviewMock.undoReplays.get(`${session.id}:${key}`);
-    if (replay && session.status === 'open') return HttpResponse.json(replay);
+    if (replay) return HttpResponse.json(replay);
     if (reviewMock.failNextUndo) {
       const status = reviewMock.failNextUndo;
       reviewMock.failNextUndo = null;
       return problem(status, status === 409 ? 'It is too late to undo this.' : 'Something went wrong.');
     }
-    if (session.status !== 'committed') return problem(409, 'This scan was not added to the library.');
+    if (session.status !== 'committed') return conflict('scan.not_committed', "This scan session hasn't been added to the library, so there is nothing to undo.");
 
     // Gone for good: no deletedAt, no Recently deleted. The candidates forget the items and are sent again.
     const made = reviewMock.made.get(session.id) ?? [];
@@ -282,7 +286,7 @@ export const handlers = [
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
     const parts = new URL(request.url).pathname.split('/');
     const session = scanMock.sessions.get(String(parts[parts.indexOf('scan-sessions') + 1]));
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
     const key = request.headers.get('Idempotency-Key');
     const text = await request.text();
     const parsed = text ? (JSON.parse(text) as { candidateId?: string | null } | null) : null;
@@ -296,7 +300,7 @@ export const handlers = [
       reviewMock.failNextAutoUndo = null;
       return problem(status, status === 409 ? 'It changed since, so it stays in your library.' : 'Nothing to undo.');
     }
-    if (session.status !== 'open') return problem(409, 'This scan was already finished.');
+    if (session.status !== 'open') return sessionClosed();
     const standing = session.candidates.filter((x) => x.createdItemId);
     const target = candidateId ? standing.find((x) => x.id === candidateId) : [...standing].sort((a, b) => b.seq - a.seq)[0];
     if (!target?.createdItemId) return problem(404, 'Nothing to undo.');
@@ -334,8 +338,9 @@ export const handlers = [
 
   http.delete('*/api/v1/scan-sessions/:id', ({ params }) => {
     const session = scanMock.sessions.get(String(params.id));
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
+    if (session.status === 'committed') return conflict('scan.already_committed', 'This scan session was already added to the library.');
     session.status = 'abandoned';
     return new HttpResponse(null, { status: 204 });
   }),
@@ -345,8 +350,9 @@ export const handlers = [
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
     const session = scanMock.sessions.get(String(params.id));
     const candidate = session?.candidates.find((c) => c.id === params.cid);
-    if (!session || !candidate) return problem(404, 'Not found');
-    if (session.status !== 'open') return problem(409, 'This scan was already finished.');
+    if (!session) return sessionNotFound();
+    if (!candidate) return candidateNotFound();
+    if (session.status !== 'open') return sessionClosed();
     if (candidate.decision === 'accepted' || candidate.createdItemId) return problem(409, 'That item is already on its way into the library.');
     const form = (await request.formData().catch(() => null)) as unknown as { get(name: string): unknown } | null;
     const file = form?.get('file');
@@ -364,8 +370,9 @@ export const handlers = [
     const session = scanMock.sessions.get(String(params.id));
     const body = (await request.json()) as { candidateId?: string | null; cropAssetId?: string | null };
     const candidate = session?.candidates.find((c) => c.id === body.candidateId);
-    if (!session || !candidate) return problem(404, 'Not found');
-    if (session.status !== 'open') return problem(409, 'This scan was already finished.');
+    if (!session) return sessionNotFound();
+    if (!candidate) return candidateNotFound();
+    if (session.status !== 'open') return sessionClosed();
     if (candidate.decision === 'accepted' || candidate.createdItemId) return problem(409, 'That item is already on its way into the library.');
     const kept = keptOf(session);
     if (kept.some((p) => p.candidateId === candidate.id && p.resolvedAt === null)) return problem(409, 'That row was already kept as unverified.');

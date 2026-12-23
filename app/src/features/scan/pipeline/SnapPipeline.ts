@@ -17,6 +17,7 @@ import { discardPicture, discardPicturesOf, trackPicture } from '../pictureFiles
 import { isSingleItemShot, type ShotKind } from '../shotkind/shotKind';
 import { announce, flushDeps } from '../session/sessionApi';
 import { flushDiscardOutbox, getDiscardOutbox } from '../session/discards';
+import { isSessionClosed, letGoIfFinished } from '../session/finished';
 import type { TrayStore } from '../tray/trayStore';
 import type { ReadItem, ReadOptions, SnapReading, Still } from '../recognition/types';
 import { compareArtwork, type ArtDeps, type ItemPicture } from './artStep';
@@ -385,6 +386,7 @@ export class SnapPipeline {
       if (!next) return;
       if (this.barcodeInView() && !next.boundCandidateId) return; // held until the barcode is out of view; a bound cover is deliberate
       let identifying = false;
+      let sessionId: string | null = null; // the scan this send is for
       try {
         await this.findLocalMatches(next);
         if (this.stopped) return;
@@ -396,9 +398,17 @@ export class SnapPipeline {
           await this.drop(snap.snapId);
           continue;
         }
-        let sessionId = tray.getState().sessionId;
+        sessionId = tray.getState().sessionId;
+        if (!sessionId && snap.boundCandidateId) {
+          // It was taken for a row of a scan that is over. A new scan has no such row, so none is made for it (#964).
+          refused.push(CANNOT_SEND);
+          await this.drop(snap.snapId);
+          continue;
+        }
         if (!sessionId) {
-          sessionId = await api.createSession(this.deps.libraryId, this.sessionBody());
+          const made = await api.createSession(this.deps.libraryId, this.sessionBody());
+          // A scan can have taken the tray meanwhile (Undo, or one coming back): it is not replaced, the picture goes into it.
+          sessionId = tray.getState().sessionId ?? made;
           tray.getState().setSessionId(sessionId);
         }
         identifying = true;
@@ -433,6 +443,13 @@ export class SnapPipeline {
           if (!tray.getState().online) tray.getState().setOnline(true);
           continue;
         }
+        if (identifying && sessionId && isSessionClosed(error)) {
+          // The server finished the scan and the phone had not heard (#964): the picture goes to a new one.
+          if (!(await letGoIfFinished(error, sessionId, { tray, libraryId: this.deps.libraryId }))) return; // nobody can say yet: it waits
+          tray.getState().setOnline(true);
+          if (resets++ > 0) return;
+          continue;
+        }
         if (error instanceof ApiError && status === 429) {
           // Too many requests (docs/04): keep the snap, wait as long as the server said, then send it again unchanged.
           const wait = Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, error.retryAfterMs ?? DEFAULT_WAIT_MS));
@@ -453,8 +470,8 @@ export class SnapPipeline {
         }
         if (outcome.resetSession) {
           // The scan session is gone. Its rows still hold the snapIds of what was sent to it, so every snap still waiting is
-          // sent to the new session under a new id.
-          tray.getState().setSessionId(null);
+          // sent to the new session under a new id. A scan that took the tray meanwhile is not the one that is gone.
+          if (sessionId) tray.getState().dropSession(sessionId);
           tray.getState().setOnline(true);
           for (const waiting of store.getState().snaps) {
             if (waiting.libraryId === this.deps.libraryId && waiting.phase === 'read' && !waiting.sent)

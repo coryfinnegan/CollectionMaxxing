@@ -5,7 +5,7 @@
 import { HttpResponse, http } from 'msw';
 import type { CandidateDto } from '@/api/generated/models';
 import { identifyMock } from './identify';
-import { scanMock } from './scan';
+import { scanMock, sessionClosed, sessionNotFound } from './scan';
 
 const MAX_BYTES = 4 * 1024 * 1024;
 
@@ -77,7 +77,8 @@ export const handlers = [
     const refusal = shelfMock.refusals.shift();
     if (refusal) return problem(refusal.status, 'Refused.', refusal.code, refusal.retryAfter);
     const session = scanMock.sessions.get(sessionId);
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
+    if (session.status !== 'open') return sessionClosed();
     if (identifyMock.answerSessions.get(snapId) !== sessionId) return problem(404, 'Not found'); // identify has not answered for it
     if (!file) return problem(400, 'Send the picture as a multipart part named "file".');
     if (file.type !== 'image/jpeg') return problem(415, 'Only JPEG pictures are accepted.');

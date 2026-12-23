@@ -3,6 +3,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from 'zustand';
+import { addedLine } from '@/features/review/plan';
 import { useGetMe } from '@/api/generated/account/account';
 import type { CreateScanSessionRequest, LibraryRole } from '@/api/generated/models';
 import { invalidateLibraryItems } from '@/features/item/useItem';
@@ -18,9 +19,12 @@ import { getTrayStore } from '../tray/storage';
 import { flushTray, type TrayStore } from '../tray/trayStore';
 import { lineStatus } from '../tray/tray';
 import { useAutoCommitUndoStore } from './autoCommitUndo';
+import { addedCount, holdScan, isFinished, isHeld, letGoOfScan } from './finished';
+import { watchReopen } from './reopened';
 import { enterScanner, flushDeps, followSession, isScannerOpen, loadSessionSnapshot, mergeSnapshotIntoCards, resumeCursor } from './sessionApi';
 import { flushDiscardOutbox, getDiscardOutbox } from './discards';
 import { seedFromSnapshot } from './sessionCounters';
+import { useShownLibrary } from './shownLibrary';
 import type { StoreApi } from 'zustand/vanilla';
 
 export type SessionTuning = { retryMs?: number; pollMs?: number; resendMs?: number; flashMs?: number; noticeMs?: number };
@@ -70,6 +74,7 @@ export function useScanSession({
   // An answer for a library's session that lands after the person switched to another library (or discarded the scan) is not
   // drawn into the cards the other library shows.
   useEffect(() => enterScanner(store), [store]);
+  useShownLibrary();
   const deps = useMemo(
     () =>
       flushDeps(
@@ -158,6 +163,11 @@ export function useScanSession({
     return () => clearInterval(timer);
   }, [store, deps, resendMs]);
 
+  const latestDeps = useRef(deps);
+  useEffect(() => {
+    latestDeps.current = deps;
+  });
+
   // Follow the session: queued discards from before the app was killed land first, then load what is there
   // (a resumed session), then stream updates. Discarded and rejected candidates never merge back into cards.
   useEffect(() => {
@@ -166,16 +176,31 @@ export function useScanSession({
     let follower: { close(): void } | undefined;
     void (async () => {
       let cursor: string | undefined;
-      await flushDiscardOutbox({ libraryId }).catch(() => 0);
-      if (cancelled) return;
+      // Kept until the snapshot says what became of it, so that what was added can be said.
+      const release = holdScan(sessionId);
+      const untouched = watchReopen(sessionId);
       try {
+        await flushDiscardOutbox({ libraryId }).catch(() => 0);
+        if (cancelled) return;
         const snapshot = await loadSessionSnapshot(sessionId);
         if (cancelled) return; // another library's scanner is open now: its cards are not this session's
+        release();
+        // Finished on the server, and the answer that said so never arrived (#964). Review decides while it is finding out itself.
+        if (isFinished(snapshot.status) && !isHeld(sessionId) && untouched()) {
+          const returned = store.getState().returned === sessionId;
+          letGoOfScan(store, sessionId, libraryId);
+          const added = addedCount(snapshot.candidates);
+          if (snapshot.status === 'committed' && !returned && added > 0) setNotice(addedLine(added, 0));
+          void flushTray(store, latestDeps.current);
+          return;
+        }
         mergeSnapshotIntoCards(snapshot.candidates, sessionId);
         seedFromSnapshot(sessionId, snapshot);
         cursor = resumeCursor(snapshot.candidates);
       } catch {
         // The stream below will catch up; a failed snapshot is not fatal.
+      } finally {
+        release();
       }
       if (!cancelled) follower = followSession(sessionId, cursor, tuningRef.current, () => !cancelled);
     })();
@@ -183,7 +208,7 @@ export function useScanSession({
       cancelled = true;
       follower?.close();
     };
-  }, [libraryId, sessionId]);
+  }, [libraryId, sessionId, store]);
 
   // The "Nice scan!" flash goes away by itself.
   useEffect(() => {

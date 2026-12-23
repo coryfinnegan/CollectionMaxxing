@@ -14,6 +14,7 @@ import { useCardsStore, type CardEvent } from '../cards/cardsStore';
 import type { FlushDeps } from '../tray/trayStore';
 import { isDiscarded, pruneDiscarded, withoutDiscarded } from './discards';
 import { useAutoCommitUndoStore } from './autoCommitUndo';
+import { isSessionGone, letGoIfFinished, letGoOnClosed } from './finished';
 import { seedFromSnapshot, seedSessionCounters } from './sessionCounters';
 import { recordDecision } from './rowDecisions';
 
@@ -96,10 +97,11 @@ export function flushDeps(
       if (!isCurrent(sessionId)) return;
       announce(useCardsStore.getState().merge(response.data.candidates, { sessionId }), sessionId);
     },
+    letGo: (tray, sessionId, error) => letGoIfFinished(error, sessionId, { tray, libraryId }),
     classify(error) {
       if (!(error instanceof ApiError)) return { offline: true }; // fetch itself failed: no connection
       if (error.status >= 500) return { offline: true };
-      return { offline: false, message: friendlyError(error), resetSession: error.status === 404 };
+      return { offline: false, message: friendlyError(error), resetSession: isSessionGone(error) };
     },
   };
 }
@@ -204,7 +206,7 @@ export function followSession(
 /** + Add: accept just this candidate. It is created when the batch is committed at Review. */
 export async function acceptCandidate(sessionId: string, candidate: CandidateDto): Promise<void> {
   const answered = recordDecision(candidate.id);
-  const response = await decideCandidate(sessionId, candidate.id, { decision: 'accepted' }).finally(answered);
+  const response = await decideCandidate(sessionId, candidate.id, { decision: 'accepted' }).finally(answered).catch(letGoOnClosed(sessionId));
   if (response.status !== 200) throw new ApiError(response.status, {});
   useCardsStore.getState().merge([response.data], { sessionId });
 }
