@@ -167,8 +167,11 @@ public static class VerifyCoverArtwork
 
         private sealed record Attempt(StoredAlternative Alternative, CoverComparison? Comparison, string? Failure);
 
-        /// <summary>Where an alternative's cover comes from: a provider download, a stored blob, or nowhere.</summary>
-        private sealed record CoverSource(string? FetchUrl, string? BlobPath, string? Missing);
+        /// <summary>
+        /// Where an alternative's cover comes from: a provider download, a stored blob (with the address it was
+        /// downloaded from, when it has one), or nowhere.
+        /// </summary>
+        private sealed record CoverSource(string? FetchUrl, string? BlobPath, string? Missing, string? SourceUrl = null);
 
         private async Task<List<Attempt>> CompareAllAsync(
             CoverQuad? quad, byte[] capture, List<StoredAlternative> releases, CancellationToken cancellationToken)
@@ -186,8 +189,9 @@ public static class VerifyCoverArtwork
         }
 
         /// <summary>
-        /// Where the alternative's cover lives: a provider cover by its URL, a catalogue release's by release id (its
-        /// <c>/media</c> URL is for serving, not fetching), or nowhere.
+        /// Where the alternative's cover lives: a provider cover by its URL, a catalogue release's stored one by release
+        /// id (its <c>/media</c> URL is for serving, not fetching), else the provider address saved on the release — the
+        /// one the answer shows for a release whose cover was never stored (#961) — or nowhere.
         /// </summary>
         private async Task<CoverSource> ResolveSourceAsync(StoredAlternative alternative, CancellationToken cancellationToken)
         {
@@ -196,11 +200,21 @@ public static class VerifyCoverArtwork
                 return new CoverSource(alternative.CoverUrl, null, null);
             }
 
-            var assetId = await db.Releases.Where(r => r.Id == alternative.ReleaseId).Select(r => r.CoverAssetId).SingleOrDefaultAsync(cancellationToken);
-            var blobPath = assetId is null
+            var release = await db.Releases.Where(r => r.Id == alternative.ReleaseId)
+                .Select(r => new { r.CoverAssetId, r.ProviderPayloadsJson })
+                .SingleOrDefaultAsync(cancellationToken);
+            var asset = release?.CoverAssetId is not { } assetId
                 ? null
-                : await db.Assets.Where(a => a.Id == assetId).Select(a => a.BlobPath).SingleOrDefaultAsync(cancellationToken);
-            return blobPath is null ? new CoverSource(null, null, CoverVerification.NoCover) : new CoverSource(null, blobPath, null);
+                : await db.Assets.Where(a => a.Id == assetId).Select(a => new { a.BlobPath, a.SourceUrl }).SingleOrDefaultAsync(cancellationToken);
+            if (asset?.BlobPath is { } blobPath)
+            {
+                return new CoverSource(null, blobPath, null, asset.SourceUrl);
+            }
+
+            var saved = CoverOutcome.CoverUrlOf(release?.ProviderPayloadsJson);
+            return IsAbsoluteHttp(saved)
+                ? new CoverSource(saved, null, null)
+                : new CoverSource(null, null, CoverVerification.NoCover);
         }
 
         private async Task<Attempt> AttemptAsync(
@@ -232,8 +246,7 @@ public static class VerifyCoverArtwork
         }
 
         /// <summary>
-        /// The cover bytes from a resolved source. Blobs are server-written and were size-bounded when stored, so they
-        /// are read whole.
+        /// The cover bytes from a resolved source. A provider's "not available" notice is no cover, however it arrived.
         /// </summary>
         private async Task<(byte[]? Bytes, string? Failure)> CoverBytesAsync(CoverSource source, CancellationToken cancellationToken)
         {
@@ -242,14 +255,42 @@ public static class VerifyCoverArtwork
                 return (null, source.Missing);
             }
 
-            if (source.FetchUrl is not null)
+            var (bytes, failure) = source.FetchUrl is not null
+                ? await DownloadAsync(source.FetchUrl, cancellationToken)
+                : await StoredAsync(source, cancellationToken);
+            return bytes is not null && ComparisonCover.IsPlaceholder(bytes) ? (null, CoverVerification.NoCover) : (bytes, failure);
+        }
+
+        /// <summary>
+        /// The picture at the address, or the larger one the host has of it (#961). Both are asked for at once, so the
+        /// larger adds no waiting, and it is taken only when it holds up against the stored address's own picture.
+        /// </summary>
+        private async Task<(byte[]? Bytes, string? Failure)> DownloadAsync(string url, CancellationToken cancellationToken)
+        {
+            var larger = ComparisonCover.AddressFor(url);
+            var asStored = covers.FetchAsync(url, cancellationToken);
+            var asLarger = larger == url ? asStored : covers.FetchAsync(larger, cancellationToken);
+            await Task.WhenAll(asStored, asLarger);
+
+            var stored = await asStored;
+            if (stored.Cover is null)
             {
-                var fetched = await covers.FetchAsync(source.FetchUrl, cancellationToken);
-                return fetched.Cover is null
-                    ? (null, fetched.FailureReason ?? CoverFailure.FetchFailed)
-                    : (fetched.Cover.Bytes.ToArray(), null);
+                return (null, stored.FailureReason ?? CoverFailure.FetchFailed);
             }
 
+            var big = (await asLarger).Cover;
+            return big is not null && ComparisonCover.IsBetter(stored.Cover.Bytes.Span, big.Bytes.Span)
+                ? (big.Bytes.ToArray(), null)
+                : (stored.Cover.Bytes.ToArray(), null);
+        }
+
+        /// <summary>
+        /// The stored file, read whole: blobs are server-written and were size-bounded when stored. One saved from a
+        /// small address is too narrow to compare, so the larger picture from its source is used where that holds up.
+        /// The file itself is left as it is.
+        /// </summary>
+        private async Task<(byte[]? Bytes, string? Failure)> StoredAsync(CoverSource source, CancellationToken cancellationToken)
+        {
             await using var stream = await coverStore.OpenReadAsync(source.BlobPath!, cancellationToken);
             if (stream is null)
             {
@@ -258,7 +299,18 @@ public static class VerifyCoverArtwork
 
             using var buffer = new MemoryStream();
             await stream.CopyToAsync(buffer, cancellationToken);
-            return (buffer.ToArray(), null);
+            var file = buffer.ToArray();
+
+            if (source.SourceUrl is { } origin
+                && ComparisonCover.SizeOf(file) is { Width: < CoverVerification.MinCoverWidth }
+                && ComparisonCover.AddressFor(origin) is var larger && larger != origin
+                && (await covers.FetchAsync(larger, cancellationToken)).Cover is { } big
+                && ComparisonCover.IsBetter(file, big.Bytes.Span))
+            {
+                return (big.Bytes.ToArray(), null);
+            }
+
+            return (file, null);
         }
 
         private static bool IsAbsoluteHttp(string? url) =>

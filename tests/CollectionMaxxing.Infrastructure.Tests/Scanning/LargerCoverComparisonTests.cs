@@ -1,0 +1,162 @@
+using CollectionMaxxing.Application.Catalog;
+using CollectionMaxxing.Application.Scanning.Artwork;
+using CollectionMaxxing.Domain.Catalog.Matching;
+using CollectionMaxxing.Domain.Libraries;
+using CollectionMaxxing.Domain.Scanning;
+using CollectionMaxxing.Infrastructure.Catalog;
+using CollectionMaxxing.Infrastructure.Providers;
+using CollectionMaxxing.Infrastructure.Providers.Fetching;
+using CollectionMaxxing.Infrastructure.Scanning;
+using CollectionMaxxing.TestSupport;
+using Microsoft.Extensions.Options;
+using OpenCvSharp;
+using WireMock.RequestBuilders;
+using WireMock.ResponseBuilders;
+using WireMock.Server;
+
+namespace CollectionMaxxing.Infrastructure.Tests.Scanning;
+
+/// <summary>
+/// A close call between covers IGDB serves at 264 px (#961), with the real fetcher, the real SIFT comparison and a
+/// loopback fake in the picture host's place: the 528 px picture settles it, and without it nothing is picked.
+/// </summary>
+public class LargerCoverComparisonTests(PostgresFixture db) : DatabaseTest(db)
+{
+    private const string Host = "https://images.igdb.com";
+
+    private readonly WireMockServer _pictures = Providers.LoopbackWireMock.Start();
+
+    public override ValueTask DisposeAsync()
+    {
+        _pictures.Dispose();
+        GC.SuppressFinalize(this);
+        return base.DisposeAsync();
+    }
+
+    /// <summary>The real guarded fetcher, with the picture host's origin swapped for the fake's.</summary>
+    private sealed class FakedHost(HttpCoverFetcher inner, string origin) : ICoverFetcher
+    {
+        public Task<CoverFetchResult> FetchAsync(string url, CancellationToken cancellationToken) =>
+            inner.FetchAsync(url.Replace(Host, origin, StringComparison.Ordinal), cancellationToken);
+    }
+
+    private sealed class NoBlobs : ICoverStore
+    {
+        public Task<Stream?> OpenReadAsync(string blobPath, CancellationToken cancellationToken) => Task.FromResult<Stream?>(null);
+    }
+
+    private sealed class Scoring : IOptionsMonitor<ScoringOptions>
+    {
+        public ScoringOptions CurrentValue { get; } = new();
+
+        public ScoringOptions Get(string? name) => CurrentValue;
+
+        public IDisposable? OnChange(Action<ScoringOptions, string?> listener) => null;
+    }
+
+    private Uri Named => new(_pictures.Url!);
+
+    private static string Address(string size, string id) => $"{Host}/igdb/image/upload/{size}/{id}.jpg";
+
+    private static byte[] JpegOf(Mat art, int width)
+    {
+        using var sized = new Mat();
+        Cv2.Resize(art, sized, new Size(width, width * art.Rows / art.Cols), 0, 0, InterpolationFlags.Area);
+        Cv2.ImEncode(".jpg", sized, out var bytes, new ImageEncodingParam(ImwriteFlags.JpegQuality, 90));
+        return bytes;
+    }
+
+    private void Serve(string size, string id, byte[] picture) =>
+        _pictures.Given(Request.Create().WithPath($"/igdb/image/upload/{size}/{id}.jpg").UsingGet())
+            .RespondWith(Response.Create().WithStatusCode(200).WithHeader("Content-Type", "image/jpeg").WithBody(picture));
+
+    private async Task<(Guid? Pick, string? Error, Guid Matching)> VerifyAsync()
+    {
+        var library = await TestData.CreateLibraryAsync(Db);
+        var (sessionId, candidateId) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+        var (matching, other) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+        var now = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+        string Entry(Guid release, string id) =>
+            $$"""{"releaseId":"{{release}}","title":"Suddenly You","format":"other","year":2001,"score":0.78125,"creators":[],"coverUrl":"{{Address("t_cover_big", id)}}","alreadyOwnedCount":0}""";
+        await using (var seed = Db.CreateContext())
+        {
+            seed.ScanSessions.Add(new ScanSession { Id = sessionId, LibraryId = library.Id, UserId = library.ViewerId, Status = ScanSessionStatus.Open, CreatedAt = now });
+            seed.ScanCandidates.Add(new ScanCandidate
+            {
+                Id = candidateId,
+                LibraryId = library.Id,
+                SessionId = sessionId,
+                Seq = 1,
+                Source = CandidateSource.PictureText,
+                ShotKind = ShotKind.SingleCover,
+                Resolution = CandidateResolution.Ambiguous,
+                AlternativesJson = $"[{Entry(other, "co2003")},{Entry(matching, "co2001")}]",
+                TraceJson = """{"steps":[],"ownedAt":[],"needsArt":true}""",
+                CreatedAt = now,
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        using var art = CoverFixtures.Edition2001();
+        var corners = CoverFixtures.GentleCorners();
+        var quad = new CoverQuad(Point(corners.TopLeft), Point(corners.TopRight), Point(corners.BottomRight), Point(corners.BottomLeft));
+        var loopback = new FetchPolicy { AllowHost = host => host == Named.Host, AllowHttp = true, AddressAllowed = _ => true };
+        using var fetcher = new HttpCoverFetcher(loopback);
+        var acting = library.ActingAs(LibraryRole.Viewer);
+        await using var context = Db.CreateContext(acting);
+        var handler = new VerifyCoverArtwork.Handler(
+            context, acting, new PostgresSessionLock(context), new FakedHost(fetcher, _pictures.Url!), new NoBlobs(),
+            new SiftCoverVerifier(new Scoring()), new Scoring());
+
+        var result = await handler.HandleAsync(
+            new VerifyCoverArtwork.Command(sessionId, candidateId, CoverFixtures.CaptureOf(art, corners), quad), TestContext.Current.CancellationToken);
+
+        return (result.IsSuccess ? result.Value.CoverPick?.ReleaseId : null, result.Error?.Code, matching);
+    }
+
+    private static CoverPoint Point(Point2f corner) => new(corner.X / CoverFixtures.CaptureWidth, corner.Y / CoverFixtures.CaptureHeight);
+
+    private void ServeSmall()
+    {
+        using var art2001 = CoverFixtures.Edition2001();
+        using var art2003 = CoverFixtures.Edition2003();
+        Serve("t_cover_big", "co2001", JpegOf(art2001, 264));
+        Serve("t_cover_big", "co2003", JpegOf(art2003, 264));
+    }
+
+    [Fact]
+    public async Task The_larger_pictures_settle_a_call_the_stored_addresses_cannot()
+    {
+        ServeSmall();
+        using var art2001 = CoverFixtures.Edition2001();
+        using var art2003 = CoverFixtures.Edition2003();
+        Serve("t_cover_big_2x", "co2001", JpegOf(art2001, 528));
+        Serve("t_cover_big_2x", "co2003", JpegOf(art2003, 528));
+
+        var (pick, error, matching) = await VerifyAsync();
+
+        error.ShouldBeNull();
+        pick.ShouldBe(matching);
+    }
+
+    [Fact]
+    public async Task A_larger_address_that_redirects_off_the_allow_list_is_not_followed()
+    {
+        ServeSmall();
+        using var art2001 = CoverFixtures.Edition2001();
+        Serve("elsewhere", "co2001", JpegOf(art2001, 528));
+        // The same fake under a name the policy refuses.
+        var elsewhere = $"http://{(Named.Host == "localhost" ? "127.0.0.1" : "localhost")}:{Named.Port}";
+        foreach (var id in new[] { "co2001", "co2003" })
+        {
+            _pictures.Given(Request.Create().WithPath($"/igdb/image/upload/t_cover_big_2x/{id}.jpg").UsingGet())
+                .RespondWith(Response.Create().WithStatusCode(302).WithHeader("Location", $"{elsewhere}/igdb/image/upload/elsewhere/co2001.jpg"));
+        }
+
+        var (pick, error, _) = await VerifyAsync();
+
+        pick.ShouldBeNull();
+        error.ShouldBe("scan.cover_no_covers");
+        _pictures.LogEntries.ShouldNotContain(e => e.RequestMessage!.Path.Contains("elsewhere", StringComparison.Ordinal));
+    }
+}
