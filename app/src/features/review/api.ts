@@ -22,6 +22,7 @@ import { useCardsStore } from '@/features/scan/cards/cardsStore';
 import { dropCandidateLocally, dropPictureItemLocally, flushDiscardOutbox, getDiscardOutbox, pruneDiscarded, withoutDiscarded } from '@/features/scan/session/discards';
 import { loadSessionSnapshot, mergeSnapshotIntoCards } from '@/features/scan/session/sessionApi';
 import { seedFromSnapshot } from '@/features/scan/session/sessionCounters';
+import { deciding } from '@/features/scan/session/rowDecisions';
 import type { TrayStore } from '@/features/scan/tray/trayStore';
 import { localDateString } from '@/lib/dates';
 import { ApiError } from '@/lib/http';
@@ -31,9 +32,11 @@ import { skippedCandidates } from './skipped';
 const keep = (candidate: CandidateDto) => useCardsStore.getState().merge([candidate], { announce: false });
 
 export async function patchCandidate(sessionId: string, candidateId: string, body: DecideCandidateRequest): Promise<CandidateDto> {
+  const decided = deciding(sessionId, candidateId);
   const response = await decideCandidate(sessionId, candidateId, body);
   if (response.status !== 200) throw new ApiError(response.status, {});
   keep(response.data);
+  await decided(response.data);
   return response.data;
 }
 
@@ -43,9 +46,11 @@ export async function searchCandidate(
   text: string,
   contextWorkIds?: string[],
 ): Promise<CandidateDto> {
+  const decided = deciding(sessionId, candidateId);
   const response = await searchForCandidate(sessionId, candidateId, { text, contextWorkIds });
   if (response.status !== 200) throw new ApiError(response.status, {});
   keep(response.data);
+  await decided(response.data);
   return response.data;
 }
 

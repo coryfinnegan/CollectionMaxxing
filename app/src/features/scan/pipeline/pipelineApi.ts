@@ -5,6 +5,9 @@ import type { CandidateDto, CreateScanSessionRequest, IdentifyRequest } from '@/
 import { ApiError } from '@/lib/http';
 import { createSessionOnce } from '../session/sessionApi';
 
+/** Whether the server refused with this problem code. */
+export const codeIs = (error: ApiError, code: string) => error.problem.code === code || (error.problem.type?.endsWith(code) ?? false);
+
 export interface ArtDistance {
   releaseId: string;
   distance: number;
@@ -40,7 +43,8 @@ export const restPipelineApi: PipelineApi = {
       return response.data;
     } catch (error) {
       // 409: the person decided it, or it is not a close call any more. The card stays as it is; this is not an error.
-      if (error instanceof ApiError && error.status === 409) return undefined;
+      // A hidden row (`scan.art_not_needed`) goes up: nothing more is to be done for it, verifying included.
+      if (error instanceof ApiError && error.status === 409 && !codeIs(error, 'scan.art_not_needed')) return undefined;
       throw error;
     }
   },

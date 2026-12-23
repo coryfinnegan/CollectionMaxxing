@@ -9,7 +9,9 @@ import { invalidateLibraryItems } from '@/features/item/useItem';
 import { useCardsStore } from '@/features/scan/cards/cardsStore';
 import { getPipelineStore } from '@/features/scan/pipeline/pipelineStore';
 import { syncLibrary } from '@/features/offline/sync';
-import { flushDiscardOutbox } from '@/features/scan/session/discards';
+import { flushDiscardOutbox, withoutDiscarded } from '@/features/scan/session/discards';
+import { watchDecisions } from '@/features/scan/session/rowDecisions';
+import { loadSessionSnapshot, mergeSnapshotIntoCards } from '@/features/scan/session/sessionApi';
 import { loadSessionMemory, resolveReviewDefaults } from '@/features/scan/session/sessionContext';
 import { useLibraryRole } from '@/features/scan/session/useScanSession';
 import { getTrayStore } from '@/features/scan/tray/storage';
@@ -88,8 +90,10 @@ export function useReview({
   const skippedList = useMemo(() => {
     const known = new Set(skipped.map((c) => c.id));
     const kept = new Set(rescued.map((c) => c.id));
-    return skippedRows([...skipped, ...skippedCandidates(Object.values(serverSkipped)).filter((c) => !known.has(c.id) && !kept.has(c.id))]);
-  }, [skipped, serverSkipped, rescued]);
+    const carded = new Set(list.map((c) => c.id)); // a row that is a card again is not skipped any more
+    const rows = [...skipped, ...skippedCandidates(Object.values(serverSkipped)).filter((c) => !known.has(c.id) && !kept.has(c.id))];
+    return skippedRows(rows.filter((c) => !carded.has(c.id)));
+  }, [skipped, serverSkipped, rescued, list]);
   const groups = useMemo(() => groupCandidates(list), [list]);
   // Photos with no card yet: a cover whose card is held, and a photo nothing was read on, however long the server takes. Adding
   // closes the scan without the ones being read, and those not sent yet go into the next scan, so it takes a second, deliberate
@@ -139,6 +143,32 @@ export function useReview({
       alive = false;
     };
   }, [sessionId, libraryId]);
+
+  // A decision or a search on a picture row can make the server choose that photo's card again (#941). The decision answers with
+  // one row, and the scanner that follows the events is not under Review on every path, so the rest is fetched here.
+  const [serverGone, setServerGone] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (!sessionId) return;
+    let alive = true;
+    const stop = watchDecisions((decidedIn, candidateId) => {
+      const scan = store.getState().sessionId;
+      const shown = Object.keys(useCardsStore.getState().byId);
+      return async (row) => {
+        if (decidedIn !== sessionId || inFlight.current || !row.source?.startsWith('picture')) return;
+        const snapshot = await loadSessionSnapshot(sessionId).catch(() => null); // offline: the next load shows it
+        // Added or discarded meanwhile: its rows must not come back into the cards.
+        if (!snapshot || !alive || store.getState().sessionId !== scan) return;
+        mergeSnapshotIntoCards(snapshot.candidates.filter((c) => c.id !== candidateId));
+        const skippedNow = useCardsStore.getState().skipped;
+        setServerGone((gone) => new Set([...gone, ...shown.filter((id) => id !== candidateId && skippedNow[id])]));
+        setSkipped(skippedCandidates(withoutDiscarded(snapshot.candidates)));
+      };
+    });
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, [sessionId, store]);
 
   useEffect(() => {
     if (!toast) return;
@@ -451,6 +481,8 @@ export function useReview({
     setStatus: (status: ReviewStatus) => update({ status }),
     override,
     skipped: skippedList,
+    /** Rows a decision's answer made the server skip: the walk passes over them. */
+    serverGone,
     accept,
     reverse,
     walk,

@@ -18,6 +18,7 @@ import { withoutDiscarded } from '../session/discards';
 import { announce } from '../session/sessionApi';
 import { isSingleItemShot } from '../shotkind/shotKind';
 import { MAX_VERIFY_BYTES, type CoverVerifyDeps } from './coverVerify';
+import { codeIs } from './pipelineApi';
 import type { LostKind, PicSnap } from './pipelineStore';
 import type { PipelineDeps } from './SnapPipeline';
 
@@ -62,8 +63,6 @@ export interface ShelfUploadDeps extends CoverVerifyDeps {
 }
 
 type Outcome = 'done' | 'gave_up' | 'retry_later' | 'wait' | 'reader_off' | 'aborted';
-
-const codeIs = (error: ApiError, code: string) => error.problem.code === code || (error.problem.type?.endsWith(code) ?? false);
 
 /** A cover snap: one item, not a shot for one Review row (the server takes none of those). */
 export const isCoverSnap = (snap: Pick<PicSnap, 'shotKind' | 'boundCandidateId'>) => isSingleItemShot(snap.shotKind) && !snap.boundCandidateId;

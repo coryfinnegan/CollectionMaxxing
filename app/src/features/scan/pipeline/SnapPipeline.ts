@@ -23,6 +23,7 @@ import { compareArtwork, type ArtDeps, type ItemPicture } from './artStep';
 import { coverCaptureOf, verifyCoverPhoto, type CoverVerifyDeps } from './coverVerify';
 import { identifyRequestOf, picItemOf } from './payload';
 import type { PipelineApi } from './pipelineApi';
+import { codeIs } from './pipelineApi';
 import { sharedShelfUpgrades, type ShelfUpgrades, type ShelfUploadDeps } from './shelfUpgrade';
 import type { PicItem, PicSnap, PipelineStore } from './pipelineStore';
 import type { SnapStore } from './snapStore';
@@ -650,8 +651,9 @@ export class SnapPipeline {
           announce(useCardsStore.getState().merge([updated]));
           current = useCardsStore.getState().byId[candidateId] ?? updated;
         }
-      } catch {
-        // leave the card as it was: Pick one
+      } catch (error) {
+        // The server has hidden this row and wants nothing compared for it. Anything else leaves the card as it was: Pick one.
+        if (error instanceof ApiError && codeIs(error, 'scan.art_not_needed')) return;
       }
     }
     // #438 stage 2: still an ambiguous close call the server wants verified — the on-device comparison
