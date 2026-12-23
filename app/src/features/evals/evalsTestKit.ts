@@ -1,4 +1,4 @@
-// Test pieces shared by the eval runner and screen tests: the real selector and its tiers over a fake vision engine,
+// Test pieces shared by the eval runner and screen tests: the real Vision text engine over a fake vision module,
 // a fake file system that records every download and delete, a config store whose server answer the test can change,
 // a fake app state to send the app to the background and back, and an outbox in memory that survives a relaunch.
 import { evalApi } from './api';
@@ -6,7 +6,7 @@ import { createEvalRunner, DownloadError, type AppStateSource, type EvalRunner }
 import { RecognitionConfigStore } from '@/features/scan/recognition/config';
 import { DEFAULT_RECOGNITION_CONFIG, type RecognitionConfig } from '@/features/scan/recognition/defaults';
 import { EngineSelector } from '@/features/scan/recognition/EngineSelector';
-import { failedRead, line, modelItem, okRead, RecordingVision, testIds, type Scene } from '@/features/scan/recognition/fakes';
+import { line, modelItem, okRead, RecordingVision, testIds, type Scene } from '@/features/scan/recognition/fakes';
 import type { RecognizeTextOptions, TextLine } from '@/native/cm-vision';
 import type { Resizer } from '@/features/scan/autosnap/snapPhoto';
 import { setPictureFiles, trackPicture } from '@/features/scan/pictureFiles';
@@ -17,7 +17,7 @@ export const uriOf = (id: string) => `file:///cache/cm-evals/${id}.jpg`;
 /** Where a test resizer that scales a golden photo puts the scaled picture. The kit has a scene for it too. */
 export const scaledUriOf = (id: string) => uriOf(id).replace('.jpg', '-scaled.jpg');
 
-/** What the fake vision engine sees for a golden photo: two items by the model, two lines of text for Vision, and the same two items extracted from that text. */
+/** What the fake vision module sees for a golden photo: two lines of text (and items for the model, which the runner never asks). */
 export const sceneFor = (id: string, overrides: Partial<Scene> = {}): Scene => ({
   read: okRead([modelItem(`Title of ${id}`, `Title of ${id}`, 0), modelItem(`Other of ${id}`, `Other of ${id}`, 1)]),
   extract: okRead([modelItem(`Title of ${id}`, `Title of ${id}`, 0), modelItem(`Other of ${id}`, `Other of ${id}`, 1)]),
@@ -27,7 +27,7 @@ export const sceneFor = (id: string, overrides: Partial<Scene> = {}): Scene => (
 
 export interface KitOptions {
   photos?: number;
-  /** Puts every photo in the single set, where the model reads too; by default the first half are shelves, which only Vision reads. */
+  /** Puts every photo in the single set; by default the first half are shelves. */
   singles?: boolean;
   /** The app's TestFlight build number; none for web. */
   buildNumber?: string;
@@ -43,16 +43,14 @@ export interface KitOptions {
   size?: { width: number; height: number };
   /** Replaces the resizer, which keeps the picture as it is (the scanner's own scales to 2576 px, which the tests that care ask for). */
   resize?: Resizer;
-  /** Makes the selector (the Apple model side) throw instead of reading. */
-  selectorThrows?: boolean;
-  /** Called each time the fake vision engine is asked to read, to pause or stop in the middle of a run. */
+  /** Called each time the runner asks the engine to read a photo, to pause or stop in the middle of a run. */
   onRead?: (uri: string) => void | Promise<void>;
   /**
    * Answers a text read before the fake vision engine does: return the lines for a request shape of its own, or undefined to let the engine replay the
    * scene's (which says each line's pass). Throw to fail the read. Called for every text read, so it can also move a fake clock.
    */
   text?: (imageUri: string, options: RecognizeTextOptions | undefined) => TextLine[] | undefined;
-  /** Wraps the runner's Vision pipeline engine (its own row), to fail it or move a fake clock; the selector's inner pipeline is left as it is. */
+  /** Wraps the runner's Vision text engine, to fail it, answer for it or move a fake clock. */
   pipeline?: (real: EngineSelector['tiers']['pipeline']) => EngineSelector['tiers']['pipeline'];
   /** The runner's clock; the real one when left out. */
   now?: () => number;
@@ -78,11 +76,6 @@ export function makeKit(options: KitOptions = {}) {
     /** Every picture a text read and a rectangle search were asked for, in order: which picture each tier really read. */
     readonly textCalls: { imageUri: string; options?: RecognizeTextOptions }[] = [];
     readonly rectangleCalls: string[] = [];
-
-    override async readItems(...args: Parameters<RecordingVision['readItems']>) {
-      await options.onRead?.(args[0]);
-      return super.readItems(...args);
-    }
 
     override async recognizeText(...args: Parameters<RecordingVision['recognizeText']>) {
       this.textCalls.push({ imageUri: args[0], options: args[1] });
@@ -166,6 +159,28 @@ export function makeKit(options: KitOptions = {}) {
   const sleeps: number[] = [];
   const created: EvalRunner[] = [];
 
+  const real = realSelector.tiers.pipeline;
+  const wrapped = options.pipeline ? options.pipeline(real) : real;
+  /** Every picture the runner asked the engine to read, in order. */
+  const reads: { imageUri: string; shotKind?: string }[] = [];
+  let running = 0;
+  let mostAtOnce = 0;
+  const pipeline: typeof real = {
+    name: wrapped.name,
+    isAvailable: () => wrapped.isAvailable(),
+    async read(still, onItem, readOptions) {
+      reads.push({ imageUri: still.uri, shotKind: readOptions?.shotKind });
+      running += 1;
+      mostAtOnce = Math.max(mostAtOnce, running);
+      try {
+        await options.onRead?.(still.uri);
+        return await wrapped.read(still, onItem, readOptions);
+      } finally {
+        running -= 1;
+      }
+    },
+  };
+
   const build = (): EvalRunner => {
     const runner = createEvalRunner({
       api: {
@@ -178,15 +193,8 @@ export function makeKit(options: KitOptions = {}) {
       files,
       resize: options.resize ?? keepAsIs,
       now: options.now,
-      selector: options.selectorThrows
-        ? {
-            read: async () => {
-              throw new Error('the reader broke');
-            },
-          }
-        : realSelector,
-      // as on the phone (device.ts): the pipeline is the selector's own
-      pipeline: options.pipeline ? options.pipeline(realSelector.tiers.pipeline) : realSelector.tiers.pipeline,
+      // as on the phone (device.ts): the pipeline is the scanner's own
+      pipeline,
       config: store,
       vision,
       device: { model: 'iPhone16,1', appVersion: '1.2.3' },
@@ -215,6 +223,8 @@ export function makeKit(options: KitOptions = {}) {
   return {
     runner,
     vision,
+    reads,
+    mostReadsAtOnce: () => mostAtOnce,
     store,
     ids,
     deleted,
@@ -232,4 +242,3 @@ export function makeKit(options: KitOptions = {}) {
   };
 }
 
-export { failedRead };

@@ -1,6 +1,6 @@
-// The on-phone eval runner (EVAL-1b). It reads the PC's golden photos one at a time as the scanner would: a single cover through the Apple
-// model (the scanner's own selector) and the Vision text engine, a shelf through the Vision text engine alone. It sends each
-// photo's readings to the PC the moment they are read. It does no scoring and no
+// The on-phone eval runner (EVAL-1b). It reads the PC's golden photos one at a time with the Vision text engine, the only reading the
+// phone makes of a shelf or a single cover (the PC reads the pictures itself). It sends each photo's reading to the PC the moment it
+// is made. It does no scoring and no
 // grounding: the PC does, in the background. The run lives on the PC, not here: it is opened there, the PC says which photos it already has, and the
 // phone only ever reads the ones it does not. So a run survives the phone leaving the app, the app being killed, and the PC restarting.
 // It never touches the library: the only requests are the eval routes and the config fetch, and a photo file is deleted the moment it has been read.
@@ -10,8 +10,8 @@ import { prepareSnapPhoto, type Resizer } from '@/features/scan/autosnap/snapPho
 import { discardPicture, trackPicture } from '@/features/scan/pictureFiles';
 import type { RecognitionSettings } from '@/features/scan/recognition/defaults';
 import { sentBoxOf } from '@/features/scan/recognition/mapping';
-import { type EngineName, type OcrReading, type ReadItem, type ReadOptions, type RecognitionEngine, type SnapReading, type Still } from '@/features/scan/recognition/types';
-import { isSingleItemShot, type ShotKind } from '@/features/scan/shotkind/shotKind';
+import { type OcrReading, type ReadItem, type ReadOptions, type RecognitionEngine, type Still } from '@/features/scan/recognition/types';
+import type { ShotKind } from '@/features/scan/shotkind/shotKind';
 import type { KeyValueStore } from '@/features/scan/tray/trayStore';
 import type { RecognizeTextOptions, TextLine, TextRequestDescription, ThermalState } from '@/native/cm-vision';
 import { RUN_GONE_CODES, type EvalApi } from './api';
@@ -26,7 +26,6 @@ import { EvalOutbox, type PendingPhoto } from './outbox';
  * - `finishing`: asking the PC to score. `scoring`: it is scoring; the gate summary shows when it is ready. `done`.
  */
 export type EvalPhase = 'checking' | 'idle' | 'resumable' | 'starting' | 'running' | 'paused' | 'waiting' | 'finishing' | 'scoring' | 'done' | 'error';
-export type EvalStep = 'apple' | 'vision';
 
 export interface EvalState {
   phase: EvalPhase;
@@ -36,7 +35,6 @@ export interface EvalState {
   photosDone: number;
   /** The photo being read, 1-based; 0 before the first. */
   current: number;
-  step: EvalStep | null;
   /** When this stretch of reading began (Start or Continue). */
   startedAt: number | null;
   /** When it stopped reading. */
@@ -80,9 +78,7 @@ export interface EvalRunnerDeps {
    * 0.85), so the eval reads the picture the scanner reads and not the camera original. Left out, the scanner's real one (expo-image-manipulator) is used.
    */
   resize?: Resizer;
-  /** The scanner's own selector: the Apple model, then the tiers below it when the model gives no reading. */
-  selector: { read(still: Still, onItem: (item: ReadItem) => void, options?: ReadOptions): Promise<SnapReading> };
-  /** The Vision text engine on its own, forced. */
+  /** The Vision text engine. */
   pipeline: RecognitionEngine;
   config: { refresh(): Promise<unknown>; current(): RecognitionSettings };
   vision: {
@@ -131,7 +127,6 @@ const initial = (): EvalState => ({
   total: 0,
   photosDone: 0,
   current: 0,
-  step: null,
   startedAt: null,
   endedAt: null,
   thermal: undefined,
@@ -154,14 +149,7 @@ const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
 /** What the scanner's framing would call a golden photo of this set; a set the runner doesn't know stays unclassified, like a snap stored before classification. */
 const shotKindOf = (set: string): ShotKind | undefined => (set === 'single' ? 'single_cover' : set === 'shelf' ? 'shelf_segment' : undefined);
 
-const FELL_BACK = { unavailable: 'unavailable', declined: 'declined', timeout: 'timeout', contextExceeded: 'context' } as const;
-
-const ENGINES: readonly { engine: EngineName; step: EvalStep }[] = [
-  { engine: 'apple_model', step: 'apple' },
-  { engine: 'vision_pipeline', step: 'vision' },
-];
-
-const toItem = (item: ReadItem, engine: EngineName, segmentId: string): EvalReadItem => {
+const toItem = (item: ReadItem, segmentId: string): EvalReadItem => {
   const box = sentBoxOf(item);
   return {
     localId: item.localId,
@@ -173,7 +161,7 @@ const toItem = (item: ReadItem, engine: EngineName, segmentId: string): EvalRead
     kind: item.kind,
     format: item.format,
     platform: item.platform,
-    resolvedBy: engine === 'vision_pipeline' ? 'vision_text' : 'model',
+    resolvedBy: 'vision_text',
     segmentId,
     // Where the read sits and the game code it printed, as the scanner sends them: the PC groups reads by place and looks the code up.
     ...(box ? { box } : {}),
@@ -587,11 +575,11 @@ export class EvalRunner {
     };
     if (status.state === 'done') {
       this.outbox.clear();
-      this.set({ ...base, phase: 'done', summary: status.summary ?? undefined, step: null, current: 0 });
+      this.set({ ...base, phase: 'done', summary: status.summary ?? undefined, current: 0 });
     } else if (status.state === 'finishing') {
-      this.set({ ...base, phase: 'scoring', step: null, current: 0 });
+      this.set({ ...base, phase: 'scoring', current: 0 });
     } else {
-      this.set({ ...base, phase: whenOpen, step: null, current: 0, summary: undefined });
+      this.set({ ...base, phase: whenOpen, current: 0, summary: undefined });
     }
   }
 
@@ -619,7 +607,7 @@ export class EvalRunner {
       await this.readPhoto(photo);
       await this.deliverPending();
     }
-    this.set({ step: null, endedAt: this.now() });
+    this.set({ endedAt: this.now() });
     await this.finish();
   }
 
@@ -637,16 +625,14 @@ export class EvalRunner {
   }
 
   /**
-   * Reads one photo with the engines the scanner would use on it and keeps its readings to send. If the app went to the background while it was being read, nothing is
+   * Reads one photo as the phone reads it for the scanner and keeps its reading to send. If the app went to the background while it was being read, nothing is
    * kept: a read that was cut short must never be recorded as an engine error or a timeout, so the photo is read again from the start.
    */
   private async readPhoto(photo: EvalRunPhoto): Promise<void> {
     const epoch = this.epoch;
     const index = (this.run?.photos ?? []).findIndex((p) => p.id === photo.id);
     const shotKind = shotKindOf(photo.set);
-    // The model reads only what the scanner asks it to: a single item. A shelf has a Vision row alone.
-    const engines = ENGINES.filter(({ engine }) => engine !== 'apple_model' || isSingleItemShot(shotKind));
-    this.set({ current: index + 1, step: engines[0].step });
+    this.set({ current: index + 1 });
     let uri: string;
     try {
       // A PC that is not answering is waited for, as a send is; only a final answer about this photo (it is not there) skips it. The owner's stop
@@ -674,21 +660,16 @@ export class EvalRunner {
       return;
     }
     try {
-      const results: EvalPhotoResult[] = [];
-      for (const { engine, step } of engines) {
-        if (this.stopRequested) return;
-        if (!(await this.checkpoint())) return;
-        if (this.epoch !== epoch) return;
-        this.set({ step });
-        results.push(await this.readWith(engine, photo.id, still, shotKind));
-        if (this.epoch !== epoch) return;
-      }
-      // The probes come last, outside every row's timing, on every photo. The scanner's own read is already done and recorded.
+      if (this.stopRequested) return;
+      if (!(await this.checkpoint())) return;
+      if (this.epoch !== epoch) return;
+      const result = await this.read(photo.id, still, shotKind);
+      if (this.epoch !== epoch) return;
+      // The probes come last, outside the row's timing, on every photo. The scanner's own read is already done and recorded.
       const probes = await this.probe(still, epoch);
       if (this.epoch !== epoch) return;
-      const vision = results.find((r) => r.engine === 'vision_pipeline');
-      if (vision && probes.length > 0) vision.ocrProbes = probes;
-      this.keep({ photoId: photo.id, results });
+      if (probes.length > 0) result.ocrProbes = probes;
+      this.keep({ photoId: photo.id, results: [result] });
     } finally {
       await discardPicture(still.uri);
     }
@@ -712,14 +693,10 @@ export class EvalRunner {
     }
   }
 
-  private async readWith(
-    engine: EngineName,
-    photoId: string,
-    still: Still,
-    shotKind?: ShotKind,
-  ): Promise<EvalPhotoResult> {
+  private async read(photoId: string, still: Still, shotKind?: ShotKind): Promise<EvalPhotoResult> {
+    const engine = 'vision_pipeline';
     const started = this.now();
-    // Every engine is told what the scanner's framing would have told it, so a single is read as a cover and a shelf as a shelf.
+    // The engine is told what the scanner's framing would have told it, so a single is read as a cover and a shelf as a shelf.
     const options: ReadOptions = shotKind ? { shotKind } : {};
     const segmentId = this.newId();
     const capturedAt = new Date(started).toISOString();
@@ -729,36 +706,20 @@ export class EvalRunner {
     };
     let result: EvalPhotoResult;
     try {
-      const reading =
-        engine === 'apple_model'
-          ? await this.deps.selector.read(still, onItem, options)
-          : await this.deps.pipeline.read(still, onItem, options);
-      const modelFailed = engine === 'apple_model' && reading.engine !== 'apple_model';
-      const reason = reading.fellBackFrom;
-      result = modelFailed
-        ? {
-            photoId,
-            engine,
-            outcome: reason === 'declined' ? 'refused' : reason === 'timeout' ? 'timeout' : 'error',
-            fellBackFrom: FELL_BACK[reason ?? 'unavailable'],
-            items: [], // what a fallback tier read is the Vision row's to report
-            unreadableCount: 0,
-          }
-        : {
-            photoId,
-            engine,
-            outcome: 'ok',
-            items: reading.items.map((i) => toItem(i, engine, segmentId)),
-            unreadableCount: reading.unreadableCount,
-            firstItemMs,
-            // The model ran out of time but kept the items it had finished: the row stays ok (its items score), and the PC counts it as a timeout.
-            ...(reading.timedOut && engine !== 'vision_pipeline' ? { timedOut: true } : {}),
-            ...(engine === 'vision_pipeline' ? ocrRecord(reading.ocr) : {}),
-            // What the cover cue saw on a single cover (rects found and why each was left out, the format it gave, whether it was in time): the PC shows it beside the miss.
-            ...(reading.coverCue ? { coverCue: reading.coverCue } : {}),
-            // The kind the shelf's own print said it is a shelf of: the PC grounds the photo's kindless reads with it, as /identify does.
-            ...(reading.printKind ? { printKind: reading.printKind } : {}),
-          };
+      const reading = await this.deps.pipeline.read(still, onItem, options);
+      result = {
+        photoId,
+        engine,
+        outcome: 'ok',
+        items: reading.items.map((i) => toItem(i, segmentId)),
+        unreadableCount: reading.unreadableCount,
+        firstItemMs,
+        ...ocrRecord(reading.ocr),
+        // What the cover cue saw on a single cover (rects found and why each was left out, the format it gave, whether it was in time): the PC shows it beside the miss.
+        ...(reading.coverCue ? { coverCue: reading.coverCue } : {}),
+        // The kind the shelf's own print said it is a shelf of: the PC grounds the photo's kindless reads with it, as /identify does.
+        ...(reading.printKind ? { printKind: reading.printKind } : {}),
+      };
     } catch {
       result = { photoId, engine, outcome: 'error', items: [], unreadableCount: 0 };
     }
