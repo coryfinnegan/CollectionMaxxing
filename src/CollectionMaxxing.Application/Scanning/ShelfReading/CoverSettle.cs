@@ -8,7 +8,7 @@ namespace CollectionMaxxing.Application.Scanning.ShelfReading;
 
 /// <summary>
 /// Puts <see cref="CoverCard.Pick"/> onto a cover snap's rows: a row that is no card gets the server's skip, and one that is a card again has
-/// it taken back exactly as it was. A row the person acted on is never written. The caller holds the session's lock and saves.
+/// it taken back exactly as it was. The rule itself never writes a row the person acted on. The caller holds the session's lock and saves.
 /// </summary>
 internal static class CoverSettle
 {
@@ -18,6 +18,9 @@ internal static class CoverSettle
     private const string SearchStep = "search";
 
     private const string SkippedOutcome = "skipped";
+
+    /// <summary>The trace step that says a person decided something about the row, where its state alone would not (a take-back, one copy again).</summary>
+    internal const string PersonStep = "cover_person";
 
     /// <summary>The cards, the phone rows this call skipped, and whether a card may still be added by itself.</summary>
     internal sealed record Outcome(List<ScanCandidate> Cards, List<ScanCandidate> NewlySkipped, bool MayAdd);
@@ -40,6 +43,83 @@ internal static class CoverSettle
             .ToListAsync(cancellationToken);
     }
 
+    /// <summary>The cover shot a row is one of the reads of (the one it was made in), or null when it is not a cover's.</summary>
+    internal static async Task<Guid?> ShotOfAsync(IAppDbContext db, Guid sessionId, Guid candidateId, CancellationToken cancellationToken)
+    {
+        var row = await db.ScanCandidates.AsNoTracking()
+            .Where(c => c.SessionId == sessionId && c.Id == candidateId && c.Source != CandidateSource.Barcode)
+            .Select(c => new { c.SnapId, c.IdempotencyKey })
+            .FirstOrDefaultAsync(cancellationToken);
+        var snapId = row?.IdempotencyKey is { Length: > 37 } key && key.StartsWith("snap:", StringComparison.Ordinal)
+            && Guid.TryParseExact(key.AsSpan(5, 32), "N", out var made)
+                ? made
+                : row?.SnapId;
+        if (snapId is null)
+        {
+            return null;
+        }
+
+        var shot = await db.ScanSnaps.AsNoTracking().Where(s => s.Id == snapId && s.SessionId == sessionId)
+            .Select(s => s.ShotKind).FirstOrDefaultAsync(cancellationToken);
+        return IsCover(shot) ? snapId : null;
+    }
+
+    /// <summary>That shot, once the server has read it: from then on the rule says which of its rows show.</summary>
+    internal static async Task<ScanSnap?> ReadShotAsync(IAppDbContext db, Guid sessionId, Guid? snapId, CancellationToken cancellationToken) =>
+        snapId is null
+            ? null
+            : await db.ScanSnaps.FirstOrDefaultAsync(
+                s => s.Id == snapId && s.SessionId == sessionId && s.ServerReadAt != null, cancellationToken);
+
+    /// <summary>
+    /// Called before a person's change is written onto a row the rule skipped: the skip is taken back, so the change lands on the row as it
+    /// was read. A default the server had accepted is not brought back with it.
+    /// </summary>
+    internal static void TakeForThePerson(ScanCandidate row)
+    {
+        if (IsHidden(row))
+        {
+            Reveal(row);
+            LeaveUnticked(row);
+        }
+    }
+
+    /// <summary>Remembers that a person decided something about this row, so the rule keeps it as theirs.</summary>
+    internal static void MarkKept(ScanCandidate row)
+    {
+        var trace = CandidateJson.ReadTrace(row.TraceJson);
+        row.TraceJson = CandidateJson.Serialize(trace with
+        {
+            Steps = [.. trace.Steps.Where(step => step.Provider != PersonStep), new TraceStep(PersonStep, "kept", 0)],
+        });
+    }
+
+    /// <summary>
+    /// Runs the rule again after a person's decision, over the rows as the decision left them. It adds nothing, and a row it brings back is
+    /// not accepted: a commit adds every accepted row, whether or not the person has seen it.
+    /// </summary>
+    internal static async Task AfterPersonAsync(IAppDbContext db, ScanSnap snap, CancellationToken cancellationToken)
+    {
+        var rows = await RowsAsync(db, snap, cancellationToken);
+        var hidden = rows.Where(IsHidden).ToList();
+        var verdict = Apply(db, snap, rows);
+        foreach (var row in verdict.Cards.Where(hidden.Contains))
+        {
+            LeaveUnticked(row);
+        }
+    }
+
+    /// <summary>A default accept becomes undecided, and is marked so: an undecided match would otherwise read as one the person took back.</summary>
+    private static void LeaveUnticked(ScanCandidate row)
+    {
+        var trace = CandidateJson.ReadTrace(row.TraceJson);
+        if (row.Decision == CandidateDecision.Accepted && trace.AutoDecision == CandidateDecision.Accepted)
+        {
+            row.Decision = CandidateDecision.Undecided;
+            row.TraceJson = CandidateJson.Serialize(trace with { AutoDecision = CandidateDecision.Undecided });
+        }
+    }
+
     /// <summary>Takes back every skip of this class that nobody has touched, so the passes and the resolver see the rows as the reading left them.</summary>
     internal static void RevealAll(IEnumerable<ScanCandidate> rows)
     {
@@ -50,9 +130,9 @@ internal static class CoverSettle
     }
 
     /// <summary>Picks the cards among <paramref name="rows"/> (<see cref="RowsAsync"/>) and writes that onto them.</summary>
-    internal static Outcome Apply(IAppDbContext db, ScanSnap snap, List<ScanCandidate> rows, IReadOnlySet<Guid> picked)
+    internal static Outcome Apply(IAppDbContext db, ScanSnap snap, List<ScanCandidate> rows)
     {
-        var read = rows.Select(row => Read(row, snap.Id, picked)).ToList();
+        var read = rows.Select(row => Read(row, snap.Id)).ToList();
         var verdict = CoverCard.Pick(read);
         var cards = new List<ScanCandidate>();
         var skipped = new List<ScanCandidate>();
@@ -82,7 +162,7 @@ internal static class CoverSettle
         return new Outcome(cards, skipped, verdict.MayAdd);
     }
 
-    private static CoverRow Read(ScanCandidate row, Guid snapId, IReadOnlySet<Guid> picked)
+    private static CoverRow Read(ScanCandidate row, Guid snapId)
     {
         var server = row.Source == CandidateSource.PictureServerModel;
         var (facts, profile) = StoredRead.From(row);
@@ -93,11 +173,12 @@ internal static class CoverSettle
             CandidateResolution.Error => CoverLookup.GaveUp,
             _ => best is null ? CoverLookup.Nothing : CoverLookup.Named,
         };
-        var hand = HandOf(row, snapId, picked);
+        var hand = HandOf(row, snapId);
         return new CoverRow(
             server,
             lookup,
             best is null ? null : PcShelfUpgrade.ReleaseKey.Of(best.Title, best.Year),
+            Ambiguous: row.Resolution == CandidateResolution.Ambiguous,
             Coded: !server && facts.ProductCode is not null,
             Hand: hand,
             Aside: hand == CoverHand.Untouched && !IsHidden(row) && ShelfSnapSettle.SkippedByTheReading(row),
@@ -110,7 +191,7 @@ internal static class CoverSettle
     /// What a person did with a row. A rejection with no server default beside it is theirs; so is every mark a person leaves by keeping a row:
     /// accepting it, picking another release, searching, editing, copies, adding it, putting a skipped row back, or moving it to another shot.
     /// </summary>
-    private static CoverHand HandOf(ScanCandidate row, Guid snapId, IReadOnlySet<Guid> picked)
+    private static CoverHand HandOf(ScanCandidate row, Guid snapId)
     {
         var trace = CandidateJson.ReadTrace(row.TraceJson);
         if (row.Decision == CandidateDecision.Rejected && trace.AutoDecision != CandidateDecision.Rejected)
@@ -120,24 +201,24 @@ internal static class CoverSettle
 
         var first = CandidateJson.ReadAlternatives(row.AlternativesJson) is { Count: > 0 } alternatives ? alternatives[0].ReleaseId : (Guid?)null;
         var kept = row.SnapId != snapId
-            || picked.Contains(row.Id)
+            || row.RawCode is not null // a barcode the person bound to it: a picture row has a code no other way
             || row.UserEdited
             || row.Copies != 1
             || row.CreatedItemId is not null
             || row.AutoCommittedItemIds is not null
             || row.ProvisionalId is not null
-            || trace.Steps.Any(step => step.Provider == SearchStep)
+            || trace.Steps.Any(step => step.Provider is SearchStep or PersonStep)
             || (row.MatchedReleaseId is not null && row.MatchedReleaseId != first)
             || (row.Decision == CandidateDecision.Accepted && trace.AutoDecision != CandidateDecision.Accepted)
             || (row.Decision == CandidateDecision.Undecided
                 && (trace.Steps.Any(step => step.Outcome == SkippedOutcome)
-                    || (row.Resolution == CandidateResolution.Matched && !StoredRead.IsUnconfirmed(row.InferredJson)
+                    || (row.Resolution == CandidateResolution.Matched && trace.AutoDecision != CandidateDecision.Undecided && !StoredRead.IsUnconfirmed(row.InferredJson)
                         && row.AlreadyOwnedCount == 0 && trace.WishlistItemId is null)));
         return kept ? CoverHand.Kept : CoverHand.Untouched;
     }
 
     /// <summary>Skipped by this class and still as it left it: a person's decision on the row clears the server's default.</summary>
-    private static bool IsHidden(ScanCandidate row)
+    internal static bool IsHidden(ScanCandidate row)
     {
         var trace = CandidateJson.ReadTrace(row.TraceJson);
         return row.Decision == CandidateDecision.Rejected && trace.AutoDecision == CandidateDecision.Rejected

@@ -20,6 +20,9 @@ public class LateCoverRowTests(ApiFixture api) : LateShelfRowTestBase(api)
     private const string Lantern = "Ashen Lantern Row";
     private const string Smudge = "QUIL HRBR";
 
+    /// <summary>The title read whole, as the cover prints it: a sure match, where <see cref="Smudge"/> names the release but cannot settle on it.</summary>
+    private const string Near = "QUILL HARBOR TIDES";
+
     private static readonly ProviderRelease HarborFilm = Film(Harbor, "f-harbor");
     private static readonly ProviderRelease LanternFilm = Film(Lantern, "f-lantern");
 
@@ -78,26 +81,26 @@ public class LateCoverRowTests(ApiFixture api) : LateShelfRowTestBase(api)
     {
         Catalog.Answer(Harbor, HarborFilm, held: true);
         Catalog.Answer(Lantern, LanternFilm);
-        Catalog.Answer(Smudge, HarborFilm, held: true);
-        var (editor, sessionId) = await ReadCoverAsync(Harbor, Read(title: Smudge, kind: "film"), Read(title: Lantern, kind: "film"));
+        Catalog.Answer(Near, HarborFilm, held: true);
+        var (editor, sessionId) = await ReadCoverAsync(Harbor, Read(title: Near, kind: "film"), Read(title: Lantern, kind: "film"));
         using var _ = editor;
 
         // The phone's row answers first, while the server's row is still being looked up.
         var rows = await RowsAsync(sessionId);
         var server = Server(rows).Id;
-        var smudge = ReadAs(rows, Smudge).Id;
+        var near = ReadAs(rows, Near).Id;
         await SetRunAfterAsync(server, "2100-01-01");
-        Catalog.Open(Smudge);
+        Catalog.Open(Near);
         await RunJobsAsync();
         Server(await RowsAsync(sessionId)).Resolution.ShouldBe(CandidateResolution.Pending);
-        ReadAs(await RowsAsync(sessionId), Smudge).Id.ShouldBe(smudge);
+        ReadAs(await RowsAsync(sessionId), Near).Id.ShouldBe(near);
 
         Catalog.Release();
         await SetRunAfterAsync(server, "2000-01-01");
         await RunJobsAsync();
 
         rows = await RowsAsync(sessionId);
-        SkippedBy(ReadAs(rows, Smudge)).ShouldBeNull("it shows the server's release, so it is the card");
+        SkippedBy(ReadAs(rows, Near)).ShouldBeNull("it shows the server's release, so it is the card");
         SkippedBy(ReadAs(rows, Lantern)).ShouldBe("server_read");
         SkippedBy(Server(rows)).ShouldBe("repeat");
     }
@@ -175,7 +178,12 @@ public class LateCoverRowTests(ApiFixture api) : LateShelfRowTestBase(api)
         Catalog.Release();
         await RunJobsAsync();
 
-        Cards(await RowsAsync(sessionId)).ShouldHaveSingleItem();
+        var rows = await RowsAsync(sessionId);
+        SkippedBy(ReadAs(rows, Smudge)).ShouldBe("server_read", "an unsure read does not turn the owned card into an undecided one");
+        var server = Server(rows);
+        SkippedBy(server).ShouldBeNull();
+        server.AlreadyOwnedCount.ShouldBe(1);
+        Cards(rows).ShouldBeEmpty("the one card says the library has it");
     }
 
     [Fact]
@@ -256,15 +264,15 @@ public class LateCoverRowTests(ApiFixture api) : LateShelfRowTestBase(api)
     }
 
     [Theory]
-    [InlineData(Smudge, Lantern, Harbor)]
-    [InlineData(Harbor, Smudge, Lantern)]
-    [InlineData(Lantern, Harbor, Smudge)]
+    [InlineData(Near, Lantern, Harbor)]
+    [InlineData(Harbor, Near, Lantern)]
+    [InlineData(Lantern, Harbor, Near)]
     public async Task The_cards_do_not_depend_on_which_lookup_answers_first(string first, string second, string last)
     {
         Catalog.Answer(Harbor, HarborFilm, held: true);
         Catalog.Answer(Lantern, LanternFilm, held: true);
-        Catalog.Answer(Smudge, HarborFilm, held: true);
-        var (editor, sessionId) = await ReadCoverAsync(Harbor, Read(title: Smudge, kind: "film"), Read(title: Lantern, kind: "film"));
+        Catalog.Answer(Near, HarborFilm, held: true);
+        var (editor, sessionId) = await ReadCoverAsync(Harbor, Read(title: Near, kind: "film"), Read(title: Lantern, kind: "film"));
         using var _ = editor;
 
         // One lookup at a time: only the job of the title just let go is due (a job whose title is still held would give up).
@@ -273,7 +281,7 @@ public class LateCoverRowTests(ApiFixture api) : LateShelfRowTestBase(api)
         {
             [Harbor] = Server(rows).Id,
             [Lantern] = ReadAs(rows, Lantern).Id,
-            [Smudge] = ReadAs(rows, Smudge).Id,
+            [Near] = ReadAs(rows, Near).Id,
         };
         foreach (var id in ids.Values)
         {
@@ -289,7 +297,7 @@ public class LateCoverRowTests(ApiFixture api) : LateShelfRowTestBase(api)
 
         rows = await RowsAsync(sessionId);
         rows.ShouldAllBe(r => r.Resolution != CandidateResolution.Pending);
-        Cards(rows).ShouldHaveSingleItem().VisibleText.ShouldBe(Smudge, "the phone row of the server's release is the card");
+        Cards(rows).ShouldHaveSingleItem().VisibleText.ShouldBe(Near, "the phone row of the server's release is the card");
     }
 
     [Fact]

@@ -114,7 +114,7 @@ public static partial class PcShelfUpgrade
     public static Decision DecideCover(ShelfRead server, IReadOnlyList<ShelfRead> phone)
     {
         static CoverRow Row(ShelfRead read, bool server) => new(
-            server, read.Release is null ? CoverLookup.Nothing : CoverLookup.Named, read.Release, Coded: read.FromCode);
+            server, read.Release is null ? CoverLookup.Nothing : CoverLookup.Named, read.Release, Ambiguous: false, Coded: read.FromCode);
 
         var shown = CoverCard.Pick([.. phone.Select(read => Row(read, server: false)), Row(server, server: true)]).Shown;
         var serverStands = shown[^1];

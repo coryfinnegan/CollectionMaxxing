@@ -1,6 +1,7 @@
 using CollectionMaxxing.Application.Common;
 using CollectionMaxxing.Application.Items;
 using CollectionMaxxing.Application.Scanning.Identify;
+using CollectionMaxxing.Application.Scanning.ShelfReading;
 using CollectionMaxxing.Domain.Catalog.Matching;
 using CollectionMaxxing.Domain.Common;
 using CollectionMaxxing.Domain.Scanning;
@@ -96,6 +97,12 @@ public static class ScoreCandidateArtwork
                 if (candidate.AutoCommittedItemIds is { Length: > 0 })
                 {
                     return ScanningErrors.AutoCommitted;
+                }
+
+                // A row the cover rule skipped is not the card: scoring it would bring it back beside the card.
+                if (CoverSettle.IsHidden(candidate))
+                {
+                    return ArtworkErrors.NotNeeded;
                 }
 
                 var alternatives = CandidateJson.ReadAlternatives(candidate.AlternativesJson);
