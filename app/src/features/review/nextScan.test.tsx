@@ -236,7 +236,7 @@ describe('the next scan, started before Add has finished', () => {
 
     await press('Add 1 item');
 
-    await screen.findByText(/Nothing was added, and your picks are still checked\./);
+    await screen.findByText(/Couldn't confirm the add\./);
     expect(tray().sessionId).toBe(SESSION);
     expect(tray().lines.map((l) => l.code)).toEqual(['111']);
     expect(useCardsStore.getState().byId[alien.id]).toBeDefined();

@@ -47,6 +47,15 @@ const UNDO_COMES_BACK = "Taken out of your library. This scan comes back after t
 /** A new scan has started since the commit, so reopening the old one would lose the new one. The items stay. */
 const UNDO_NEW_SCAN = "Couldn't undo because you've started a new scan. The items stay in your library.";
 
+/** No answer to Add: it may have added them. Sending the same Add again finds out. */
+const ADD_UNCONFIRMED = "Couldn't confirm the add. Tap Add again. Nothing is added twice.";
+
+/** No answer, or a server that fell over: the request may have been carried out. A refusal is an answer. */
+const answerLost = (error: unknown) => !(error instanceof ApiError) || error.status >= 500;
+
+/** The server's own sentence: a 409's title is only "Conflict". */
+const refusal = (error: unknown) => (error instanceof ApiError && error.problem.detail) || friendlyError(error);
+
 /** The longest a card waits for what the server chose after a decision. */
 export const DECISION_WAIT_MS = 3_000;
 
@@ -95,7 +104,9 @@ export function useReview({
   const pristine = useRef(true); // a choice made before the session answers wins over its defaults
   const inFlight = useRef(false);
   const undoing = useRef(false);
-  const attempt = useRef<{ signature: string; key: string } | null>(null);
+  const attempt = useRef<{ signature: string; body: string; key: string } | null>(null);
+  /** The scan of an Add that got no answer: the server may have added it. */
+  const unconfirmed = useRef<string | null>(null);
   const celebrationKey = useRef(0);
   /** The scan of an Add whose outcome is not known: it stays on the phone, so the same Add can be sent again (#964). */
   const unanswered = useRef<(() => void) | null>(null);
@@ -431,6 +442,15 @@ export function useReview({
     const release = holdScan(sessionId);
     const view = shownScan.current;
     const rowsOfThisScan = cardIds(); // at the tap: after a wait the tray and the cards can be another scan's
+    const retrying = unconfirmed.current === sessionId;
+    /** An Add that stops before the commit is sent. After a lost answer, it can no longer be said that nothing was added. */
+    const stopped = (error: unknown, words: string) => {
+      if (retrying && answerLost(error)) unanswered.current = holdScan(sessionId);
+      setCommitError(!retrying ? words : answerLost(error) ? ADD_UNCONFIRMED : refusal(error));
+      inFlight.current = false;
+      setCommitting(false);
+      release();
+    };
     // Only what was listed at the tap is added: a row can arrive during the awaits below, and nobody has seen it.
     const listed = new Set([...list, ...rescued].map((c) => c.id));
     const counted = [...committable(list, draft), ...picked(list, draft), ...rescued]; // the rows the button's number is
@@ -448,10 +468,7 @@ export function useReview({
         await decideForCommit(sessionId, c.id, pick ? { releaseId: pick } : { decision: 'accepted' });
         flushed.push(c.id);
       } catch (error) {
-        setCommitError(`${friendlyError(error)} Nothing was added, and your picks are still checked.`);
-        inFlight.current = false;
-        setCommitting(false);
-        release();
+        stopped(error, `${friendlyError(error)} Nothing was added, and your picks are still checked.`);
         return;
       }
     }
@@ -466,11 +483,8 @@ export function useReview({
         setChecked(c.id, true); // the tap chose this edition: it stays in the commit even when owned
       } catch (error) {
         setRowErrors((e) => ({ ...e, [c.id]: friendlyError(error) }));
-        setCommitError('A pick could not be saved. Nothing was added, and your picks are still checked.');
         setRowBusy((b) => ({ ...b, [c.id]: false }));
-        inFlight.current = false;
-        setCommitting(false);
-        release();
+        stopped(error, 'A pick could not be saved. Nothing was added, and your picks are still checked.');
         return;
       }
       setRowBusy((b) => ({ ...b, [c.id]: false }));
@@ -479,10 +493,15 @@ export function useReview({
     const fresh = reviewable(Object.values(useCardsStore.getState().byId)).filter((c) => listed.has(c.id));
     const chosen = committable(fresh, settled);
     // The key is tied to the exact request: the same key with different options is refused by the server.
-    const signature = `${chosen.map((c) => `${c.id}:${c.copies}`).join(',')}|${JSON.stringify(commitBody(settled, chosen.map((c) => c.id)))}`;
-    if (attempt.current?.signature !== signature) attempt.current = { signature, key: newIdempotencyKey() };
+    const body = JSON.stringify(commitBody(settled, chosen.map((c) => c.id)));
+    const signature = `${chosen.map((c) => `${c.id}:${c.copies}`).join(',')}|${body}`;
+    // After a lost answer a row can have arrived. The server ties the key to the options alone, and only the same key gets the
+    // first answer back.
+    const same = attempt.current?.signature === signature || (retrying && attempt.current?.body === body);
+    if (!attempt.current || !same) attempt.current = { signature, body, key: newIdempotencyKey() };
     try {
       const result = await commitDraft(sessionId, fresh, settled, attempt.current.key);
+      unconfirmed.current = null;
       if (result.created === 0) {
         // Nothing went in, so the scan is still open: it stays. A new key, or the server would repeat this answer.
         attempt.current = null;
@@ -534,8 +553,12 @@ export function useReview({
     } catch (error) {
       // No answer, or a server that fell over: it may have added them. Sending the same Add again finds out.
       // Kept only while the same Add can still be tapped here. Left meanwhile, nothing would ever let it go again.
-      if (shownScan.current === view && (!(error instanceof ApiError) || error.status >= 500)) unanswered.current = holdScan(sessionId);
-      setCommitError(`${friendlyError(error)} Nothing was added, and your picks are still checked.`);
+      const lost = answerLost(error);
+      if (lost) unconfirmed.current = sessionId;
+      if (shownScan.current === view && lost) unanswered.current = holdScan(sessionId);
+      // A scan that was added already, or one an earlier Add may have added, is not said to have added nothing.
+      const addedAlready = error instanceof ApiError && error.problem.code === 'scan.already_committed';
+      setCommitError(lost ? ADD_UNCONFIRMED : addedAlready || retrying ? refusal(error) : `${friendlyError(error)} Nothing was added, and your picks are still checked.`);
     } finally {
       release();
       inFlight.current = false;
