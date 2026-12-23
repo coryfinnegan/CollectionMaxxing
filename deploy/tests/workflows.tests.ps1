@@ -127,6 +127,7 @@ Test-Case 'ci: a pull request that can break the image builds it and runs its co
     Assert-Match $text '(?m)^        run: docker build -f deploy/docker/Dockerfile\.api -t collectionmaxxing-api:pr \.[ \t]*\r?$' 'it builds the api image as the release does, without the web export'
     Assert-Match $text '(?m)^        run: docker run --rm --network none collectionmaxxing-api:pr --self-check-covers[ \t]*\r?$' 'the built image checks itself and its exit code is the verdict'
     Assert-Match $text 'uses:\s*actions/checkout@[0-9a-f]{40}' 'its action is pinned'
+    Assert-Equal 1 @($jobs['backend-image'] | Where-Object { $_ -match '^\s+(- )?if:' }).Count 'no step has a condition that could leave the check out'
     Assert-False ($text -match 'docker push|login-action|--push|permissions:|continue-on-error') 'it pushes nothing, asks for nothing and cannot be ignored'
     $changes = $jobs['changes'] -join "`n"
     Assert-Match $changes 'image:\s*\$\{\{\s*steps\.areas\.outputs\.image\s*\}\}' 'the changes job publishes the answer'

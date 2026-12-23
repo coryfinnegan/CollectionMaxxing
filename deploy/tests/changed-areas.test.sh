@@ -66,7 +66,7 @@ check "areas: blank lines only run everything" "$BOTH" "$(classify '\n\n')"
 
 # ---- the output shape the workflow reads -------------------------------------------------------------------------------
 # ---- the API image is built on a pull request only for what can break it -------------------------------------------------
-for path in deploy/docker/Dockerfile.api deploy/docker/patch-libc6.sh Directory.Packages.props \
+for path in deploy/docker/Dockerfile.api deploy/docker/patch-libc6.sh Directory.Packages.props Directory.Build.props global.json \
   src/CollectionMaxxing.Api/packages.lock.json tests/CollectionMaxxing.Domain.Tests/packages.lock.json \
   src/CollectionMaxxing.Infrastructure/CollectionMaxxing.Infrastructure.csproj \
   src/CollectionMaxxing.Infrastructure/Scanning/SiftCoverVerifier.cs \

@@ -1,8 +1,10 @@
 using CollectionMaxxing.Application.Scanning.Artwork;
+using CollectionMaxxing.Domain.Catalog.Matching;
 using CollectionMaxxing.Infrastructure.Scanning;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace CollectionMaxxing.Infrastructure.Tests.Scanning;
 
@@ -45,6 +47,39 @@ public class CoverSelfCheckTests
 
         passed.ShouldBeTrue(output.ToString());
         output.ToString().ShouldContain("cover comparison self-check passed");
+    }
+
+    private sealed class RecordingVerifier(ICoverVerifier inner) : ICoverVerifier
+    {
+        public List<byte[]> Covers { get; } = [];
+
+        public Task<CoverComparison> CompareAsync(ReadOnlyMemory<byte> capture, ReadOnlyMemory<byte> cover, CoverQuad? quad, CancellationToken ct)
+        {
+            Covers.Add(cover.ToArray());
+            return inner.CompareAsync(capture, cover, quad, ct);
+        }
+    }
+
+    [Fact]
+    public async Task The_self_check_reads_a_cover_in_every_format_the_app_accepts()
+    {
+        using var output = new StringWriter();
+        var verifier = new RecordingVerifier(new SiftCoverVerifier(new DefaultScoring()));
+
+        (await CoverSelfCheck.RunAsync(output, verifier)).ShouldBeTrue(output.ToString());
+
+        verifier.Covers.ShouldContain(cover => cover[0] == 0xFF && cover[1] == 0xD8); // JPEG
+        verifier.Covers.ShouldContain(cover => cover[0] == 0x89 && cover[1] == (byte)'P'); // PNG
+        verifier.Covers.ShouldContain(cover => cover[0] == (byte)'R' && cover[8] == (byte)'W'); // WebP
+    }
+
+    private sealed class DefaultScoring : IOptionsMonitor<ScoringOptions>
+    {
+        public ScoringOptions CurrentValue { get; } = new();
+
+        public ScoringOptions Get(string? name) => CurrentValue;
+
+        public IDisposable? OnChange(Action<ScoringOptions, string?> listener) => null;
     }
 
     [Fact]

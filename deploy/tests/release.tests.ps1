@@ -151,4 +151,12 @@ Test-Case 'release: the built api image compares covers before it is attested, s
     Assert-Match $step[0] "(?m)^        if: matrix\.image == 'api'[ \t]*\r?$" 'only the api image has the switch, and it always runs for it'
     Assert-Match $step[0] '(?m)^        run: docker run --rm --network none "\$IMAGE" --self-check-covers[ \t]*\r?$' 'the image checks itself, with no network, and its exit code is the verdict'
     Assert-False ($step[0] -match 'continue-on-error') 'a failed check fails the leg'
+
+    # A status function would run the later steps whatever the check said: `if: always()` attests a failed image, and
+    # `always() &&` on promote moves :main onto it.
+    $attest = @($text -split '(?m)^      - ' | Where-Object { $_ -match 'attest-build-provenance' })
+    Assert-False ($attest[0] -match '(?m)^        if:') 'attest has no condition of its own, so a failed check skips it'
+    $gates = @($jobs['promote'] | Where-Object { $_ -match '^    if:' } | ForEach-Object { $_.TrimEnd() })
+    Assert-Equal 1 $gates.Count 'promote has one condition'
+    Assert-Equal "    if: needs.ci-gate.outputs.passed == 'true'" $gates[0] 'promote keeps the implicit success() of its needs'
 }

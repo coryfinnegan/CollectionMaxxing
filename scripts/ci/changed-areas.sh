@@ -13,7 +13,7 @@
 # time, never skip a check.
 #
 # `image` is narrower: whether the API image could stop comparing covers (#957), so a pull request builds it and runs its
-# self-check only for the Dockerfile, the packages, the project files and the cover comparison code. No paths, and a path
+# self-check only for the Dockerfile, the packages, the build and SDK settings, the project files and the cover comparison code. No paths, and a path
 # git had to quote, leave it `true`.
 #
 # Used by the `changes` job of .github/workflows/ci.yml; tested by deploy/tests/changed-areas.test.sh.
@@ -38,7 +38,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
     *) all_app=0 ;;
   esac
   case "$path" in
-    deploy/docker/* | Directory.Packages.props | */packages.lock.json | src/*.csproj | \
+    deploy/docker/* | Directory.Packages.props | Directory.Build.props | global.json | */packages.lock.json | src/*.csproj | \
       src/CollectionMaxxing.Infrastructure/Scanning/*Cover* | src/CollectionMaxxing.Application/Scanning/Artwork/Cover* | \
       src/CollectionMaxxing.Domain/Catalog/Matching/ScoringProfiles.cs | src/CollectionMaxxing.Api/Program.cs | \"*)
       image=true
