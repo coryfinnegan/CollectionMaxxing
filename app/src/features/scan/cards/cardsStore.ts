@@ -41,6 +41,18 @@ type CardsState = {
    */
   skipped: Record<string, CandidateDto>;
   /**
+   * Covers the PC is reading (#935), by snap: the ids the phone gave their items. A row for one of them that arrives while its snap is
+   * here waits in `holding` instead of showing, so a wrong card never flashes up and then changes. A row already shown is never hidden.
+   */
+  held: Record<string, readonly string[]>;
+  /** The rows waiting behind `held`, by id. Like a skipped row they have no card: Review, commit and every action read `byId`. */
+  holding: Record<string, CandidateDto>;
+  hold(snapId: string, localIds: readonly string[]): void;
+  /** The wait is over: the snap's rows join the cards. Returns the ones that deserve a haptic now, as `merge` does. */
+  release(snapId: string): { id: string; event: CardEvent }[];
+  /** The scan is over (or the library switched): the snap's waiting rows are forgotten, never shown. */
+  drop(snapId: string): void;
+  /**
    * Moves server-skipped rows out of the cards into `skipped`. A row with no card and not already skipped is ignored unless
    * `needCard` is false (an `identify` answer, which is where a snap's rows first arrive). An older copy never overwrites a newer one.
    */
@@ -66,26 +78,49 @@ export const useCardsStore = create<CardsState>((set, get) => ({
   announced: {},
   local: {},
   skipped: {},
+  held: {},
+  holding: {},
+  hold(snapId, localIds) {
+    set({ held: { ...get().held, [snapId]: localIds } });
+  },
+  release(snapId) {
+    const { [snapId]: ids, ...held } = get().held;
+    if (!ids) return [];
+    const waiting = Object.values(get().holding).filter((c) => ids.includes(c.localId ?? ''));
+    const holding = Object.fromEntries(Object.entries(get().holding).filter(([, c]) => !ids.includes(c.localId ?? '')));
+    set({ held, holding });
+    return get().merge(waiting);
+  },
+  drop(snapId) {
+    const { [snapId]: ids, ...held } = get().held;
+    if (!ids) return;
+    const holding = Object.fromEntries(Object.entries(get().holding).filter(([, c]) => !ids.includes(c.localId ?? '')));
+    set({ held, holding });
+  },
   skip(rows, { needCard = true } = {}) {
     const byId = { ...get().byId };
     const skipped = { ...get().skipped };
+    const holding = { ...get().holding };
     let changed = false;
     for (const row of rows) {
-      const known = byId[row.id] ?? skipped[row.id];
+      const known = byId[row.id] ?? holding[row.id] ?? skipped[row.id];
       if (!known && needCard) continue; // nothing of it is shown: it never was, or the person removed it
       const incomingOrder = changeOrder(row);
       if (known && incomingOrder !== undefined && incomingOrder < (changeOrder(known) ?? 0)) continue; // a replayed older copy
       delete byId[row.id];
+      delete holding[row.id];
       skipped[row.id] = { ...skipped[row.id], ...row };
       changed = true;
     }
-    if (changed) set({ byId, skipped });
+    if (changed) set({ byId, skipped, holding });
   },
   merge(incoming, { announce = true } = {}) {
     const byId = { ...get().byId };
     const skipped = { ...get().skipped };
     const order = { ...get().order };
     const announced = { ...get().announced };
+    const holding = { ...get().holding };
+    const waits = new Set(Object.values(get().held).flat());
     const fresh: { id: string; event: CardEvent }[] = [];
     const ascending = [...incoming].sort((a, b) => (changeOrder(a) ?? 0) - (changeOrder(b) ?? 0));
     for (const part of ascending) {
@@ -101,6 +136,12 @@ export const useCardsStore = create<CardsState>((set, get) => ({
       // An older copy of a candidate (a replayed event) never overwrites a newer one.
       const incomingOrder = changeOrder(part);
       if (current && incomingOrder !== undefined && incomingOrder < (changeOrder(current) ?? 0)) continue;
+      const waiting = holding[part.id];
+      if (!current && waits.has(part.localId ?? waiting?.localId ?? '')) {
+        if (!waiting || incomingOrder === undefined || incomingOrder >= (changeOrder(waiting) ?? 0))
+          holding[part.id] = { ...waiting, ...part } as CandidateDto;
+        continue;
+      }
       const merged = { ...current, ...part } as CandidateDto;
       byId[part.id] = merged;
       order[part.id] ??= Object.keys(order).length + 1;
@@ -113,7 +154,7 @@ export const useCardsStore = create<CardsState>((set, get) => ({
     // The server has answered for these items: its card replaces the phone's own.
     const answered = new Set(ascending.map((part) => byId[part.id!]?.localId).filter((id): id is string => !!id));
     const local = Object.fromEntries(Object.entries(get().local).filter(([, card]) => !answered.has(card.localId ?? '')));
-    set({ byId, order, announced, local, skipped });
+    set({ byId, order, announced, local, skipped, holding });
     return fresh;
   },
   showLocal(card) {
@@ -129,10 +170,11 @@ export const useCardsStore = create<CardsState>((set, get) => ({
   setDecision: (id, candidate) => set({ byId: { ...get().byId, [id]: candidate } }),
   remove(id) {
     const { [id]: _removed, ...rest } = get().byId;
-    set({ byId: rest });
+    const { [id]: _waiting, ...holding } = get().holding;
+    set({ byId: rest, holding });
   },
-  endSession: () => set({ byId: {}, skipped: {} }),
-  reset: () => set({ byId: {}, order: {}, announced: {}, local: {}, skipped: {} }),
+  endSession: () => set({ byId: {}, skipped: {}, held: {}, holding: {} }),
+  reset: () => set({ byId: {}, order: {}, announced: {}, local: {}, skipped: {}, held: {}, holding: {} }),
 }));
 
 export const LOCAL_PREFIX = 'local:';

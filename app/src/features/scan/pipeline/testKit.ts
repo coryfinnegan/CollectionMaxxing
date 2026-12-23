@@ -179,11 +179,14 @@ export class FakeCoverFiles {
 /** The shelf upload's file pieces (the same as a cover's) and what the server's config says: set `enabled` false for a server with no reader. */
 export class FakeShelfFiles extends FakeCoverFiles {
   enabled = true;
+  /** Set true for a server whose reader reads single covers too. */
+  coverEnabled = false;
   /** How many times the config was fetched again (after the server said it had no reader). */
   refreshes = 0;
   readonly shelf: ShelfUploadDeps = {
     ...this.deps,
     enabled: () => this.enabled,
+    coverEnabled: () => this.coverEnabled,
     refresh: async () => void (this.refreshes += 1),
   };
 }

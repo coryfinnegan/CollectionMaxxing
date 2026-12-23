@@ -147,3 +147,13 @@ describe('a single cover or a loose item', () => {
     expect(titles(reading.items)).toEqual(['Dune', 'Emma']); // the model's items alone, no Neuromancer
   });
 });
+
+describe('what the scanner reads with (#935)', () => {
+  it.each(['single_cover', 'loose_item', 'shelf_segment'] as const)('is the printed text alone, never the picture model: %s', async (shotKind) => {
+    const { vision, selector } = selectorFor(shelf);
+    const reading = await selector.scan(STILL, () => {}, { shotKind });
+    expect(vision.readCalls).toEqual([]);
+    expect(reading.engine).toBe('vision_pipeline');
+    expect(reading.fellBackFrom).toBeUndefined();
+  });
+});

@@ -8,58 +8,21 @@ import { LibrarySwitcher } from '@/features/onboarding/LibrarySwitcher';
 import { LeaveLibraryCard } from '@/features/onboarding/LeaveLibraryCard';
 import { isWeb } from '@/lib/auth/session';
 import { friendlyError } from '@/lib/problem';
-import { Button, Card, ListRow, LoadingState, Screen, Text } from '@/ui';
-import type { RecognitionState } from '@/features/scan/recognition/EngineSelector';
+import { Button, Card, ListRow, Screen, Text } from '@/ui';
 import { EvalsRow } from '@/features/evals/EvalsRow';
 import { AppearanceSection } from './AppearanceSection';
 import { GetIphoneAppRow } from './GetIphoneAppRow';
 import { useLockSetting } from './appLock';
 import { clearLocalData } from './localData';
-import { getBiometrics, getVision } from './services';
+import { getBiometrics } from './services';
 import { signOutThisDevice } from './unpair';
 
-const APPLE_INTELLIGENCE_LABEL: Record<RecognitionState['appleIntelligence'], string> = {
-  on: 'On',
-  appleIntelligenceOff: 'Off',
-  modelNotReady: 'Still getting ready',
-  osTooOld: 'Needs a newer iOS',
-  notSupported: 'Not on this iPhone',
-  unknown: 'Checking…',
-};
-
-/** One line on how a single cover is read on this iPhone. */
-function coverNote({ engine, appleIntelligence }: RecognitionState): string {
-  if (engine === 'apple_model') return 'Apple Intelligence is on. Covers are read on this iPhone, and nothing goes to an AI service.';
-  if (appleIntelligence === 'on') return "This iPhone's model can't read pictures, so covers are read from the printed text.";
-  return "Apple Intelligence isn't available, so covers are read from the printed text. Turn it on in iOS Settings for better matches.";
-}
-
 export function RecognitionSection() {
-  const [state, setState] = useState<RecognitionState | null>(null);
-  useEffect(() => {
-    let live = true;
-    getVision()
-      .state()
-      .then((s) => live && setState(s))
-      .catch(() => live && setState({ engine: 'vision_pipeline', appleIntelligence: 'unknown' }));
-    return () => {
-      live = false;
-    };
-  }, []);
   return (
     <Card>
       <Text variant="heading">Recognition</Text>
-      {state === null ? (
-        <LoadingState label="Checking…" />
-      ) : (
-        <>
-          <Text>Shelves: printed text</Text>
-          <Text tone="muted">This iPhone reads the print on each spine. If your library&apos;s server can read shelves, the photo goes there too.</Text>
-          <Text>{state.engine === 'apple_model' ? 'Covers: Apple on-device model' : 'Covers: printed text'}</Text>
-          <Text>{`Apple Intelligence: ${APPLE_INTELLIGENCE_LABEL[state.appleIntelligence]}`}</Text>
-          <Text tone="muted">{coverNote(state)}</Text>
-        </>
-      )}
+      <Text>Shelves and covers: your PC</Text>
+      <Text tone="muted">The photo goes to your PC to be read. If your PC can&apos;t be reached, this iPhone reads the text on it.</Text>
       <EvalsRow />
     </Card>
   );

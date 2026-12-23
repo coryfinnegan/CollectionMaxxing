@@ -35,7 +35,7 @@ export function parseConfig(body: unknown): RecognitionConfig | undefined {
   if (extractionPrompt === undefined) extractionPrompt = DEFAULT_RECOGNITION_CONFIG.extractionPrompt;
   else if (!isObj(extractionPrompt) || !text(extractionPrompt.template) || !text(extractionPrompt.outputRules)) return undefined;
   // Only a boolean true counts: a server from before the shelf reader sends nothing, and that means no shelf reader.
-  return { ...(body as unknown as RecognitionConfig), fingerprints, extractionPrompt, shelfReader: body.shelfReader === true } as RecognitionConfig;
+  return { ...(body as unknown as RecognitionConfig), fingerprints, extractionPrompt, shelfReader: body.shelfReader === true, coverReader: body.coverReader === true } as RecognitionConfig;
 }
 
 interface Cached {
@@ -63,6 +63,11 @@ export class RecognitionConfigStore {
    */
   shelfReader(): boolean {
     return (this.cached?.config as { shelfReader?: boolean } | undefined)?.shelfReader === true;
+  }
+
+  /** Whether that server's reader also reads single covers (#935): it says so only when it can, so an older server is never sent one. */
+  coverReader(): boolean {
+    return (this.cached?.config as { coverReader?: boolean } | undefined)?.coverReader === true;
   }
 
   /** Never throws. Overlapping calls share one request. */

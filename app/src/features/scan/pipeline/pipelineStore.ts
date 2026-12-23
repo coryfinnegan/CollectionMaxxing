@@ -60,7 +60,7 @@ export interface PicSnap {
   /** Review's "Snap cover": this picture was shot for one T2 row, which it upgrades in place. Absent on older snaps. */
   boundCandidateId?: string;
   /**
-   * True while this shelf snap's still waits to be sent to the server's shelf reader (#809). Set once `identify` has answered, cleared
+   * True while this shelf or cover snap's still waits to be sent to the server's reader (#809, #935). Set once `identify` has answered, cleared
    * when the read is done or given up, and saved with the snap, so a killed app sends what was still waiting.
    */
   shelfUpload?: true;
@@ -77,7 +77,7 @@ export interface PipelineState {
 export type PipelineStore = PipelineState & {
   addSnap(snap: PicSnap): void;
   upsertItem(snapId: string, item: PicItem): void;
-  finishRead(snapId: string, update: { items: PicItem[]; unreadableCount: number; engine: EngineName; fellBackFrom?: FellBackFrom; printKind?: CueKind }): void;
+  finishRead(snapId: string, update: { items: PicItem[]; unreadableCount: number; engine: EngineName; fellBackFrom?: FellBackFrom; printKind?: CueKind; shotKind?: ShotKind }): void;
   /** The picture shown on the snap's own line, until its items have crops of their own. */
   setSnapThumb(snapId: string, thumbUri: string): void;
   setThumb(snapId: string, localId: string, thumbUri: string): void;
@@ -129,7 +129,7 @@ export function createPipelineStore({ storage }: { storage: KeyValueStore }): St
             ? s.items.map((i) => (i.localId === item.localId ? { ...i, ...item, thumbUri: item.thumbUri ?? i.thumbUri } : i))
             : [...s.items, item],
         })),
-      finishRead: (snapId, { items, unreadableCount, engine, fellBackFrom, printKind }) => {
+      finishRead: (snapId, { items, unreadableCount, engine, fellBackFrom, printKind, shotKind }) => {
         // The final reading supersedes what streamed (after a fallback); crops already made are kept.
         edit(snapId, (s) => ({
           ...s,
@@ -139,6 +139,7 @@ export function createPipelineStore({ storage }: { storage: KeyValueStore }): St
           engine,
           ...(fellBackFrom ? { fellBackFrom } : {}),
           ...(printKind ? { printKind } : {}),
+          ...(shotKind ? { shotKind } : {}),
         }));
         set({ unreadableCount });
       },
@@ -165,7 +166,7 @@ export function createPipelineStore({ storage }: { storage: KeyValueStore }): St
         set({
           snaps: get()
             .snaps.map((s) => (s.snapId === snapId ? { ...s, items: s.items.filter((i) => i.localId !== localId) } : s))
-            .filter((s) => s.items.length > 0 || s.phase === 'reading'),
+            .filter((s) => s.snapId !== snapId || s.items.length > 0 || s.phase === 'reading'),
         }),
       dismissUnreadable: () => set({ unreadableCount: 0 }),
       noteOrphaned: () => set({ orphanedCount: get().orphanedCount + 1 }),

@@ -7,6 +7,7 @@ import type { CandidateDto, DecideCandidateRequest, ReleaseDto } from '@/api/gen
 import { newIdempotencyKey } from '@/features/item/etag';
 import { invalidateLibraryItems } from '@/features/item/useItem';
 import { useCardsStore } from '@/features/scan/cards/cardsStore';
+import { getPipelineStore } from '@/features/scan/pipeline/pipelineStore';
 import { syncLibrary } from '@/features/offline/sync';
 import { flushDiscardOutbox } from '@/features/scan/session/discards';
 import { loadSessionMemory, resolveReviewDefaults } from '@/features/scan/session/sessionContext';
@@ -18,7 +19,7 @@ import { ApiError } from '@/lib/http';
 import { friendlyError } from '@/lib/problem';
 import { commitDraft, discardCandidates, loadIntoCards, patchCandidate, searchCandidate, skipCandidate, undoCommit } from './api';
 import { canCommit, groupCandidates, groupOf, reviewable } from './grouping';
-import { emptyWalk, undoWalk, type Answer, type WalkState } from './walk';
+import { emptyWalk, stillReadingLine, undoWalk, type Answer, type WalkState } from './walk';
 import { getWalkStore } from './walkStore';
 import { flushProvisionalOutbox, keepAsUnverified } from './provisionals';
 import { contextWorkIdsFor } from './searchContext';
@@ -90,6 +91,14 @@ export function useReview({
     return skippedRows([...skipped, ...skippedCandidates(Object.values(serverSkipped)).filter((c) => !known.has(c.id) && !kept.has(c.id))]);
   }, [skipped, serverSkipped, rescued]);
   const groups = useMemo(() => groupCandidates(list), [list]);
+  // A cover the PC is still reading has no card yet (#935). Adding now would close the scan without it, so Add waits the few seconds.
+  const held = useCardsStore((s) => s.held);
+  const snaps = useStore(getPipelineStore(), (s) => s.snaps);
+  const waitingOnCover = snaps.some((s) => s.libraryId === libraryId && s.sent && s.sessionId === sessionId && !!held[s.snapId]);
+  // Photos still being read for this scan, here or on the server: their finds join as they arrive.
+  const reading = stillReadingLine(
+    snaps.filter((s) => s.libraryId === libraryId && (!s.sent || s.sessionId === sessionId) && (s.phase === 'reading' || !s.sent || !!s.shelfUpload)).length,
+  );
   const count = addCount(list, draft) + rescued.length;
 
   useEffect(() => {
@@ -282,7 +291,7 @@ export function useReview({
   );
 
   const commit = async () => {
-    if (inFlight.current || !canAdd || !sessionId || count === 0) return; // a second tap while the first is running is ignored
+    if (inFlight.current || !canAdd || !sessionId || count === 0 || waitingOnCover) return; // a second tap while the first is running is ignored
     inFlight.current = true;
     setCommitting(true);
     setCommitError(null);
@@ -404,6 +413,8 @@ export function useReview({
     inStore,
     count,
     committing,
+    waitingOnCover,
+    reading,
     commitError,
     toast,
     celebration,

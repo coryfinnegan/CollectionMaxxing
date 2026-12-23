@@ -14,7 +14,7 @@ import { ApiError } from '@/lib/http';
 import { LOCAL_PREFIX, useCardsStore } from '../cards/cardsStore';
 import type { SnapEvent } from '../autosnap/useAutoSnap';
 import { discardPicture, discardPicturesOf, trackPicture } from '../pictureFiles';
-import type { ShotKind } from '../shotkind/shotKind';
+import { isSingleItemShot, type ShotKind } from '../shotkind/shotKind';
 import { announce, flushDeps } from '../session/sessionApi';
 import { flushDiscardOutbox, getDiscardOutbox } from '../session/discards';
 import type { TrayStore } from '../tray/trayStore';
@@ -118,6 +118,10 @@ export class SnapPipeline {
 
   constructor(private readonly deps: PipelineDeps) {
     this.upgrades = sharedShelfUpgrades(deps, () => this.now());
+    this.upgrades.setNothingHandler(() => {
+      this.onOutcome(false);
+      this.notify(NOTHING_READ);
+    });
   }
 
   /** A barcode that can be read right now wins over a picture. */
@@ -171,14 +175,19 @@ export class SnapPipeline {
     return !this.stopped && this.deps.tray.getState().sessionId === sessionId;
   }
 
-  /** One picture from the shutter or auto-snap. Resolves once it is read and sent (or queued). */
-  async onSnap(event: SnapEvent, options: { recognition?: Reader; bound?: { candidateId: string; onDone(): void } } = {}): Promise<void> {
+  /**
+   * One picture from the shutter or auto-snap. Resolves once it is read and sent (or queued): true when the phone read nothing on it and
+   * the server's reader is still to say what it is.
+   */
+  async onSnap(event: SnapEvent, options: { recognition?: Reader; bound?: { candidateId: string; onDone(): void } } = {}): Promise<boolean> {
     // A barcode in view wins: the barcode path reads it, no picture is sent. An imported picture is not what the camera sees.
     // A bound shutter capture is deliberate (one row waits for it), so it wins back.
     if (event.trigger !== 'import' && !options.bound && this.barcodeInView()) {
       await discardPicture(event.photo.uri); // the scaled snap is not used: nothing of it stays on the phone
-      return;
+      return false;
     }
+    // Review's "Snap cover" is one item by definition, whatever the framing said.
+    const shotKind: ShotKind = options.bound ? 'single_cover' : event.shotKind;
     const { store, snaps } = this.deps;
     const snapId = (this.deps.newId ?? randomId)();
     const photoUri = trackPicture(event.photo.uri, snapId); // the scaled snap: deleted once the store has its own copy
@@ -186,7 +195,7 @@ export class SnapPipeline {
       snapId,
       libraryId: this.deps.libraryId,
       trigger: event.trigger,
-      shotKind: event.shotKind,
+      shotKind,
       segmentId: (this.deps.newId ?? randomId)(),
       createdAt: this.now(),
       thumbUri: event.photo.uri,
@@ -210,11 +219,13 @@ export class SnapPipeline {
       : { uri: event.photo.uri, width: event.photo.width, height: event.photo.height };
     // A shutter picture (and a cover snapped for a Review row) is deliberate: if it comes to nothing the person is told.
     const deliberate = event.trigger === 'shutter' || !!options.bound;
-    await this.read(snapId, still, options.recognition ?? this.deps.recognition, event.shotKind, deliberate);
+    const wordless = await this.read(snapId, still, options.recognition ?? this.deps.recognition, shotKind, deliberate);
     await this.flush();
+    return wordless;
   }
 
-  private async read(snapId: string, still: Still, recognition: Reader, shotKind?: ShotKind, deliberate = false): Promise<void> {
+  /** Returns true when nothing was read on the phone and the picture waits for the server's reader instead. */
+  private async read(snapId: string, still: Still, recognition: Reader, shotKind?: ShotKind, deliberate = false): Promise<boolean> {
     const { store } = this.deps;
     reading.add(snapId);
     try {
@@ -228,15 +239,24 @@ export class SnapPipeline {
         { shotKind },
       );
       const items = result.items.map(picItemOf);
+      // Print is not all a cover has: with nothing to read on it, the server's reader may still know it. An imported picture nothing
+      // was read on (`unknown`) goes the same way; the server takes no empty list for a shelf.
+      const bound = !!store.getState().snaps.find((s) => s.snapId === snapId)?.boundCandidateId;
+      const forTheServer =
+        items.length === 0 && !bound && !!this.deps.shelf?.coverEnabled() && (isSingleItemShot(shotKind) || shotKind === 'unknown');
       store.getState().finishRead(snapId, {
         items,
         unreadableCount: result.unreadableCount,
         engine: result.engine,
         fellBackFrom: result.fellBackFrom,
         printKind: result.printKind,
+        ...(forTheServer && shotKind === 'unknown' ? { shotKind: 'single_cover' as const } : {}),
       });
       for (const item of result.items) this.makeCrop(snapId, still, item);
-      if (items.length === 0) {
+      if (forTheServer) {
+        this.notify(null);
+        return true;
+      } else if (items.length === 0) {
         // Nothing found: the line fades out. It costs nothing, and the person hears about it only if they took it on purpose.
         void this.drop(snapId);
         this.onOutcome(false);
@@ -253,6 +273,7 @@ export class SnapPipeline {
     } finally {
       reading.delete(snapId);
     }
+    return false;
   }
 
   /** Tells the screen a one-line message, or that the last one is out of date. Silence is not repeated. */
@@ -361,27 +382,39 @@ export class SnapPipeline {
         if (this.stopped) return;
         const snap = store.getState().snaps.find((s) => s.snapId === next.snapId);
         if (!snap) continue; // removed while waiting
+        if (snap.items.length === 0 && !this.deps.shelf?.coverEnabled()) {
+          // Read for a server that no longer says it can read covers: there is nothing to send.
+          await this.drop(snap.snapId);
+          this.notify(NOTHING_READ);
+          continue;
+        }
         let sessionId = tray.getState().sessionId;
         if (!sessionId) {
           sessionId = await api.createSession(this.deps.libraryId, this.sessionBody());
           tray.getState().setSessionId(sessionId);
         }
         identifying = true;
+        this.upgrades.hold(snap.snapId); // a cover's rows wait for the server's read, however they arrive
         const candidates = await api.identify(sessionId, identifyRequestOf(snap));
         identifying = false;
         const byLocalId: Record<string, string> = {};
         for (const c of candidates) if (c.localId) byLocalId[c.localId] = c.id;
         store.getState().markSent(snap.snapId, sessionId, byLocalId); // the server has it, whoever is looking
         this.failures.delete(snap.snapId);
+        // The server's read follows while the scan is the same one, whether or not this screen is still here (Review is a tap away).
+        const sameScan = tray.getState().sessionId === sessionId;
         // The answer was asked for a scan that may be over by now (a library switch, a Discard): it goes nowhere. The session
         // snapshot brings the cards back if the person returns to that scan.
-        if (!this.isCurrent(sessionId)) return;
+        if (!this.isCurrent(sessionId)) {
+          if (sameScan) this.upgrades.consider(snap.snapId);
+          return;
+        }
         // Rows the server skipped already (a repeat, a fragment) follow the one rule for skipped rows: no card, kept as skipped.
         const cards = useCardsStore.getState();
         announce(cards.merge(candidates.filter((c) => c.decision !== 'rejected')));
         cards.skip(candidates.filter((c) => c.decision === 'rejected'), { needCard: false });
         tray.getState().setOnline(true);
-        this.upgrades.consider(snap.snapId); // Apple's read is on the screen; the server's read follows, if it has one
+        this.upgrades.consider(snap.snapId); // the server's read follows, if it has one
         this.finishBound(snap.snapId); // the row is upgraded now; a bound screen leaves
       } catch (error) {
         const status = error instanceof ApiError ? error.status : undefined;
@@ -558,7 +591,8 @@ export class SnapPipeline {
 
   private cardOf(item: PicItem): CandidateDto | undefined {
     const { byId } = useCardsStore.getState();
-    return (item.candidateId ? byId[item.candidateId] : undefined) ?? Object.values(byId).find((c) => c.localId === item.localId);
+    const all = { ...useCardsStore.getState().holding, ...byId }; // a card still waiting for the server's read is removed too
+    return (item.candidateId ? all[item.candidateId] : undefined) ?? Object.values(all).find((c) => c.localId === item.localId);
   }
 
   // ---- close calls ----------------------------------------------------------------------------------------------

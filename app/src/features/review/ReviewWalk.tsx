@@ -30,7 +30,6 @@ import {
   progressOf,
   rememberPhotos,
   shelfPosition,
-  stillReadingLine,
   undoWalk,
   walkQueue,
   type Answer,
@@ -115,10 +114,7 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
     if (checkWalk !== checking.walk || (shown && shown !== checkWalk.place)) setChecking({ ...checking, walk: { ...checkWalk, place: shown ?? checkWalk.place } });
   }
 
-  // Photos the server is still reading for this scan: their finds join the walk as they arrive.
-  const reading = stillReadingLine(
-    snaps.filter((s) => s.libraryId === libraryId && (!s.sent || s.sessionId === review.sessionId) && (s.phase === 'reading' || !s.sent || !!s.shelfUpload)).length,
-  );
+  const reading = review.reading;
 
   const photos = useMemo(() => {
     // In the order the walk visits them: the photo taken last is Photo 1.
@@ -231,7 +227,12 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
             {review.loadError}
           </Text>
         ) : null}
-        {!review.loading ? <EmptyState title="Nothing to review." body="Scan something and it shows up here." animation="empty-library" /> : null}
+        {review.loading ? null : reading ? (
+          // A photo still being read is not nothing.
+          <LoadingState label={reading} />
+        ) : (
+          <EmptyState title="Nothing to review." body="Scan something and it shows up here." animation="empty-library" />
+        )}
         {extras}
       </Screen>
     );

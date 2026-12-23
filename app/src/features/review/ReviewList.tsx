@@ -93,7 +93,14 @@ function ReviewListBody({
           {review.loadError}
         </Text>
       ) : null}
-      {!review.loading && total === 0 ? <EmptyState title="Nothing to review." body="Scan something and it shows up here." animation="empty-library" /> : null}
+      {!review.loading && total === 0 ? (
+        // A photo still being read is not nothing.
+        review.reading ? (
+          <LoadingState label={review.reading} />
+        ) : (
+          <EmptyState title="Nothing to review." body="Scan something and it shows up here." animation="empty-library" />
+        )
+      ) : null}
       {review.celebration ? (
         <CommitCelebration key={review.celebration.key} message={review.celebration.message} onDone={review.dismissCelebration} />
       ) : null}
@@ -156,7 +163,7 @@ function ReviewListBody({
       ) : null}
       {review.canAdd && review.count > 0 && review.groups.pending.length > 0 ? <Text tone="muted">{leftOutLine(review.groups.pending.length)}</Text> : null}
       {review.canAdd && total > 0 ? (
-        <Button label={addLabel(review.count)} haptic="commit" busy={review.committing} disabled={review.count === 0} onPress={() => void review.commit()} />
+        <Button label={addLabel(review.count)} haptic="commit" busy={review.committing} disabled={review.count === 0 || review.waitingOnCover} onPress={() => void review.commit()} />
       ) : null}
       {review.toast ? (
         <Snackbar message={review.toast.message} actionLabel={review.toast.canUndo ? 'Undo' : undefined} onAction={() => void review.undo()} />

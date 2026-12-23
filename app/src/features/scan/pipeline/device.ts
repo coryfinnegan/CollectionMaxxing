@@ -64,10 +64,11 @@ const deviceCoverVerify: CoverVerifyDeps = {
   discard: (uri) => discardPicture(uri),
 };
 
-/** #809: the shelf photo goes through the same file pieces as :verify-cover; the server's config says whether it can read shelves. */
+/** #809, #935: the shelf or cover photo goes through the same file pieces as :verify-cover; the server's config says whether it can read shelves. */
 const deviceShelf: ShelfUploadDeps = {
   ...deviceCoverVerify,
   enabled: () => getRecognition().store.shelfReader(),
+  coverEnabled: () => getRecognition().store.coverReader(),
   refresh: () => getRecognition().store.refresh(),
 };
 
@@ -79,7 +80,7 @@ export function createDevicePipelineDeps(libraryId: string): PipelineDeps {
     tray: getTrayStore(libraryId),
     store: getPipelineStore(),
     snaps: getSnapStore(),
-    recognition: { read: (still, onItem, options) => getRecognition().selector.read(still, onItem, options) },
+    recognition: { read: (still, onItem, options) => getRecognition().selector.scan(still, onItem, options) },
     api: restPipelineApi,
     crops: deviceCrops,
     coverVerify: deviceCoverVerify,

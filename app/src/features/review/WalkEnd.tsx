@@ -107,7 +107,7 @@ export function WalkEnd({
       ) : null}
       {review.canAdd && review.count > 0 && pending > 0 ? <Text tone="muted">{leftOutLine(pending)}</Text> : null}
       {review.canAdd && total > 0 ? (
-        <Button label={addLabel(review.count)} haptic="commit" busy={review.committing} disabled={review.count === 0} style={styles.add} onPress={() => void review.commit()} />
+        <Button label={addLabel(review.count)} haptic="commit" busy={review.committing} disabled={review.count === 0 || review.waitingOnCover} style={styles.add} onPress={() => void review.commit()} />
       ) : null}
       {total > 0 ? <Button label={seeAllLabel(total)} variant="secondary" onPress={onSeeAll} /> : null}
     </Animated.View>
