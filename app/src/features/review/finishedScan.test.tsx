@@ -576,3 +576,100 @@ describe('the library saved on the phone', () => {
     });
   });
 });
+
+describe('Undo whose answer was lost, with a new scan since', () => {
+  const NEXT_SCAN = 'a0000000-0000-4000-8000-000000000040';
+  const UNDO = /\/api\/v1\/scan-sessions\/([^/]+)\/commit:undo$/;
+  const BACK_LATER = "Taken out of your library. This scan comes back after the one you're on.";
+  /** The next Undo is done on the server, and its answer is lost on the way, when `release` is called. */
+  const loseUndo = (undone = true) => {
+    const answer = gate();
+    server.use(
+      http.post(
+        UNDO,
+        async ({ request }) => {
+          if (undone) {
+            session().status = 'open';
+            reviewMock.undoReplays.set(`${SESSION}:${request.headers.get('Idempotency-Key')}`, { removed: 1 });
+          }
+          reviewMock.undos.push({ sessionId: SESSION, key: request.headers.get('Idempotency-Key') });
+          await answer.held;
+          return HttpResponse.error();
+        },
+        { once: true },
+      ),
+    );
+    return answer;
+  };
+  const addAlien = async () => {
+    seed([row('Alien', 1)]);
+    await open();
+    await press('Add 1 item');
+    await screen.findAllByText('Added 1 item');
+  };
+  const startNextScan = () =>
+    act(async () => {
+      scanMock.sessions.set(NEXT_SCAN, { id: NEXT_SCAN, libraryId: MOCK_LIBRARY_ID, seq: 0, candidates: [], answers: new Map(), status: 'open', provisionals: [] });
+      tray().setSessionId(NEXT_SCAN);
+      sent('999');
+    });
+
+  it('is sent again with the same key, and the undone scan comes back after the new one', async () => {
+    await addAlien();
+    const answer = loseUndo();
+    await press('Undo');
+    await startNextScan();
+    await answer.release();
+
+    await press('Undo');
+
+    await screen.findByText(BACK_LATER);
+    expect(screen.queryByText(/stay in your library/)).toBeNull();
+    expect(reviewMock.undos).toHaveLength(2);
+    expect(reviewMock.undos[1]!.key).toBe(reviewMock.undos[0]!.key);
+    expect(tray().sessionId).toBe(NEXT_SCAN);
+    await act(async () => tray().closeSession());
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('remembers the undone scan although Undo is not tapped again', async () => {
+    await addAlien();
+    const answer = loseUndo();
+    await press('Undo');
+    await answer.release();
+    await startNextScan();
+
+    await act(async () => tray().closeSession());
+
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('is not remembered twice once a second Undo brings the scan straight back', async () => {
+    await addAlien();
+    const answer = loseUndo();
+    await press('Undo');
+    await answer.release();
+
+    await press('Undo');
+
+    await screen.findByText('Undone. What you scanned is back in Review.');
+    expect(tray().sessionId).toBe(SESSION);
+    await act(async () => tray().closeSession());
+    expect(tray().sessionId).toBeNull();
+  });
+
+  it('forgets the scan when the second Undo is refused: it was never undone', async () => {
+    await addAlien();
+    const answer = loseUndo(false);
+    await press('Undo');
+    await startNextScan();
+    await answer.release();
+    reviewMock.failNextUndo = 409;
+
+    await press('Undo');
+
+    await screen.findByText(/Couldn't undo\./);
+    await act(async () => tray().closeSession());
+    expect(tray().sessionId).toBeNull();
+  });
+});

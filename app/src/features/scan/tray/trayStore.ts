@@ -50,6 +50,8 @@ export type TrayStore = TrayState & {
   clear(): void;
   /** The session was committed: forgets what the server has in full and the session, keeps what is still waiting to be sent. */
   closeSession(): void;
+  /** This scan is on the tray again now, and so no longer waiting to come back. */
+  takeBack(id: string): void;
   /** This scan takes the tray again once the one on it is added or discarded. */
   comeBackLater(id: string): void;
   /** The server no longer has this scan: it is forgotten, and the next one waiting takes a tray it held. */
@@ -115,6 +117,7 @@ export function createTrayStore({ storage, storageKey = STORAGE_KEY, now = Date.
       remove: (code) => update(removeLine(snapshot(), code)),
       clear: () => update(takeNext({ ...emptyTray(), comingBack: get().comingBack })),
       closeSession: () => update(closeSession(snapshot())),
+      takeBack: (id) => update({ ...snapshot(), sessionId: id, comingBack: get().comingBack?.filter((other) => other !== id) }),
       comeBackLater: (id) => update({ ...snapshot(), comingBack: [...(get().comingBack ?? []).filter((other) => other !== id), id] }),
       dropSession(id) {
         const state = snapshot();

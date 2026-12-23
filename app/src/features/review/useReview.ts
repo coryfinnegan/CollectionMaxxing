@@ -35,7 +35,7 @@ import { addCount, addedLine, commitBody, committable, emptyDraft, isChecked, pi
 export const UNDO_MS = 10_000;
 
 /** `sessionId` and `undoKey` are what Undo needs: the session the commit closed, and the key that makes a retried Undo the same request. */
-export type Toast = { message: string; sessionId: string; libraryId: string; /** The added scan's own tray: Undo can be tapped after a library switch. */ tray: StoreApi<TrayStore>; undoKey: string; canUndo: boolean; warning?: string | null };
+export type Toast = { message: string; sessionId: string; libraryId: string; /** The added scan's own tray: Undo can be tapped after a library switch. */ tray: StoreApi<TrayStore>; undoKey: string; canUndo: boolean; /** An Undo was sent and its answer never came: the server may have undone it. */ unsure?: boolean; warning?: string | null };
 
 /** Undo was refused: it is too late (the commit is a couple of minutes old) or an item was changed since. The items stay as they are. */
 const UNDO_REFUSED = "Couldn't undo. These items were added a while ago or have changed since, so they stay in your library.";
@@ -541,17 +541,18 @@ export function useReview({
     // that came back to the tray is not a new one: this one can wait behind it.
     const tray = toast.tray;
     const { sessionId: current, returned } = tray.getState();
-    if (current && current !== toast.sessionId && current !== returned) {
+    // Once an Undo may have reached the server it is sent again whatever is on the tray: the same key gets the first answer.
+    if (!toast.unsure && current && current !== toast.sessionId && current !== returned) {
       setToast({ ...toast, message: UNDO_NEW_SCAN, canUndo: false });
       return;
     }
     undoing.current = true;
     setCelebration(null); // undone is not a moment to celebrate
+    const signedOut = watchSignOut();
     try {
       let restored = false;
       // The commit closed the tray's session: Review has the session and its results back now. That happens the moment the
       // server answers, before any wait, and never over a scan started meanwhile (#962).
-      const signedOut = watchSignOut();
       // The cards are shared by the libraries: the rows go back onto them only while the added scan's library is shown.
       const itsLibraryIsShown = () => {
         const shown = shownLibraryId();
@@ -563,7 +564,7 @@ export function useReview({
         restored = held === null || held === toast.sessionId;
         if (restored) {
           useCardsStore.getState().reopen(toast.sessionId);
-          tray.getState().setSessionId(toast.sessionId);
+          tray.getState().takeBack(toast.sessionId);
           setDraft(emptyDraft());
         } else {
           tray.getState().comeBackLater(toast.sessionId);
@@ -577,9 +578,15 @@ export function useReview({
       setToast({ ...toast, message: restored ? 'Undone. What you scanned is back in Review.' : UNDO_COMES_BACK, canUndo: false });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
+        // It was never undone, so there is nothing to come back.
+        if (toast.unsure && tray.getState().sessionId !== toast.sessionId) tray.getState().dropSession(toast.sessionId);
         setToast({ ...toast, message: UNDO_REFUSED, canUndo: false });
       } else {
-        setToast({ ...toast, message: `${friendlyError(error)} The items are still in your library.`, canUndo: true });
+        // No answer, or a server that fell over: it may be undone. The scan is remembered, so it cannot be lost: it comes back
+        // after the current one, and is let go of without a word if the server still calls it added.
+        const unsure = !(error instanceof ApiError) || error.status >= 500;
+        if (unsure && !signedOut()) tray.getState().comeBackLater(toast.sessionId);
+        setToast({ ...toast, message: `${friendlyError(error)} The items are still in your library.`, canUndo: true, unsure: toast.unsure || unsure });
       }
     } finally {
       undoing.current = false;
