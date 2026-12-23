@@ -10,7 +10,7 @@ import type { CommitBody } from '@/features/review/plan';
 import { localDateString } from '@/lib/dates';
 import { MOCK_LIBRARY_ID, newMockId } from './data';
 import { itemsState, type MockItem } from './items';
-import { conflict, scanMock, sessionClosed, type MockSession } from './scan';
+import { candidateNotFound, conflict, scanMock, sessionClosed, sessionNotFound, type MockSession } from './scan';
 
 export const mockPlatforms: PlatformDto[] = [
   { id: 'e0000000-0000-4000-8000-000000000001', name: 'Nintendo 64', shortName: 'N64', manufacturer: 'Nintendo' },
@@ -141,7 +141,8 @@ export const handlers = [
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
     const session = scanMock.sessions.get(String(params.id));
     const candidate = session?.candidates.find((c) => c.id === params.cid);
-    if (!session || !candidate) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
+    if (!candidate) return candidateNotFound();
     if (session.status !== 'open') return sessionClosed();
     const body = (await request.json()) as { decision?: CandidateDto['decision'] | null; releaseId?: string | null; copies?: number | null; format?: ReleaseDto['format'] | null; platform?: string | null; edition?: string | null };
     if (body.releaseId) {
@@ -179,7 +180,8 @@ export const handlers = [
     const candidateId = parts[parts.length - 1]?.replace(':search', '');
     const session = scanMock.sessions.get(String(sessionId));
     const candidate = session?.candidates.find((c) => c.id === candidateId);
-    if (!session || !candidate) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
+    if (!candidate) return candidateNotFound();
     if (session.status !== 'open') return sessionClosed();
     const body = (await request.json()) as { text?: string | null; contextWorkIds?: string[] | null };
     const text = (body.text ?? '').trim().toLowerCase();
@@ -194,7 +196,7 @@ export const handlers = [
   http.post('*/api/v1/scan-sessions/:id/commit', async ({ params, request }) => {
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
     const session = scanMock.sessions.get(String(params.id));
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
     const key = request.headers.get('Idempotency-Key');
     const text = await request.text();
     const body = text ? (JSON.parse(text) as CommitBody) : null;
@@ -247,7 +249,7 @@ export const handlers = [
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
     const parts = new URL(request.url).pathname.split('/');
     const session = scanMock.sessions.get(String(parts[parts.indexOf('scan-sessions') + 1]));
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
     const key = request.headers.get('Idempotency-Key');
     reviewMock.undos.push({ sessionId: session.id, key });
     if (!key) return problem(400, 'An Idempotency-Key header is required.');
@@ -284,7 +286,7 @@ export const handlers = [
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
     const parts = new URL(request.url).pathname.split('/');
     const session = scanMock.sessions.get(String(parts[parts.indexOf('scan-sessions') + 1]));
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
     const key = request.headers.get('Idempotency-Key');
     const text = await request.text();
     const parsed = text ? (JSON.parse(text) as { candidateId?: string | null } | null) : null;
@@ -336,7 +338,7 @@ export const handlers = [
 
   http.delete('*/api/v1/scan-sessions/:id', ({ params }) => {
     const session = scanMock.sessions.get(String(params.id));
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
     if (session.status === 'committed') return conflict('scan.already_committed', 'This scan session was already added to the library.');
     session.status = 'abandoned';
@@ -348,7 +350,8 @@ export const handlers = [
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
     const session = scanMock.sessions.get(String(params.id));
     const candidate = session?.candidates.find((c) => c.id === params.cid);
-    if (!session || !candidate) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
+    if (!candidate) return candidateNotFound();
     if (session.status !== 'open') return sessionClosed();
     if (candidate.decision === 'accepted' || candidate.createdItemId) return problem(409, 'That item is already on its way into the library.');
     const form = (await request.formData().catch(() => null)) as unknown as { get(name: string): unknown } | null;
@@ -367,7 +370,8 @@ export const handlers = [
     const session = scanMock.sessions.get(String(params.id));
     const body = (await request.json()) as { candidateId?: string | null; cropAssetId?: string | null };
     const candidate = session?.candidates.find((c) => c.id === body.candidateId);
-    if (!session || !candidate) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
+    if (!candidate) return candidateNotFound();
     if (session.status !== 'open') return sessionClosed();
     if (candidate.decision === 'accepted' || candidate.createdItemId) return problem(409, 'That item is already on its way into the library.');
     const kept = keptOf(session);

@@ -7,15 +7,23 @@ import { ApiError } from '@/lib/http';
 import { useCardsStore } from '../cards/cardsStore';
 import { findTray } from '../tray/storage';
 import type { TrayStore } from '../tray/trayStore';
+import { watchReopen } from './reopened';
 import { shownLibraryId } from './shownLibrary';
 
 const CLOSED = 'scan.session_closed';
+const GONE = 'scan.session_not_found';
 
 /** A tray that has the scan, and whose it is. */
 type Held = { tray: StoreApi<TrayStore>; libraryId?: string };
 
 export const isSessionClosed = (error: unknown): boolean =>
   error instanceof ApiError && error.status === 409 && (error.problem.code === CLOSED || (error.problem.type?.endsWith(CLOSED) ?? false));
+
+/** The server has no such scan (or none for this person). Any other 404 is about something in it, or nothing at all. */
+export const isSessionGone = (error: unknown): boolean => error instanceof ApiError && error.status === 404 && error.problem.code === GONE;
+
+/** A status that means the scan is over. One this app does not know is not taken to mean that. */
+export const isFinished = (status: string): boolean => status === 'committed' || status === 'abandoned';
 
 const held = new Map<string, number>();
 
@@ -66,13 +74,15 @@ export function letGoOfScan(tray: StoreApi<TrayStore>, sessionId: string, librar
   state.closeSession();
 }
 
-/** Whether the server itself calls this scan finished (or has none). Not known counts as no. */
-async function isOver(sessionId: string): Promise<boolean> {
+/** What the server itself says of a scan now: still open, over (or gone), or nothing that can be relied on. */
+export async function askScan(sessionId: string): Promise<'open' | 'over' | 'unknown'> {
   try {
     const response = await getScanSession(sessionId, { since: 2_147_483_647 }); // the status is all that is wanted: no rows
-    return response.status === 200 && response.data.status !== 'open';
+    if (response.status !== 200) return 'unknown';
+    if (response.data.status === 'open') return 'open';
+    return isFinished(response.data.status) ? 'over' : 'unknown';
   } catch (error) {
-    return error instanceof ApiError && error.status === 404;
+    return isSessionGone(error) ? 'over' : 'unknown';
   }
 }
 
@@ -82,7 +92,8 @@ async function isOver(sessionId: string): Promise<boolean> {
  */
 export async function letGoIfFinished(error: unknown, sessionId: string, at?: Held): Promise<boolean> {
   if (!isSessionClosed(error) || held.has(sessionId) || !(at ?? findTray(sessionId))) return false;
-  if (!(await isOver(sessionId))) return false;
+  const untouched = watchReopen(sessionId);
+  if ((await askScan(sessionId)) !== 'over' || !untouched()) return false; // Undo can have put it back since the answer was made
   const found = at ?? findTray(sessionId); // it can have moved meanwhile
   if (!found || held.has(sessionId)) return false;
   letGoOfScan(found.tray, sessionId, found.libraryId);

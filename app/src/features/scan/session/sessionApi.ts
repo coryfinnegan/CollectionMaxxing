@@ -14,7 +14,7 @@ import { useCardsStore, type CardEvent } from '../cards/cardsStore';
 import type { FlushDeps } from '../tray/trayStore';
 import { isDiscarded, pruneDiscarded, withoutDiscarded } from './discards';
 import { useAutoCommitUndoStore } from './autoCommitUndo';
-import { letGoIfFinished, letGoOnClosed } from './finished';
+import { isSessionGone, letGoIfFinished, letGoOnClosed } from './finished';
 import { seedFromSnapshot, seedSessionCounters } from './sessionCounters';
 import { recordDecision } from './rowDecisions';
 
@@ -101,7 +101,7 @@ export function flushDeps(
     classify(error) {
       if (!(error instanceof ApiError)) return { offline: true }; // fetch itself failed: no connection
       if (error.status >= 500) return { offline: true };
-      return { offline: false, message: friendlyError(error), resetSession: error.status === 404 };
+      return { offline: false, message: friendlyError(error), resetSession: isSessionGone(error) };
     },
   };
 }

@@ -16,6 +16,7 @@ import {
   type TrayState,
 } from './tray';
 import { useCardsStore } from '../cards/cardsStore';
+import { noteReopened } from '../session/reopened';
 
 /** The slice of MMKV the tray needs. */
 export interface KeyValueStore {
@@ -117,8 +118,14 @@ export function createTrayStore({ storage, storageKey = STORAGE_KEY, now = Date.
       remove: (code) => update(removeLine(snapshot(), code)),
       clear: () => update(takeNext({ ...emptyTray(), comingBack: get().comingBack })),
       closeSession: () => update(closeSession(snapshot())),
-      takeBack: (id) => update({ ...snapshot(), sessionId: id, comingBack: get().comingBack?.filter((other) => other !== id) }),
-      comeBackLater: (id) => update({ ...snapshot(), comingBack: [...(get().comingBack ?? []).filter((other) => other !== id), id] }),
+      takeBack(id) {
+        noteReopened(id);
+        update({ ...snapshot(), sessionId: id, comingBack: get().comingBack?.filter((other) => other !== id) });
+      },
+      comeBackLater(id) {
+        noteReopened(id);
+        update({ ...snapshot(), comingBack: [...(get().comingBack ?? []).filter((other) => other !== id), id] });
+      },
       dropSession(id) {
         const state = snapshot();
         const comingBack = state.comingBack?.filter((other) => other !== id);

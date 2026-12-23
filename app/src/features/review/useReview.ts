@@ -13,7 +13,8 @@ import { flushDiscardOutbox, withoutDiscarded } from '@/features/scan/session/di
 import { snapshotGate, watchDecisions } from '@/features/scan/session/rowDecisions';
 import { isSingleItemShot } from '@/features/scan/shotkind/shotKind';
 import { loadSessionSnapshot, mergeSnapshotIntoCards } from '@/features/scan/session/sessionApi';
-import { cardIds, holdScan, letGoOfScan } from '@/features/scan/session/finished';
+import { cardIds, holdScan, isFinished, isSessionGone, letGoOfScan } from '@/features/scan/session/finished';
+import { watchReopen } from '@/features/scan/session/reopened';
 import { shownLibraryId, useShownLibrary } from '@/features/scan/session/shownLibrary';
 import { loadSessionMemory, resolveReviewDefaults } from '@/features/scan/session/sessionContext';
 import { useLibraryRole } from '@/features/scan/session/useScanSession';
@@ -172,6 +173,7 @@ export function useReview({
     };
     // Kept until the load says what became of the scan, so what is queued for a finished one does not take it away first.
     const release = holdScan(sessionId);
+    const untouched = watchReopen(sessionId);
     // Queued keeps and queued discards go first (a kill or a dead zone left them waiting), then the fresh snapshot.
     flushProvisionalOutbox({ libraryId, onStale: () => alive && void loadIntoCards(sessionId).catch(() => {}) })
       .catch(() => {})
@@ -180,7 +182,8 @@ export function useReview({
       .then((session) => {
         if (!alive) return;
         // Finished on the server (#964): the phone lets go of it. What was added is said, except for a scan that had come back.
-        if (session.status !== 'open') {
+        if (isFinished(session.status)) {
+          if (!untouched()) return; // Undo put it back while the load was on its way
           const returned = store.getState().returned === sessionId;
           release();
           letGoOfScan(store, sessionId, libraryId);
@@ -198,7 +201,7 @@ export function useReview({
       })
       .catch((e) => {
         if (!alive) return;
-        if (e instanceof ApiError && e.status === 404 && store.getState().returned === sessionId) return letGo(sessionId);
+        if (isSessionGone(e) && store.getState().returned === sessionId) return letGo(sessionId);
         setLoadError(`${friendlyError(e)} What you scanned is still saved.`);
       })
       .finally(() => {

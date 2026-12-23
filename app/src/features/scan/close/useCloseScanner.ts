@@ -7,7 +7,7 @@ import { friendlyError } from '@/lib/problem';
 import { useCardsStore } from '../cards/cardsStore';
 import { clearPipelineData } from '../pipeline/clearPipelineData';
 import { getPipelineStore } from '../pipeline/pipelineStore';
-import { holdScan, isSessionClosed } from '../session/finished';
+import { holdScan, isSessionClosed, isSessionGone } from '../session/finished';
 import { getTrayStore } from '../tray/storage';
 import type { TrayStore } from '../tray/trayStore';
 import { closeStep, initialClose, type CloseEffect, type CloseEvent, type CloseState } from './closeMachine';
@@ -49,10 +49,10 @@ export function useCloseScanner({ store, libraryId, onLeave, onReview }: Deps) {
     try {
       if (sessionId) await abandonScanSession(sessionId);
     } catch (error) {
-      // A viewer cannot abandon (403), and a session that is gone (404) or finished (added or discarded, #964) needs nothing;
+      // A viewer cannot abandon (403), and a session that is gone or finished (added or discarded, #964) needs nothing;
       // anything else is worth another try.
       const nothingToDo =
-        error instanceof ApiError && (error.status === 403 || error.status === 404 || isSessionClosed(error) || error.problem.code === 'scan.already_committed');
+        error instanceof ApiError && (error.status === 403 || isSessionGone(error) || isSessionClosed(error) || error.problem.code === 'scan.already_committed');
       if (!nothingToDo) {
         dispatch({ type: 'discardFailed', message: `${friendlyError(error)} Your scan is still here.` });
         return;

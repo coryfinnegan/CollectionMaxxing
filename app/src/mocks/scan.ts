@@ -20,6 +20,15 @@ export const conflict = (code: string, detail: string) =>
 /** What the real API answers to a write on a scan that was added or discarded (ScanningErrors.SessionClosed). */
 export const sessionClosed = () => conflict('scan.session_closed', 'This scan session is already finished. Start a new one to scan more.');
 
+/** The two 404s of a scan (ScanningErrors): the phone tells them apart by `code`. */
+const notFound = (code: string, detail: string) =>
+  HttpResponse.json(
+    { type: `urn:collectionmaxxing:problem:${code}`, title: 'Not found', status: 404, detail, code },
+    { status: 404, headers: { 'Content-Type': 'application/problem+json' } },
+  );
+export const sessionNotFound = () => notFound('scan.session_not_found', "That scan session doesn't exist.");
+export const candidateNotFound = () => notFound('scan.candidate_not_found', "That scanned item doesn't exist in this session.");
+
 type Known = {
   release: ReleaseDto;
   /** The copies in the library (owned, lent or missing). */
@@ -267,7 +276,7 @@ export const handlers = [
 
   http.get('*/api/v1/scan-sessions/:id', ({ params, request }) => {
     const session = scanMock.sessions.get(String(params.id));
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
     const since = Number(new URL(request.url).searchParams.get('since') ?? 0);
     return HttpResponse.json({
       id: session.id,
@@ -287,7 +296,7 @@ export const handlers = [
 
   http.delete('*/api/v1/scan-sessions/:id', ({ params }) => {
     const session = scanMock.sessions.get(String(params.id));
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
     if (session.status === 'committed') return conflict('scan.already_committed', 'This scan session was already added to the library.');
     session.status = 'abandoned';
@@ -296,7 +305,7 @@ export const handlers = [
 
   http.get('*/api/v1/scan-sessions/:id/events', ({ params, request }) => {
     const session = scanMock.sessions.get(String(params.id));
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
     const last = Number(request.headers.get('Last-Event-ID') ?? 0);
     let stream: Stream | undefined;
     const body = new ReadableStream<Uint8Array>({
@@ -317,7 +326,7 @@ export const handlers = [
 
   http.post('*/api/v1/scan-sessions/:id/barcodes', async ({ params, request }) => {
     const session = scanMock.sessions.get(String(params.id));
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
     const body = (await request.json()) as {
       codes?: { value?: string | null; symbology?: string | null; copies?: number | null }[];
       candidateId?: string | null;
@@ -329,7 +338,7 @@ export const handlers = [
     if (boundId) {
       // A bound capture (Review's "Scan barcode"): the row upgrades in place, through the same answers as a fresh scan.
       const bound = session.candidates.find((c) => c.id === boundId);
-      if (!bound) return problem(404, 'Not found');
+      if (!bound) return candidateNotFound();
       if (session.status !== 'open') return sessionClosed();
       const value = codes[0]?.value?.trim();
       if (codes.length !== 1 || !value) return problem(400, 'A bound batch carries one code.');
@@ -378,7 +387,8 @@ export const handlers = [
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
     const session = scanMock.sessions.get(String(params.id));
     const candidate = session?.candidates.find((c) => c.id === params.cid);
-    if (!session || !candidate) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
+    if (!candidate) return candidateNotFound();
     if (session.status !== 'open') return sessionClosed();
     const body = (await request.json()) as { decision?: CandidateDto['decision'] | null; copies?: number | null };
     if (body.decision) candidate.decision = body.decision;

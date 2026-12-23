@@ -25,7 +25,7 @@ import { createTrayStore, flushTray, MemoryKeyValueStore } from '@/features/scan
 import { MOCK_LIBRARY_ID, mockAccount } from '@/mocks/data';
 import { resetItems } from '@/mocks/items';
 import { identifyMock } from '@/mocks/identify';
-import { conflict, scanMock } from '@/mocks/scan';
+import { candidateNotFound, conflict, scanMock, sessionNotFound } from '@/mocks/scan';
 import { reviewMock } from '@/mocks/scan-review';
 import { server } from '@/mocks/server';
 import { useLibraryStore } from '@/state/library';
@@ -402,7 +402,7 @@ describe('a photo, and a tray that has moved on', () => {
         '*/api/v1/scan-sessions/:id/identify',
         () => {
           tray!.getState().setSessionId(OTHER_SCAN);
-          return new HttpResponse(null, { status: 404 });
+          return sessionNotFound();
         },
         { once: true },
       ),
@@ -670,5 +670,213 @@ describe('Undo whose answer was lost, with a new scan since', () => {
     await screen.findByText(/Couldn't undo\./);
     await act(async () => tray().closeSession());
     expect(tray().sessionId).toBeNull();
+  });
+});
+
+const NEXT = 'a0000000-0000-4000-8000-000000000050';
+const SNAPSHOT = '*/api/v1/scan-sessions/:id';
+const made = () => [...scanMock.sessions.keys()].filter((id) => id !== SESSION && id !== NEXT);
+const startNext = () => scanMock.sessions.set(NEXT, { id: NEXT, libraryId: MOCK_LIBRARY_ID, seq: 0, candidates: [], answers: new Map(), status: 'open', provisionals: [] });
+const mountScanner = (tuning?: { resendMs: number }) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+  const sources: never[] = [];
+  return renderHook(() => useScanSession({ libraryId: MOCK_LIBRARY_ID, sources, store: getTrayStore(MOCK_LIBRARY_ID), ...(tuning ? { tuning } : {}) }), { wrapper });
+};
+/** The next snapshot says what the scan was when it was asked, and arrives only when released. */
+const slowSnapshot = () => {
+  const answer = gate();
+  server.use(
+    http.get(
+      SNAPSHOT,
+      async () => {
+        const body = { id: SESSION, status: session().status, candidates: session().candidates.map((c) => ({ ...c })), channel: 'home' };
+        await answer.held;
+        return HttpResponse.json(body);
+      },
+      { once: true },
+    ),
+  );
+  return answer;
+};
+/** Undo, as the server and the tray see it. */
+const undone = () =>
+  act(async () => {
+    session().status = 'open';
+    tray().takeBack(SESSION);
+  });
+const pause = (ms = 100) => act(async () => void (await new Promise((resolve) => setTimeout(resolve, ms))));
+
+describe('a Snap cover photo and a finished scan', () => {
+  const IDENTIFY = '*/api/v1/scan-sessions/:id/identify';
+  const CANNOT_SEND = "Couldn't look up a picture, so nothing was added from it. Take it again.";
+  const kit = () => {
+    const k = makeKit();
+    k.reader.script(readingOf([readItem('Dune')]));
+    k.tray.getState().setSessionId(SESSION);
+    return k;
+  };
+  const snapCover = (k: ReturnType<typeof kit>, candidateId: string) =>
+    act(async () => void (await new SnapPipeline(k.deps).onSnap({ photo: PHOTO, trigger: 'shutter', shotKind: 'single_cover' }, { bound: { candidateId, onDone: () => undefined } })));
+  /** Taken without a connection: it waits on the phone for the row it was taken for. */
+  const waitingCover = async () => {
+    const alien = row('Alien', 1);
+    seed([alien]);
+    const k = kit();
+    server.use(http.post(IDENTIFY, () => HttpResponse.error(), { once: true }));
+    await snapCover(k, alien.id);
+    expect(k.store.getState().snaps).toHaveLength(1);
+    return k;
+  };
+  const sendAgain = (k: ReturnType<typeof kit>) => act(async () => void (await new SnapPipeline(k.deps).flush()));
+
+  it('is dropped, and said, when its scan turns out to be finished', async () => {
+    const alien = row('Alien', 1);
+    seed([alien], 'committed');
+    const k = kit();
+
+    await snapCover(k, alien.id);
+    await sendAgain(k);
+
+    expect(k.store.getState().snaps).toEqual([]);
+    expect(k.tray.getState().problem).toBe(CANNOT_SEND);
+    expect(k.tray.getState().sessionId).toBeNull();
+    expect(made()).toEqual([]);
+  });
+
+  it('makes no scan for itself when the scan was added and the phone let go of it', async () => {
+    const k = await waitingCover();
+    session().status = 'committed';
+    k.tray.getState().closeSession();
+
+    await sendAgain(k);
+    await sendAgain(k);
+
+    expect(made()).toEqual([]);
+    expect(k.store.getState().snaps).toEqual([]);
+    expect(k.tray.getState().problem).toBe(CANNOT_SEND);
+  });
+
+  it('does not take the next, open scan away, and is not sent again', async () => {
+    const k = await waitingCover();
+    session().status = 'committed';
+    startNext();
+    k.tray.getState().setSessionId(NEXT);
+    const before = identifyMock.requests.length;
+
+    await sendAgain(k);
+    await sendAgain(k);
+
+    expect(k.tray.getState().sessionId).toBe(NEXT);
+    expect(k.store.getState().snaps).toEqual([]);
+    expect(identifyMock.requests.length - before).toBe(1);
+    expect(k.tray.getState().problem).toBe(CANNOT_SEND);
+    expect(made()).toEqual([]);
+  });
+});
+
+describe('a 404 that is not the scan', () => {
+  it('for a code, keeps the scan', async () => {
+    seed([row('Alien', 1)]);
+    server.use(http.post(BARCODES, () => candidateNotFound(), { once: true }));
+    tray().scan({ value: '999', symbology: 'ean-13' });
+
+    await flush();
+
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('for the question whether a scan is over, keeps the scan', async () => {
+    seed([row('Alien', 1)], 'committed');
+    server.use(http.get(SNAPSHOT, () => new HttpResponse(null, { status: 404 }), { once: true }));
+    tray().scan({ value: '999', symbology: 'ean-13' });
+
+    await flush();
+
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('for Discard, keeps the scan', async () => {
+    seed([row('Alien', 1)]);
+    sent('111');
+    server.use(http.delete(SNAPSHOT, () => new HttpResponse(null, { status: 404 }), { once: true }));
+    const onLeave = jest.fn();
+    const hook = await renderHook(() => useCloseScanner({ libraryId: MOCK_LIBRARY_ID, onLeave, onReview: jest.fn() }));
+
+    await act(async () => hook.result.current.request());
+    await act(async () => hook.result.current.choose('discard'));
+    await pause();
+
+    expect(tray().sessionId).toBe(SESSION);
+    expect(onLeave).not.toHaveBeenCalled();
+  });
+});
+
+describe('Undo while the phone is finding out whether a scan is over', () => {
+  it('keeps the scan that Undo brought back before the answer came', async () => {
+    seed([row('Alien', 1)], 'committed');
+    const status = slowSnapshot();
+    tray().scan({ value: '999', symbology: 'ean-13' });
+    let sending: Promise<void>;
+    await act(async () => {
+      sending = flushTray(getTrayStore(MOCK_LIBRARY_ID), flushDeps(MOCK_LIBRARY_ID));
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    });
+    await act(async () => tray().setSessionId(null));
+    await undone();
+
+    await status.release();
+    await act(async () => void (await sending!));
+
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('keeps it waiting behind the next scan', async () => {
+    seed([row('Alien', 1)], 'committed');
+    startNext();
+    tray().setSessionId(null);
+    tray().comeBackLater(SESSION);
+    tray().setSessionId(NEXT);
+    const status = slowSnapshot();
+    let patching: Promise<unknown>;
+    await act(async () => {
+      patching = patchCandidate(SESSION, session().candidates[0]!.id, { decision: 'accepted' }).catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    });
+    await act(async () => {
+      session().status = 'open';
+      tray().comeBackLater(SESSION);
+    });
+
+    await status.release();
+    await act(async () => void (await patching!));
+
+    expect(tray().comingBack).toEqual([SESSION]);
+  });
+
+  it('keeps it on the scanner, whose load was slow', async () => {
+    seed([row('Alien', 1, { createdItemId: 'i1' })], 'committed');
+    const status = slowSnapshot();
+    const { result } = await mountScanner();
+    await pause();
+    await undone();
+
+    await status.release();
+
+    expect(tray().sessionId).toBe(SESSION);
+    expect(result.current.notice).toBeNull();
+  });
+
+  it('keeps it in Review, whose load was slow', async () => {
+    seed([row('Alien', 1, { createdItemId: 'i1' })], 'committed');
+    const status = slowSnapshot();
+    await open();
+    await pause();
+    await undone();
+
+    await status.release();
+
+    expect(tray().sessionId).toBe(SESSION);
+    expect(screen.queryByText(/Added/)).toBeNull();
   });
 });

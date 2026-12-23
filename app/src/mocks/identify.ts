@@ -7,7 +7,7 @@
 import { HttpResponse, http } from 'msw';
 import type { CandidateDto, IdentifyItem, IdentifyRequest, ReleaseDto } from '@/api/generated/models';
 import { newMockId } from './data';
-import { handlers as barcodeHandlers, scanMock, sessionClosed } from './scan';
+import { candidateNotFound, handlers as barcodeHandlers, scanMock, sessionClosed, sessionNotFound } from './scan';
 
 const problem = (status: number, title: string, code?: string) =>
   HttpResponse.json({ title, status, ...(code ? { code } : {}) }, { status, headers: { 'Content-Type': 'application/problem+json' } });
@@ -217,7 +217,7 @@ function candidateFor(seq: number, item: IdentifyItem, shotKind: CandidateDto['s
 export const handlers = [
   http.post('*/api/v1/scan-sessions/:id/identify', async ({ params, request }) => {
     const session = scanMock.sessions.get(String(params.id));
-    if (!session) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
     const body = (await request.json()) as IdentifyRequest;
     identifyMock.requests.push({ sessionId: session.id, body });
     if (identifyMock.hold) await identifyMock.hold;
@@ -229,7 +229,7 @@ export const handlers = [
     if (body.candidateId) {
       // A bound cover (Review's "Snap cover"): the row upgrades in place, keeping its id, copies and decisions.
       const bound = session.candidates.find((c) => c.id === body.candidateId);
-      if (!bound) return problem(404, 'Not found');
+      if (!bound) return candidateNotFound();
       const replayed = identifyMock.answers.get(body.snapId);
       if (replayed) return HttpResponse.json({ candidates: replayed });
       if (session.status !== 'open') return sessionClosed();
@@ -278,7 +278,8 @@ export const handlers = [
     const match = /\/scan-sessions\/([^/]+)\/candidates\/([^/:]+):art$/.exec(new URL(request.url).pathname);
     const session = scanMock.sessions.get(match?.[1] ?? '');
     const candidate = session?.candidates.find((c) => c.id === match?.[2]);
-    if (!session || !candidate) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
+    if (!candidate) return candidateNotFound();
     if (session.status !== 'open') return sessionClosed();
     const body = (await request.json()) as { distances?: { releaseId: string; distance: number }[] };
     const distances = body.distances ?? [];
@@ -303,7 +304,8 @@ export const handlers = [
     const match = /\/scan-sessions\/([^/]+)\/candidates\/([^/:]+):verify-cover$/.exec(new URL(request.url).pathname);
     const session = scanMock.sessions.get(match?.[1] ?? '');
     const candidate = session?.candidates.find((c) => c.id === match?.[2]);
-    if (!session || !candidate) return problem(404, 'Not found');
+    if (!session) return sessionNotFound();
+    if (!candidate) return candidateNotFound();
     if (session.status !== 'open') return sessionClosed();
     const form = await request.formData().catch(() => null);
     // The React Native types do not describe the file parts; the mock server sees web Files.

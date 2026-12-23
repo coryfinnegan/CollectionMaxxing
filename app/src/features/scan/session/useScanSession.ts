@@ -19,7 +19,8 @@ import { getTrayStore } from '../tray/storage';
 import { flushTray, type TrayStore } from '../tray/trayStore';
 import { lineStatus } from '../tray/tray';
 import { useAutoCommitUndoStore } from './autoCommitUndo';
-import { addedCount, holdScan, isHeld, letGoOfScan } from './finished';
+import { addedCount, holdScan, isFinished, isHeld, letGoOfScan } from './finished';
+import { watchReopen } from './reopened';
 import { enterScanner, flushDeps, followSession, isScannerOpen, loadSessionSnapshot, mergeSnapshotIntoCards, resumeCursor } from './sessionApi';
 import { flushDiscardOutbox, getDiscardOutbox } from './discards';
 import { seedFromSnapshot } from './sessionCounters';
@@ -177,6 +178,7 @@ export function useScanSession({
       let cursor: string | undefined;
       // Kept until the snapshot says what became of it, so that what was added can be said.
       const release = holdScan(sessionId);
+      const untouched = watchReopen(sessionId);
       try {
         await flushDiscardOutbox({ libraryId }).catch(() => 0);
         if (cancelled) return;
@@ -184,7 +186,7 @@ export function useScanSession({
         if (cancelled) return; // another library's scanner is open now: its cards are not this session's
         release();
         // Finished on the server, and the answer that said so never arrived (#964). Review decides while it is finding out itself.
-        if (snapshot.status !== 'open' && !isHeld(sessionId)) {
+        if (isFinished(snapshot.status) && !isHeld(sessionId) && untouched()) {
           const returned = store.getState().returned === sessionId;
           letGoOfScan(store, sessionId, libraryId);
           const added = addedCount(snapshot.candidates);

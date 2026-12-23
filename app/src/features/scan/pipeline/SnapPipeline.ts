@@ -399,6 +399,12 @@ export class SnapPipeline {
           continue;
         }
         sessionId = tray.getState().sessionId;
+        if (!sessionId && snap.boundCandidateId) {
+          // It was taken for a row of a scan that is over. A new scan has no such row, so none is made for it (#964).
+          refused.push(CANNOT_SEND);
+          await this.drop(snap.snapId);
+          continue;
+        }
         if (!sessionId) {
           const made = await api.createSession(this.deps.libraryId, this.sessionBody());
           // A scan can have taken the tray meanwhile (Undo, or one coming back): it is not replaced, the picture goes into it.

@@ -1,7 +1,7 @@
 // Mock of POST /scan-sessions/{id}/candidates/{cid}/photo (SCAN-2c, docs/04): the owner's own picture of one item, which becomes
 // that item's cover when the scan is added. Like the real API: JPEG only, 4 MB at most, and a viewer cannot send one (403).
 import { HttpResponse, http } from 'msw';
-import { scanMock, sessionClosed } from './scan';
+import { candidateNotFound, scanMock, sessionClosed } from './scan';
 
 const MAX_BYTES = 4 * 1024 * 1024;
 
@@ -53,7 +53,7 @@ export const handlers = [
       return problem(status, 'That did not work.');
     }
     const candidate = scanMock.sessions.get(String(params.id))?.candidates.find((c) => c.id === params.cid);
-    if (!candidate) return problem(404, 'Not found');
+    if (!candidate) return candidateNotFound();
     if (scanMock.sessions.get(String(params.id))!.status !== 'open') return sessionClosed();
     if (!file) return problem(400, 'A photo is required.');
     if (file.type !== 'image/jpeg') return problem(415, 'Only JPEG pictures are accepted.');
