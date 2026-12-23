@@ -66,12 +66,17 @@ export interface PicSnap {
   shelfUpload?: true;
 }
 
+/** Why a photo the phone read nothing on came to nothing: the server found nothing either, or was too busy to say. */
+export type LostKind = 'unread' | 'busy';
+
 export interface PipelineState {
   snaps: PicSnap[];
   /** How many items the last finished read could not read, for "Get closer for these N". Cleared by the chip or the next snap. */
   unreadableCount: number;
   /** Snaps a killed app left half-read whose still is gone too: counted, never silently completed. Cleared by its chip. */
   orphanedCount: number;
+  /** Photos that came to nothing, kept until the person has seen it: it can happen with no screen open to say so. */
+  lost: { libraryId: string; kind: LostKind }[];
 }
 
 export type PipelineStore = PipelineState & {
@@ -91,6 +96,8 @@ export type PipelineStore = PipelineState & {
   dismissUnreadable(): void;
   noteOrphaned(): void;
   dismissOrphaned(): void;
+  noteLost(libraryId: string, kind: LostKind): void;
+  dismissLost(libraryId: string, kind?: LostKind): void;
   /** Drops snaps that were sent to a session other than `sessionId`: that scan is over. */
   sweep(sessionId: string | null, libraryId: string): void;
   /** Drops one library's snaps and keeps the others': Discard. */
@@ -101,7 +108,7 @@ export type PipelineStore = PipelineState & {
 function load(storage: KeyValueStore): PipelineState {
   try {
     const raw = storage.getString(STORAGE_KEY);
-    if (!raw) return { snaps: [], unreadableCount: 0, orphanedCount: 0 };
+    if (!raw) return { snaps: [], unreadableCount: 0, orphanedCount: 0, lost: [] };
     const parsed = JSON.parse(raw) as Partial<PipelineState>;
     const snaps = Array.isArray(parsed.snaps) ? parsed.snaps : [];
     return {
@@ -109,9 +116,10 @@ function load(storage: KeyValueStore): PipelineState {
       snaps: snaps.filter((s): s is PicSnap => typeof (s as Partial<PicSnap>).libraryId === 'string'),
       unreadableCount: typeof parsed.unreadableCount === 'number' ? parsed.unreadableCount : 0,
       orphanedCount: typeof parsed.orphanedCount === 'number' ? parsed.orphanedCount : 0,
+      lost: Array.isArray(parsed.lost) ? parsed.lost : [],
     };
   } catch {
-    return { snaps: [], unreadableCount: 0, orphanedCount: 0 }; // a damaged file must not stop the scanner opening
+    return { snaps: [], unreadableCount: 0, orphanedCount: 0, lost: [] }; // a damaged file must not stop the scanner opening
   }
 }
 
@@ -171,20 +179,23 @@ export function createPipelineStore({ storage }: { storage: KeyValueStore }): St
       dismissUnreadable: () => set({ unreadableCount: 0 }),
       noteOrphaned: () => set({ orphanedCount: get().orphanedCount + 1 }),
       dismissOrphaned: () => set({ orphanedCount: 0 }),
+      noteLost: (libraryId, kind) => set({ lost: [...get().lost, { libraryId, kind }] }),
+      dismissLost: (libraryId, kind) => set({ lost: get().lost.filter((l) => l.libraryId !== libraryId || (kind !== undefined && l.kind !== kind)) }),
       sweep: (sessionId, libraryId) => {
         const snaps = get().snaps.filter((s) => s.libraryId !== libraryId || !s.sent || s.sessionId === sessionId);
         if (snaps.length !== get().snaps.length) set({ snaps });
       },
       clearLibrary: (libraryId) => {
         const snaps = get().snaps.filter((s) => s.libraryId !== libraryId);
-        if (snaps.length !== get().snaps.length) set({ snaps });
+        const lost = get().lost.filter((l) => l.libraryId !== libraryId);
+        if (snaps.length !== get().snaps.length || lost.length !== get().lost.length) set({ snaps, lost });
       },
-      clear: () => set({ snaps: [], unreadableCount: 0, orphanedCount: 0 }),
+      clear: () => set({ snaps: [], unreadableCount: 0, orphanedCount: 0, lost: [] }),
     };
   });
   store.subscribe((state) => {
     try {
-      storage.set(STORAGE_KEY, JSON.stringify({ snaps: state.snaps, unreadableCount: state.unreadableCount, orphanedCount: state.orphanedCount }));
+      storage.set(STORAGE_KEY, JSON.stringify({ snaps: state.snaps, unreadableCount: state.unreadableCount, orphanedCount: state.orphanedCount, lost: state.lost }));
     } catch {
       // Storage full or unavailable: the pipeline still works for this run.
     }

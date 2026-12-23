@@ -5,6 +5,7 @@ import { useWindowDimensions } from 'react-native';
 import { ReviewList, type ReviewProps } from './ReviewList';
 import { ReviewWalk } from './ReviewWalk';
 import { useReview } from './useReview';
+import { useReviewAnnouncements } from './useReviewAnnouncements';
 
 /**
  * Below this width Review is the walk. Every iPhone is under 450 pt. It sits below WIDE_BREAKPOINT (768) so a tablet-width window,
@@ -15,6 +16,7 @@ export const WALK_MAX_WIDTH = 600;
 export function ReviewScreen(props: ReviewProps) {
   const { width } = useWindowDimensions();
   const review = useReview({ libraryId: props.libraryId, sessionId: props.sessionId, undoMs: props.undoMs });
+  useReviewAnnouncements(review);
   // "See all" from the walk opens the list over the same Review, so nothing chosen is lost on the way.
   const [seeAll, setSeeAll] = useState(false);
   // A viewer cannot answer a card, so there is nothing to walk: they look at the list.

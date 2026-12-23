@@ -40,7 +40,7 @@ export function SkippedRows({
                   <View style={styles.what}>
                     <Text>{title}</Text>
                     <Text variant="caption" tone="muted">
-                      {skipReasonLabel(reason)}
+                      {skipReasonLabel(reason, candidate.shotKind)}
                     </Text>
                   </View>
                   {canPutBack ? (

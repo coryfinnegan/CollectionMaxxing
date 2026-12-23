@@ -16,6 +16,7 @@ import { spacing } from '@/theme/tokens';
 import { Button, Text } from '@/ui';
 import { motionMs } from '@/ui/motion';
 import { groupOf } from './grouping';
+import { serverReadDifferently } from './skipped';
 import { COVER_WIDTH, COVER_WIDTH_LARGE_TEXT, LARGE_TEXT_SCALE, MatchReel, type MatchOption } from './MatchReel';
 import { ABOUT_HERE_LABEL, ABOUT_HERE_LINE, isTall, PHONE_UNMARKED_LINE, UNMARKED_LINE, type Place } from './placement';
 import { keepable } from './provisionals';
@@ -49,7 +50,6 @@ export type CardModel = {
   localThumb?: string;
 };
 
-export const SERVER_SKIPPED_LINE = 'The server read this shelf differently';
 export const NOTHING_MATCHED = 'Nothing in the catalog matched';
 export const NO_PHOTO_LINE = 'No photo for this one.';
 const STRIP_MAX = 96;
@@ -247,7 +247,7 @@ export function WalkCard({
           {place && !still ? <Text tone="muted">{PHOTO_GONE}</Text> : null}
           {place?.still && place.box && place.soft ? <Text tone="muted">{ABOUT_HERE_LINE}</Text> : null}
           {place?.still && !place.box ? <Text tone="muted">{place.phoneRow ? PHONE_UNMARKED_LINE : UNMARKED_LINE}</Text> : null}
-          {showing.serverSkipped ? <Text tone="muted">{SERVER_SKIPPED_LINE}</Text> : null}
+          {showing.serverSkipped ? <Text tone="muted">{serverReadDifferently(showing.c.shotKind)}</Text> : null}
           {fixing && review.canAdd ? null : still && box && !ownPicture ? <SpineStrip still={still} box={box} max={stripMax} /> : null}
           {fixing && review.canAdd ? null : !still && showing.cropUri ? <CropStrip title={title} uri={showing.cropUri} /> : null}
 

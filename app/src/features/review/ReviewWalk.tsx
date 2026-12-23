@@ -6,6 +6,7 @@ import { useStore } from 'zustand';
 import type { CandidateDto, ReleaseDto } from '@/api/generated/models';
 import { useLocationsList } from '@/features/locations/useLocations';
 import { useCardsStore } from '@/features/scan/cards/cardsStore';
+import { LostPhotos } from '@/features/scan/tray/LostPhotos';
 import { getPipelineStore } from '@/features/scan/pipeline/pipelineStore';
 import { getSnapStore } from '@/features/scan/pipeline/snapStore';
 import { EmptyState, LoadingState, Screen, Snackbar, Text } from '@/ui';
@@ -227,7 +228,8 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
             {review.loadError}
           </Text>
         ) : null}
-        {review.loading ? null : reading ? (
+        <LostPhotos libraryId={libraryId} />
+        {review.loading ? null : review.lost ? null : reading ? (
           // A photo still being read is not nothing.
           <LoadingState label={reading} />
         ) : (
@@ -292,6 +294,7 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
         onSeeAll={onSeeAll}
         onUndo={(checkWalk ?? walk).stack.length > 0 && review.canAdd ? once(onUndo) : undefined}
       />
+      <LostPhotos libraryId={libraryId} />
       {extras}
     </Screen>
   );

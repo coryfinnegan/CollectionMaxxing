@@ -91,10 +91,17 @@ export function useReview({
     return skippedRows([...skipped, ...skippedCandidates(Object.values(serverSkipped)).filter((c) => !known.has(c.id) && !kept.has(c.id))]);
   }, [skipped, serverSkipped, rescued]);
   const groups = useMemo(() => groupCandidates(list), [list]);
-  // A cover the PC is still reading has no card yet (#935). Adding now would close the scan without it, so Add waits the few seconds.
+  // Photos with no card yet: a cover whose card is held, and a photo nothing was read on, however long the server takes. Adding
+  // closes the scan without them, so it takes a second, deliberate tap.
   const held = useCardsStore((s) => s.held);
   const snaps = useStore(getPipelineStore(), (s) => s.snaps);
-  const waitingOnCover = snaps.some((s) => s.libraryId === libraryId && s.sent && s.sessionId === sessionId && !!held[s.snapId]);
+  const unreadPhotos = snaps.filter(
+    (s) =>
+      s.libraryId === libraryId &&
+      (!s.sent || s.sessionId === sessionId) &&
+      ((s.sent && !!held[s.snapId]) || (s.phase === 'read' && s.items.length === 0 && (!s.sent || !!s.shelfUpload))),
+  ).length;
+  const snapsLost = useStore(getPipelineStore(), (s) => s.lost.some((l) => l.libraryId === libraryId));
   // Photos still being read for this scan, here or on the server: their finds join as they arrive.
   const reading = stillReadingLine(
     snaps.filter((s) => s.libraryId === libraryId && (!s.sent || s.sessionId === sessionId) && (s.phase === 'reading' || !s.sent || !!s.shelfUpload)).length,
@@ -290,8 +297,8 @@ export function useReview({
     [libraryId, canAdd, sessionId],
   );
 
-  const commit = async () => {
-    if (inFlight.current || !canAdd || !sessionId || count === 0 || waitingOnCover) return; // a second tap while the first is running is ignored
+  const commit = async ({ without = false } = {}) => {
+    if (inFlight.current || !canAdd || !sessionId || count === 0 || (unreadPhotos > 0 && !without)) return; // a second tap while the first is running is ignored
     inFlight.current = true;
     setCommitting(true);
     setCommitError(null);
@@ -413,7 +420,8 @@ export function useReview({
     inStore,
     count,
     committing,
-    waitingOnCover,
+    unreadPhotos,
+    lost: snapsLost,
     reading,
     commitError,
     toast,

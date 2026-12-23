@@ -102,6 +102,7 @@ export const useCardsStore = create<CardsState>((set, get) => ({
     const skipped = { ...get().skipped };
     const holding = { ...get().holding };
     let changed = false;
+    const gone = new Set<string>(); // the phone's own cards of the rows the server skipped go with them
     for (const row of rows) {
       const known = byId[row.id] ?? holding[row.id] ?? skipped[row.id];
       if (!known && needCard) continue; // nothing of it is shown: it never was, or the person removed it
@@ -110,9 +111,12 @@ export const useCardsStore = create<CardsState>((set, get) => ({
       delete byId[row.id];
       delete holding[row.id];
       skipped[row.id] = { ...skipped[row.id], ...row };
+      if (row.localId ?? known?.localId) gone.add((row.localId ?? known?.localId)!);
       changed = true;
     }
-    if (changed) set({ byId, skipped, holding });
+    if (!changed) return;
+    const local = Object.fromEntries(Object.entries(get().local).filter(([, card]) => !gone.has(card.localId ?? '')));
+    set({ byId, skipped, holding, local });
   },
   merge(incoming, { announce = true } = {}) {
     const byId = { ...get().byId };

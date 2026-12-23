@@ -18,7 +18,7 @@ import { withoutDiscarded } from '../session/discards';
 import { announce } from '../session/sessionApi';
 import { isSingleItemShot } from '../shotkind/shotKind';
 import { MAX_VERIFY_BYTES, type CoverVerifyDeps } from './coverVerify';
-import type { PicSnap } from './pipelineStore';
+import type { LostKind, PicSnap } from './pipelineStore';
 import type { PipelineDeps } from './SnapPipeline';
 
 /** The long edge the still is shrunk to before it leaves the phone (the server takes up to 4096 px). */
@@ -27,6 +27,15 @@ export const SHELF_LONG_EDGE = 2048;
 export const COVER_LONG_EDGE = 1024;
 /** How long a cover's phone read is held back for the PC's: a cold start included. A later answer still settles the row. */
 export const COVER_WAIT_MS = 8_000;
+/** The wait starts over as the cover moves along (queued, then sending), but no card is held longer than this after the snap. */
+export const COVER_HARD_WAIT_MS = 20_000;
+/**
+ * A photo the phone read nothing on has only the server to name it, so a busy server is asked this many times before it is given up:
+ * the first tries as for any photo, then 30 s, 60 s, 2 min, 4 min and 5 min apart.
+ */
+export const WORDLESS_MAX_TRIES = 8;
+const FIRST_BUSY_BACKOFF_MS = 30_000;
+const BUSY_STATUSES = [429, 502, 503, 504];
 /** How long one upload may take. A read takes 12 to 30 seconds, sometimes longer after the server has been idle. */
 export const SHELF_TIMEOUT_MS = 150_000;
 /** A busy or unavailable server is asked this many times in all, with the wait it names between them. */
@@ -59,6 +68,9 @@ const codeIs = (error: ApiError, code: string) => error.problem.code === code ||
 /** A cover snap: one item, not a shot for one Review row (the server takes none of those). */
 export const isCoverSnap = (snap: Pick<PicSnap, 'shotKind' | 'boundCandidateId'>) => isSingleItemShot(snap.shotKind) && !snap.boundCandidateId;
 
+/** A photo the phone read nothing on: the server's reader is all there is to name it. */
+const isWordless = (snap: Pick<PicSnap, 'items' | 'phase'>) => snap.phase === 'read' && snap.items.length === 0;
+
 /** A shelf snap: not a single cover, a loose item or a barcode, and not a cover shot for one Review row. */
 export const isShelfSnap = (snap: Pick<PicSnap, 'shotKind' | 'boundCandidateId'>) =>
   !isSingleItemShot(snap.shotKind) && snap.shotKind !== 'barcode' && !snap.boundCandidateId;
@@ -79,6 +91,10 @@ export class ShelfUpgrades {
   /** The covers held back once already in this run, and the timers that end the wait. */
   private readonly armed = new Set<string>();
   private readonly holds = new Map<string, ReturnType<typeof setTimeout>>();
+  /** When each held cover is shown whatever happens. */
+  private readonly limits = new Map<string, number>();
+  /** Photos on the longer back-off: they wait their turn without holding up the ones behind them. */
+  private readonly later = new Set<string>();
   /** Told when a photo the phone could read nothing on came to nothing at the server too. */
   private onNothing: () => void = () => undefined;
   /** The one timer that runs the queue again when the oldest snap's wait (Retry-After, back-off) is over. */
@@ -104,6 +120,11 @@ export class ShelfUpgrades {
     return this.deps.shelf;
   }
 
+  /** A library switch or sign-out stopped the queue; opening the library again starts it. */
+  get isStopped() {
+    return this.stopped;
+  }
+
   setNothingHandler(handler: () => void) {
     this.onNothing = handler;
   }
@@ -116,38 +137,55 @@ export class ShelfUpgrades {
 
   /**
    * A cover is about to be asked about: its rows stay off the screen until the server's read lands, cannot come, or `COVER_WAIT_MS`
-   * passes. Rows already shown stay shown.
+   * passes. Rows already shown stay shown. `again` is a send after one that never arrived: the hard limit counts from it, as nothing
+   * of the cover can have been shown by then.
    */
-  hold(snapId: string) {
+  hold(snapId: string, { again = false } = {}) {
     const snap = this.deps.store.getState().snaps.find((s) => s.snapId === snapId);
     if (!snap || !isCoverSnap(snap) || !this.readable(snap)) return;
     this.armed.add(snapId);
     useCardsStore.getState().hold(snapId, snap.items.map((i) => i.localId));
+    this.limits.set(snapId, (again ? this.now() : snap.createdAt) + COVER_HARD_WAIT_MS);
+    this.arm(snapId);
+  }
+
+  /** The wait starts over (the cover is queued, or its own upload starts), up to the hard limit. Only a cover still held. */
+  private rearm(snapId: string) {
+    if (this.holds.has(snapId)) this.arm(snapId);
+  }
+
+  private arm(snapId: string) {
     clearTimeout(this.holds.get(snapId));
-    const timer = setTimeout(() => this.show(snapId), this.shelf?.waitMs ?? COVER_WAIT_MS);
+    const left = (this.limits.get(snapId) ?? 0) - this.now();
+    const timer = setTimeout(() => this.show(snapId), Math.max(0, Math.min(this.shelf?.waitMs ?? COVER_WAIT_MS, left)));
     (timer as { unref?: () => void }).unref?.();
     this.holds.set(snapId, timer);
   }
 
-  /** The wait for a cover is over: what is known about it joins the cards. */
-  private show(snapId: string) {
+  private forgetHold(snapId: string) {
     clearTimeout(this.holds.get(snapId));
     this.holds.delete(snapId);
+    this.limits.delete(snapId);
+  }
+
+  /** The wait for a cover is over: what is known about it joins the cards. */
+  private show(snapId: string) {
+    this.forgetHold(snapId);
     announce(useCardsStore.getState().release(snapId));
   }
 
   /** The scan a held cover belongs to is over: nothing of it is shown. */
   private unhold(snapId: string) {
-    clearTimeout(this.holds.get(snapId));
-    this.holds.delete(snapId);
+    this.forgetHold(snapId);
     useCardsStore.getState().drop(snapId);
   }
 
-  /** A snap with no rows of its own that the server will add nothing to: off the receipt, its pictures deleted. */
-  private dropEmpty(snapId: string) {
+  /** A snap with no rows of its own that the server will add nothing to: off the receipt, its pictures deleted, and the loss noted. */
+  private dropEmpty(snapId: string, lost: LostKind = 'unread') {
     const snap = this.deps.store.getState().snaps.find((s) => s.snapId === snapId);
-    if (!snap || snap.phase !== 'read' || snap.items.length > 0) return false;
+    if (!snap || !isWordless(snap)) return false;
     this.deps.store.getState().removeSnap(snapId);
+    this.deps.store.getState().noteLost(snap.libraryId, lost);
     this.deps.snaps.unpin(snapId);
     void Promise.all([this.deps.snaps.forget(snapId), discardPicturesOf(snapId)]);
     return true;
@@ -177,10 +215,9 @@ export class ShelfUpgrades {
     this.inFlight?.controller.abort();
     for (const snapId of [...this.holds.keys()]) this.unhold(snapId);
     this.armed.clear();
-    for (const snap of this.queued()) {
-      this.deps.store.getState().setShelfUpload(snap.snapId, false);
-      this.dropEmpty(snap.snapId);
-    }
+    this.later.clear();
+    // A photo with nothing read on it has only this upload: it stays queued for its library. (Sign-out and Discard remove the snaps.)
+    for (const snap of this.queued()) if (!isWordless(snap)) this.deps.store.getState().setShelfUpload(snap.snapId, false);
   }
 
   /** `identify` answered for this snap: it joins the queue when the server can read what it is (a shelf or a cover). */
@@ -194,6 +231,7 @@ export class ShelfUpgrades {
     }
     this.deps.store.getState().setShelfUpload(snapId, true);
     this.deps.snaps.pin(snapId); // the still stays until the upgrade is done or given up
+    this.rearm(snapId);
     this.run();
   }
 
@@ -254,8 +292,12 @@ export class ShelfUpgrades {
   private async loop() {
     for (;;) {
       if (this.stopped) return;
-      const next = this.waiting()[0];
-      if (!next) return;
+      const waiting = this.waiting();
+      const next = waiting.find((s) => !this.later.has(s.snapId) || (this.retryAt.get(s.snapId) ?? 0) <= this.now());
+      if (!next) {
+        if (waiting.length > 0) this.wakeAt(Math.min(...waiting.map((s) => this.retryAt.get(s.snapId) ?? 0)));
+        return;
+      }
       if (!this.readable(next)) {
         this.finish(next.snapId, 'gave_up'); // the server cannot read this kind (any more): the phone's read stands
         continue;
@@ -268,6 +310,7 @@ export class ShelfUpgrades {
       const outcome = await this.upload(next);
       // No connection: no cover is going to be read soon, so none keeps its rows back.
       if (outcome === 'wait') for (const snapId of [...this.holds.keys()]) this.show(snapId);
+      if (outcome === 'retry_later' && this.later.has(next.snapId)) continue; // the ones behind it go meanwhile
       if (outcome === 'wait' || outcome === 'retry_later') {
         this.wakeAt(this.retryAt.get(next.snapId) ?? this.now());
         return;
@@ -287,7 +330,9 @@ export class ShelfUpgrades {
     const shelf = this.shelf;
     const sessionId = snap.sessionId;
     const stored = snaps.get(snap.snapId);
-    if (!shelf || !sessionId || !this.isCurrent(sessionId) || !stored) return this.finish(snap.snapId, 'gave_up');
+    if (sessionId && !this.isCurrent(sessionId)) return this.finish(snap.snapId, 'aborted');
+    if (!shelf || !sessionId || !stored) return this.finish(snap.snapId, 'gave_up');
+    this.rearm(snap.snapId);
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -316,7 +361,7 @@ export class ShelfUpgrades {
       this.adoptRows(snap.snapId, rows);
       return this.finish(snap.snapId, 'done');
     } catch (error) {
-      if (timedOut) return this.finish(snap.snapId, 'gave_up', 'timed out');
+      if (timedOut) return this.finish(snap.snapId, 'gave_up', 'timed out', 'busy');
       if (controller.signal.aborted) return this.finish(snap.snapId, 'aborted');
       if (!posting) return this.finish(snap.snapId, 'gave_up', 'the photo could not be prepared'); // a file problem is not the connection's
       return this.failed(snap.snapId, error);
@@ -334,8 +379,18 @@ export class ShelfUpgrades {
     if (status === 401) return this.waitForConnection(snapId); // signed out: the sign-in sends it
     if (status === 429 || status >= 500) {
       // Busy, unavailable or away (Retry-After): Apple's read stands and the same picture is asked again, a few times.
-      if ((this.tries.get(snapId) ?? 0) >= SHELF_MAX_TRIES) return this.finish(snapId, 'gave_up', `status ${status} after ${SHELF_MAX_TRIES} tries`);
-      this.retryAt.set(snapId, this.now() + Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, error.retryAfterMs ?? DEFAULT_WAIT_MS)));
+      const tries = this.tries.get(snapId) ?? 0;
+      const snap = this.deps.store.getState().snaps.find((s) => s.snapId === snapId);
+      const wordless = !!snap && isWordless(snap);
+      const limit = wordless ? WORDLESS_MAX_TRIES : SHELF_MAX_TRIES;
+      if (tries >= limit)
+        return this.finish(snapId, 'gave_up', `status ${status} after ${limit} tries`, BUSY_STATUSES.includes(status) ? 'busy' : 'unread');
+      let wait = Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, error.retryAfterMs ?? DEFAULT_WAIT_MS));
+      if (wordless && tries >= SHELF_MAX_TRIES) {
+        this.later.add(snapId);
+        wait = Math.min(MAX_OFFLINE_WAIT_MS, Math.max(wait, FIRST_BUSY_BACKOFF_MS * 2 ** (tries - SHELF_MAX_TRIES)));
+      }
+      this.retryAt.set(snapId, this.now() + wait);
       return 'retry_later';
     }
     // 404 (the server does not know the snap), 409 (not a shelf, the session is closed), 400, 413, 415 and the like: asking
@@ -355,14 +410,18 @@ export class ShelfUpgrades {
   }
 
   /** The upgrade is over for this snap, one way or another: it leaves the queue. Warnings carry a status, never a title or a path. */
-  private finish(snapId: string, outcome: Outcome, why?: string): Outcome {
+  private finish(snapId: string, outcome: Outcome, why?: string, lost: LostKind = 'unread'): Outcome {
+    // Aborted while its scan is still the one in the tray is a library switch: a photo with nothing else to name it stays queued.
+    const snap = this.deps.store.getState().snaps.find((s) => s.snapId === snapId);
+    if (outcome === 'aborted' && snap && isWordless(snap) && snap.sessionId && this.isCurrent(snap.sessionId)) return outcome;
+    this.later.delete(snapId);
     this.tries.delete(snapId);
     this.waits.delete(snapId);
     this.retryAt.delete(snapId);
     this.deps.store.getState().setShelfUpload(snapId, false);
     if (outcome !== 'aborted') {
       this.show(snapId); // after the merge above: the settled rows appear once
-      if (this.dropEmpty(snapId)) this.onNothing();
+      if (this.dropEmpty(snapId, lost)) this.onNothing();
     }
     if (outcome === 'gave_up' && why) logger.warn(`A shelf photo was not read by the server (${why}).`);
     return outcome;

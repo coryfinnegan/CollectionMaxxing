@@ -1,9 +1,8 @@
 // The swappable pieces of the Me tab, set once at app start and replaced by fakes in tests:
-// Face ID, the vision engine's availability, the setting storage and how a finished export reaches the person.
+// Face ID, what the server can read, the setting storage and how a finished export reaches the person.
 import { Share } from 'react-native';
 import { authHeaders } from '@/lib/auth/session';
 import { apiBaseUrl } from '@/lib/http';
-import type { RecognitionState } from '@/features/scan/recognition/EngineSelector';
 import { type KeyValueStore, MemoryKeyValueStore } from '@/features/scan/tray/trayStore';
 
 export interface Biometrics {
@@ -64,17 +63,29 @@ class DeviceAppIconSwitcher implements AppIconSwitcher {
   }
 }
 
-export interface RecognitionStatus {
-  /** The engine the next snap will try first, and the Apple Intelligence state behind that choice. */
-  state(): Promise<RecognitionState>;
+/** What the library's server can read, from its recognition config. */
+export interface Readers {
+  shelves: boolean;
+  covers: boolean;
 }
 
-/** The recognition selector's own answer, loaded on first use so the native module stays out of the web bundle and tests. */
-const deviceVision: RecognitionStatus = {
-  state: async () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { getRecognition } = require('@/features/scan/recognition/device') as typeof import('@/features/scan/recognition/device');
-    return getRecognition().selector.state();
+export interface ReaderStatus {
+  /** What the cached config says now. */
+  current(): Readers;
+  /** Asks the server again; the same answer when it cannot be asked. */
+  refresh(): Promise<Readers>;
+}
+
+/** The recognition config, loaded on first use so the native module stays out of the web bundle and tests. */
+const recognitionStore = () =>
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  (require('@/features/scan/recognition/device') as typeof import('@/features/scan/recognition/device')).getRecognition().store;
+
+const deviceReaders: ReaderStatus = {
+  current: () => ({ shelves: recognitionStore().shelfReader(), covers: recognitionStore().coverReader() }),
+  refresh: async () => {
+    await recognitionStore().refresh();
+    return deviceReaders.current();
   },
 };
 
@@ -206,7 +217,7 @@ function openSettingsStorage(): KeyValueStore {
 }
 
 let biometrics: Biometrics = new DeviceBiometrics();
-let vision: RecognitionStatus = deviceVision;
+let readers: ReaderStatus = deviceReaders;
 let sharer: ExportSharer = deviceSharer;
 let appIcon: AppIconSwitcher = new DeviceAppIconSwitcher();
 let storage: KeyValueStore | undefined;
@@ -219,9 +230,9 @@ export const getAppIcon = () => appIcon;
 export const setAppIcon = (next: AppIconSwitcher) => {
   appIcon = next;
 };
-export const getVision = () => vision;
-export const setVision = (next: RecognitionStatus) => {
-  vision = next;
+export const getReaders = () => readers;
+export const setReaders = (next: ReaderStatus) => {
+  readers = next;
 };
 export const getSharer = () => sharer;
 export const setSharer = (next: ExportSharer) => {

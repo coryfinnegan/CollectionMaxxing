@@ -1,6 +1,7 @@
 // Review while the PC still reads a cover (#935): the cover has no card yet, so the screen says it is being read rather than that
 // there is nothing, and Add waits, since adding closes the scan and would leave the cover behind.
-import { screen } from '@testing-library/react-native';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
+import { AccessibilityInfo } from 'react-native';
 import type { CandidateDto } from '@/api/generated/models';
 import { useCardsStore } from '@/features/scan/cards/cardsStore';
 import { createPipelineStore, getPipelineStore, setPipelineStore } from '@/features/scan/pipeline/pipelineStore';
@@ -83,4 +84,76 @@ it('holds Add back while a cover has no card yet', async () => {
   await open();
 
   expect((await screen.findByRole('button', { name: /^Add 1 item/ })).props.accessibilityState).toMatchObject({ disabled: true });
+});
+
+/** A cover with nothing read on it, waiting on the server long after any hold. */
+function seedWordless(sent = true) {
+  getPipelineStore().getState().addSnap({
+    snapId: 'snap-2',
+    libraryId: MOCK_LIBRARY_ID,
+    trigger: 'shutter',
+    shotKind: 'single_cover',
+    createdAt: 2,
+    thumbUri: 'file:///thumb.jpg',
+    phase: 'read',
+    sent,
+    ...(sent ? { sessionId: SESSION, shelfUpload: true as const } : {}),
+    items: [],
+    unreadableCount: 0,
+  });
+}
+const emma = () => candidate({ release: release(2, 'Emma', { format: 'paperback' }) });
+const addButton = () => screen.findByRole('button', { name: /^Add 1 item/ });
+
+it.each([
+  ['being read by the server', true],
+  ['still waiting to be sent', false],
+])('does not close the scan over a wordless cover %s', async (_name, sent) => {
+  seed([emma()]);
+  seedWordless(sent);
+  await open();
+
+  expect((await addButton()).props.accessibilityState).toMatchObject({ disabled: true });
+  expect(screen.getByText('1 photo is still being read. Adding now leaves it out.')).toBeTruthy();
+});
+
+it('adds without the photo when asked to', async () => {
+  seed([emma()]);
+  seedWordless();
+  await open();
+
+  await act(async () => void fireEvent.press(await screen.findByRole('button', { name: 'Add without it' })));
+
+  await waitFor(() => expect(scanMock.sessions.get(SESSION)!.status).not.toBe('open'));
+});
+
+it.each([
+  ['unread', "1 photo couldn't be read. Move closer and snap it again."],
+  ['busy', "Your library's server was busy, so 1 photo wasn't read. Snap it again."],
+] as const)('says a photo was lost (%s) rather than that there is nothing, until it is dismissed', async (kind, line) => {
+  seed([]);
+  getPipelineStore().getState().noteLost(MOCK_LIBRARY_ID, kind);
+  await open();
+
+  const chip = await screen.findByRole('button', { name: line });
+  expect(screen.queryByText('Nothing to review.')).toBeNull();
+  await act(async () => void fireEvent.press(chip));
+  expect(await screen.findByText('Nothing to review.')).toBeTruthy();
+});
+
+it('says so to VoiceOver when a photo is being read and when its card arrives', async () => {
+  const said = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => undefined);
+  seed([emma()]);
+  seedHeldCover();
+  await open();
+  await addButton();
+  expect(said).toHaveBeenCalledWith(READING);
+
+  await act(async () => {
+    useCardsStore.getState().merge([cover]);
+    useCardsStore.getState().release('snap-1');
+  });
+
+  expect(said).toHaveBeenCalledWith('Added to review: Dune');
+  said.mockRestore();
 });

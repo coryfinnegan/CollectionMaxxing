@@ -15,6 +15,7 @@ import { makeQueryClient, renderWithProviders } from '@/test/render';
 import { useLockSetting } from './appLock';
 import { registerLocalDataClearer } from './localData';
 import { RecognitionConfigStore } from '@/features/scan/recognition/config';
+import { DEFAULT_RECOGNITION_CONFIG } from '@/features/scan/recognition/defaults';
 import { setRecognition } from '@/features/scan/recognition/device';
 import { EngineSelector } from '@/features/scan/recognition/EngineSelector';
 import { RecordingVision } from '@/features/scan/recognition/fakes';
@@ -63,15 +64,34 @@ afterEach(() => {
 });
 
 describe('Settings > Recognition', () => {
-  it('says shelves and covers are read by your PC, with the printed text when it cannot be reached, whatever the phone can do', async () => {
-    for (const capabilities of [ready, unavailable('appleIntelligenceOff')]) {
-      recognitionWith(capabilities);
-      const view = await renderWithProviders(<SettingsScreen />);
-      expect(await screen.findByText('Shelves and covers: your PC')).toBeTruthy();
-      expect(screen.getByText("The photo goes to your PC to be read. If your PC can't be reached, this iPhone reads the text on it.")).toBeTruthy();
-      expect(screen.queryByText(/Apple/)).toBeNull();
-      await view.unmount();
-    }
+  /** A server whose config says what its reader can read. */
+  function serverReads(flags: object) {
+    const store = new RecognitionConfigStore({
+      storage: new MemoryKeyValueStore(),
+      fetcher: async () => ({ status: 'ok', body: { ...DEFAULT_RECOGNITION_CONFIG, ...flags } }),
+    });
+    setRecognition({ store, selector: new EngineSelector({ vision: new RecordingVision({}), settings: () => store.current() }) });
+  }
+
+  it.each([
+    [
+      { shelfReader: true, coverReader: true },
+      ["Shelves and covers: your library's server", "The photo goes to your library's server to be read. If it can't be reached, this iPhone reads the text on it."],
+    ],
+    [
+      { shelfReader: true },
+      [
+        "Shelves: your library's server",
+        'Covers: printed text',
+        "A shelf photo goes to your library's server to be read. This iPhone reads the text on a cover, and on a shelf when the server can't be reached.",
+      ],
+    ],
+    [{}, ['Shelves and covers: printed text', 'This iPhone reads the text on each photo.']],
+  ])('follows what the server says it can read (%j)', async (flags, lines) => {
+    serverReads(flags);
+    await renderWithProviders(<SettingsScreen />);
+    for (const line of lines) expect(await screen.findByText(line)).toBeTruthy();
+    expect(screen.queryByText(/your PC|Apple/)).toBeNull();
   });
 
   it('is hidden on the web, which offers Sign out and Sign-in methods', async () => {

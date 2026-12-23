@@ -20,7 +20,16 @@ export const SKIP_REASON_COPY: Record<NonNullable<SkipReason> | 'person', string
   person: 'You skipped it',
 };
 
-export const skipReasonLabel = (reason: SkipReason | null): string => SKIP_REASON_COPY[reason ?? 'person'];
+/** A cover or a loose item is not a shelf: what the server read differently is named for what was photographed. */
+export const serverReadDifferently = (shotKind: CandidateDto['shotKind'] | undefined): string =>
+  shotKind === 'single_cover'
+    ? 'The server read this cover differently'
+    : shotKind === 'loose_item'
+      ? 'The server read this photo differently'
+      : SKIP_REASON_COPY.server_did_not_see;
+
+export const skipReasonLabel = (reason: SkipReason | null, shotKind?: CandidateDto['shotKind']): string =>
+  reason === 'server_did_not_see' ? serverReadDifferently(shotKind) : SKIP_REASON_COPY[reason ?? 'person'];
 
 /**
  * A server read that a phone row stands in for (#885): the server saves it skipped as a repeat of that row. It is never shown as a

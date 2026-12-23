@@ -30,6 +30,7 @@ import { useScanSession, type SessionTuning } from '../session/useScanSession';
 import { useSessionCounters } from '../session/useSessionCounters';
 import { SessionSheet } from '../session/SessionSheet';
 import { defaultSessionContext, sessionCreateBody, type SessionContext } from '../session/sessionContext';
+import { LostPhotos } from '../tray/LostPhotos';
 import { ReceiptBar } from '../tray/ReceiptBar';
 import { lineStatus } from '../tray/tray';
 import { fixed, spacing, useColors } from '@/theme/tokens';
@@ -268,6 +269,7 @@ export function ScannerScreen({
               onPress={pictures.dismissOrphaned}
             />
           ) : null}
+          <LostPhotos libraryId={libraryId} store={pipeline?.store} />
           {photos.running && photos.progress ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}>
               <Text style={{ color: fixed.white }}>{photos.progress}</Text>

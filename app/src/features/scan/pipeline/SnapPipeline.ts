@@ -110,6 +110,8 @@ export class SnapPipeline {
   private readonly failures = new Map<string, number>();
   private readonly retryAt = new Map<string, number>();
   private readonly parked = new Set<string>();
+  /** Snaps a send of which failed: the next one holds its cover afresh. */
+  private readonly unsent = new Set<string>();
   private sessionBody: () => CreateScanSessionRequest = () => ({});
   private onNotice: (message: string | null) => void = () => undefined;
   private noticed = false;
@@ -118,10 +120,7 @@ export class SnapPipeline {
 
   constructor(private readonly deps: PipelineDeps) {
     this.upgrades = sharedShelfUpgrades(deps, () => this.now());
-    this.upgrades.setNothingHandler(() => {
-      this.onOutcome(false);
-      this.notify(NOTHING_READ);
-    });
+    this.upgrades.setNothingHandler(() => this.onOutcome(false)); // the pipeline store holds what is said about it
   }
 
   /** A barcode that can be read right now wins over a picture. */
@@ -384,8 +383,8 @@ export class SnapPipeline {
         if (!snap) continue; // removed while waiting
         if (snap.items.length === 0 && !this.deps.shelf?.coverEnabled()) {
           // Read for a server that no longer says it can read covers: there is nothing to send.
+          store.getState().noteLost(snap.libraryId, 'unread');
           await this.drop(snap.snapId);
-          this.notify(NOTHING_READ);
           continue;
         }
         let sessionId = tray.getState().sessionId;
@@ -394,29 +393,31 @@ export class SnapPipeline {
           tray.getState().setSessionId(sessionId);
         }
         identifying = true;
-        this.upgrades.hold(snap.snapId); // a cover's rows wait for the server's read, however they arrive
+        this.upgrades.hold(snap.snapId, { again: this.unsent.has(snap.snapId) }); // a cover's rows wait for the server's read, however they arrive
         const candidates = await api.identify(sessionId, identifyRequestOf(snap));
         identifying = false;
         const byLocalId: Record<string, string> = {};
         for (const c of candidates) if (c.localId) byLocalId[c.localId] = c.id;
         store.getState().markSent(snap.snapId, sessionId, byLocalId); // the server has it, whoever is looking
         this.failures.delete(snap.snapId);
-        // The server's read follows while the scan is the same one, whether or not this screen is still here (Review is a tap away).
-        const sameScan = tray.getState().sessionId === sessionId;
-        // The answer was asked for a scan that may be over by now (a library switch, a Discard): it goes nowhere. The session
-        // snapshot brings the cards back if the person returns to that scan.
-        if (!this.isCurrent(sessionId)) {
-          if (sameScan) this.upgrades.consider(snap.snapId);
+        this.unsent.delete(snap.snapId);
+        // The answer was asked for a scan that may be over by now (a Discard): it goes nowhere. The server's read is still asked
+        // for when only the library was switched; the session snapshot brings the cards back if the person returns to it.
+        if (tray.getState().sessionId !== sessionId) return;
+        if (this.stopped && this.upgrades.isStopped) {
+          this.upgrades.consider(snap.snapId);
           return;
         }
+        // A scanner that only closed (Review is a tap away) still draws the answer: the scan is the same one.
         // Rows the server skipped already (a repeat, a fragment) follow the one rule for skipped rows: no card, kept as skipped.
         const cards = useCardsStore.getState();
         announce(cards.merge(candidates.filter((c) => c.decision !== 'rejected')));
         cards.skip(candidates.filter((c) => c.decision === 'rejected'), { needCard: false });
         tray.getState().setOnline(true);
         this.upgrades.consider(snap.snapId); // the server's read follows, if it has one
-        this.finishBound(snap.snapId); // the row is upgraded now; a bound screen leaves
+        if (!this.stopped) this.finishBound(snap.snapId); // the row is upgraded now; a bound screen leaves
       } catch (error) {
+        this.unsent.add(next.snapId);
         const status = error instanceof ApiError ? error.status : undefined;
         if (identifying && error instanceof ApiError && status !== undefined && status >= 500 && !isServerAway(status)) {
           // The server is there and fell over on this picture. Another one may go through, so this one waits its turn

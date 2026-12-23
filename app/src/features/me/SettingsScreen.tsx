@@ -14,15 +14,46 @@ import { AppearanceSection } from './AppearanceSection';
 import { GetIphoneAppRow } from './GetIphoneAppRow';
 import { useLockSetting } from './appLock';
 import { clearLocalData } from './localData';
-import { getBiometrics } from './services';
+import { getBiometrics, getReaders, type Readers } from './services';
 import { signOutThisDevice } from './unpair';
 
+/** Who reads a photo, as the library's server says it can. */
+function readingLines({ shelves, covers }: Readers): { what: string[]; note: string } {
+  if (shelves && covers)
+    return {
+      what: ["Shelves and covers: your library's server"],
+      note: "The photo goes to your library's server to be read. If it can't be reached, this iPhone reads the text on it.",
+    };
+  if (shelves)
+    return {
+      what: ["Shelves: your library's server", 'Covers: printed text'],
+      note: "A shelf photo goes to your library's server to be read. This iPhone reads the text on a cover, and on a shelf when the server can't be reached.",
+    };
+  return { what: ['Shelves and covers: printed text'], note: 'This iPhone reads the text on each photo.' };
+}
+
 export function RecognitionSection() {
+  const [readers, setReaders] = useState<Readers>();
+  useEffect(() => {
+    let live = true;
+    const show = (next: Readers) => live && setReaders(next);
+    // What the cached config says first, then what the server says now. Neither can be read where the camera module is missing.
+    void (async () => {
+      show(getReaders().current());
+      show(await getReaders().refresh());
+    })().catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+  const lines = readers && readingLines(readers);
   return (
     <Card>
       <Text variant="heading">Recognition</Text>
-      <Text>Shelves and covers: your PC</Text>
-      <Text tone="muted">The photo goes to your PC to be read. If your PC can&apos;t be reached, this iPhone reads the text on it.</Text>
+      {lines?.what.map((line) => (
+        <Text key={line}>{line}</Text>
+      ))}
+      {lines ? <Text tone="muted">{lines.note}</Text> : null}
       <EvalsRow />
     </Card>
   );

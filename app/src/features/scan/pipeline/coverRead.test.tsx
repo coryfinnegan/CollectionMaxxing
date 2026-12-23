@@ -5,6 +5,7 @@ import { waitFor } from '@testing-library/react-native';
 import { HttpResponse, http } from 'msw';
 import type { CandidateDto } from '@/api/generated/models';
 import { logger } from '@/lib/auth/log';
+import { MOCK_LIBRARY_ID } from '@/mocks/data';
 import { identifyMock } from '@/mocks/identify';
 import { shelfMock } from '@/mocks/read-shelf';
 import { scanMock } from '@/mocks/scan';
@@ -15,8 +16,15 @@ import { createDiscardOutbox, setDiscardOutbox } from '../session/discards';
 import { mergeSnapshotIntoCards } from '../session/sessionApi';
 import { MemoryKeyValueStore } from '../tray/trayStore';
 import { pictureCounts, pictureLines } from './lines';
+import { RecordingVision, STILL } from '../recognition/fakes';
+import { RecognitionConfigStore } from '../recognition/config';
+import { DEFAULT_RECOGNITION_CONFIG } from '../recognition/defaults';
+import { setRecognition } from '../recognition/device';
+import { EngineSelector } from '../recognition/EngineSelector';
+import { clearPipelineData } from './clearPipelineData';
+import { createDevicePipelineDeps } from './device';
 import { createPipelineStore } from './pipelineStore';
-import { resumeShelfUploads, stopShelfUploads } from './shelfUpgrade';
+import { COVER_HARD_WAIT_MS, COVER_WAIT_MS, recheckShelfUploads, resumeShelfUploads, stopShelfUploads, WORDLESS_MAX_TRIES } from './shelfUpgrade';
 import { SnapPipeline } from './SnapPipeline';
 import { FakeShelfFiles, makeKit, readItem, readingOf, resetKit } from './testKit';
 
@@ -159,6 +167,8 @@ describe('what is sent', () => {
 
     expect(kit.reader.options.at(-1)).toEqual({ shotKind: 'single_cover' });
     expect(identifyMock.requests.at(-1)!.body).toMatchObject({ shotKind: 'single_cover', kind: 'cover' });
+    await new Promise((resolve) => setTimeout(resolve, 50)); // an upload would have started by now
+    await new Promise((resolve) => setTimeout(resolve, 50)); // an upload would have started by now
     expect(shelfMock.requests).toHaveLength(0);
   });
 
@@ -410,7 +420,7 @@ describe('a cover with no print on it', () => {
     expect(statuses(kit)).toEqual(['identifying']);
     release();
 
-    await waitFor(() => expect(kit.notices.at(-1)).toBe("Couldn't read that. Move a little closer."));
+    await waitFor(() => expect(kit.store.getState().lost).toEqual([{ libraryId: MOCK_LIBRARY_ID, kind: 'unread' }]));
     expect(kit.store.getState().snaps).toHaveLength(0);
   });
 
@@ -456,5 +466,241 @@ describe('a cover with no print on it', () => {
     kit.pipeline.removeItem(second.snapId, jaws.localId);
 
     expect(kit.store.getState().snaps).toHaveLength(1);
+  });
+});
+
+const nothingRead = () => readingOf([], { engine: 'vision_pipeline' });
+const busy = (times: number) => (shelfMock.refusals = Array.from({ length: times }, () => ({ status: 503, retryAfter: 1 })));
+const unread = { libraryId: MOCK_LIBRARY_ID, kind: 'unread' };
+
+describe('a wordless cover never vanishes without a word', () => {
+  it('stays queued through a library switch and is sent on the way back', async () => {
+    const kit = coverKit();
+    shelfMock.hold = new Promise(() => undefined);
+    kit.reader.script(nothingRead());
+    await kit.pipeline.onSnap(await coverShot(kit));
+    await sent();
+
+    stopShelfUploads(kit.store);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(kit.store.getState().snaps).toMatchObject([{ shelfUpload: true, items: [] }]);
+
+    shelfMock.hold = null;
+    shelfMock.rows = [serverRow('Akira')];
+    resumeShelfUploads(kit.deps);
+    await settled(kit);
+    expect(titles()).toEqual(['Akira']);
+  });
+
+  it('is cleared by signing out', async () => {
+    const kit = coverKit();
+    shelfMock.hold = new Promise(() => undefined);
+    kit.reader.script(nothingRead());
+    await kit.pipeline.onSnap(await coverShot(kit));
+    await sent();
+
+    await clearPipelineData();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(kit.store.getState()).toMatchObject({ snaps: [], lost: [] });
+  });
+
+  it('is recorded when nothing is found with no scanner open, and the record survives another launch', async () => {
+    const storage = new MemoryKeyValueStore();
+    const kit = coverKit({ storage });
+    offlineOnce();
+    kit.reader.script(nothingRead());
+    await kit.pipeline.onSnap(await coverShot(kit));
+    await waitFor(() => expect(kit.store.getState().snaps[0]?.shelfUpload).toBe(true));
+    const saved = new MemoryKeyValueStore();
+    saved.set('scan-pipeline-v1', storage.getString('scan-pipeline-v1')!);
+    stopShelfUploads(kit.store);
+
+    const store = createPipelineStore({ storage: saved });
+    kitStores.push(store);
+    resumeShelfUploads({ ...kit.deps, store });
+
+    await waitFor(() => expect(store.getState().lost).toEqual([unread]));
+    expect(createPipelineStore({ storage: saved }).getState().lost).toEqual([unread]);
+    store.getState().dismissLost(MOCK_LIBRARY_ID);
+    expect(createPipelineStore({ storage: saved }).getState().lost).toEqual([]);
+  });
+
+  it('is kept and asked again when the PC is busy, and says it was busy only when that runs out', async () => {
+    const kit = coverKit();
+    busy(WORDLESS_MAX_TRIES);
+    kit.reader.script(nothingRead());
+    await kit.pipeline.onSnap(await coverShot(kit));
+
+    for (let tries = 1; tries <= WORDLESS_MAX_TRIES; tries += 1) {
+      await waitFor(() => expect(shelfMock.requests).toHaveLength(tries));
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      if (tries < WORDLESS_MAX_TRIES) expect(kit.store.getState().snaps[0]?.shelfUpload).toBe(true);
+      kit.advance(10 * 60_000);
+      await kit.pipeline.flush();
+    }
+
+    await waitFor(() => expect(kit.store.getState().lost).toEqual([{ libraryId: MOCK_LIBRARY_ID, kind: 'busy' }]));
+    expect(kit.notices.filter(Boolean)).toEqual([]);
+  });
+
+  it('does not make other pictures wait out its longer back-off', async () => {
+    const kit = coverKit();
+    busy(3);
+    kit.reader.script(nothingRead(), readingOf([jaws]));
+    await kit.pipeline.onSnap(await coverShot(kit));
+    for (let tries = 1; tries < 3; tries += 1) {
+      await waitFor(() => expect(shelfMock.requests).toHaveLength(tries));
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      kit.advance(2_000);
+      await kit.pipeline.flush();
+    }
+    await waitFor(() => expect(shelfMock.requests).toHaveLength(3));
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    await kit.pipeline.onSnap(await coverShot(kit));
+
+    await waitFor(() => expect(titles()).toEqual(['Jaws']));
+    expect(kit.store.getState().snaps[0]?.shelfUpload).toBe(true);
+  });
+
+  it('is recorded when the server stops reading covers before it is sent', async () => {
+    const kit = coverKit();
+    identifyMock.failWith = 503;
+    kit.reader.script(nothingRead());
+    await kit.pipeline.onSnap(await coverShot(kit));
+    const asked = identifyMock.requests.length;
+
+    identifyMock.failWith = null as never;
+    kit.files.coverEnabled = false;
+    await kit.pipeline.flush();
+
+    expect(identifyMock.requests).toHaveLength(asked);
+    expect(kit.store.getState().snaps).toEqual([]);
+    expect(kit.store.getState().lost).toEqual([unread]);
+  });
+
+  it('is not sent for Review’s cover shot, which the server takes no picture of', async () => {
+    const kit = coverKit();
+    kit.reader.script(readingOf([phoneRead]), nothingRead());
+    await kit.pipeline.onSnap(await coverShot(kit));
+    await settled(kit);
+
+    await kit.pipeline.onSnap(await coverShot(kit), { bound: { candidateId: cards()[0]!.id, onDone: () => undefined } });
+
+    expect(identifyMock.requests).toHaveLength(1);
+    expect(kit.notices.at(-1)).toBe("Couldn't read that. Move a little closer.");
+  });
+});
+
+describe('how long a card is held', () => {
+  const HOLD = 61_234;
+
+  it('is 8 seconds, and never more than 20 from the snap', () => {
+    expect(COVER_WAIT_MS).toBe(8_000);
+    expect(COVER_HARD_WAIT_MS).toBe(20_000);
+  });
+
+  it('starts over when the upload is queued and when it starts', async () => {
+    const kit = coverKit();
+    const timers = jest.spyOn(global, 'setTimeout');
+    shelfMock.hold = new Promise(() => undefined);
+    kit.reader.script(readingOf([phoneRead]));
+    await kit.pipeline.onSnap(await coverShot(kit));
+    await sent();
+
+    expect(timers.mock.calls.filter((c) => c[1] === COVER_WAIT_MS)).toHaveLength(3); // identify, queued, upload
+  });
+
+  it('ends 20 seconds after the snap however late the upload starts', async () => {
+    const kit = coverKit({ waitMs: HOLD });
+    const { hold, release } = gate();
+    identifyMock.hold = hold;
+    shelfMock.hold = new Promise(() => undefined);
+    kit.reader.script(readingOf([phoneRead]));
+    const done = kit.pipeline.onSnap(await coverShot(kit));
+    await waitFor(() => expect(identifyMock.requests).toHaveLength(1));
+    kit.advance(COVER_HARD_WAIT_MS - 40);
+    release();
+    await done;
+
+    await waitFor(() => expect(titles()).toEqual(['Dune']));
+  });
+
+  it('forgets the hold of a discarded scan and of a stopped queue', async () => {
+    const discard = (kit: Kit) => {
+      kit.tray.getState().clear();
+      recheckShelfUploads(kit.store);
+    };
+    for (const end of [discard, (kit: Kit) => stopShelfUploads(kit.store)]) {
+      const kit = coverKit({ waitMs: HOLD });
+      shelfMock.hold = new Promise(() => undefined);
+      shelfMock.requests = [];
+      kit.reader.script(readingOf([phoneRead]));
+      await kit.pipeline.onSnap(await coverShot(kit));
+      await sent();
+      expect(Object.keys(useCardsStore.getState().held)).toHaveLength(1);
+
+      end(kit);
+
+      await waitFor(() => expect(useCardsStore.getState().held).toEqual({}));
+      expect(useCardsStore.getState().holding).toEqual({});
+      expect(cards()).toEqual([]);
+      stopShelfUploads(kit.store);
+      useCardsStore.getState().reset();
+      resetKit();
+    }
+  });
+});
+
+describe('the scanner closing before identify answers', () => {
+  it('draws the card all the same, so it shows when the PC agrees', async () => {
+    const kit = coverKit();
+    const { hold, release } = gate();
+    identifyMock.hold = hold;
+    kit.reader.script(readingOf([phoneRead]));
+    const done = kit.pipeline.onSnap(await coverShot(kit));
+    await waitFor(() => expect(identifyMock.requests).toHaveLength(1));
+    kit.pipeline.stop();
+    release();
+    await done;
+
+    await waitFor(() => expect(titles()).toEqual(['Dune']));
+  });
+});
+
+describe('the phone’s own match from before', () => {
+  it('leaves with the row the server skips', async () => {
+    useCardsStore.getState().showLocal({ id: 'local:s:a', localId: 'a', visibleText: 'Dune' } as CandidateDto);
+    useCardsStore.getState().hold('s', ['a']);
+    useCardsStore.getState().merge([{ id: 'x', localId: 'a', changeSeq: 1 }]);
+    useCardsStore.getState().skip([{ id: 'x', localId: 'a', changeSeq: 2, decision: 'rejected' } as CandidateDto]);
+    expect(useCardsStore.getState().local).toEqual({});
+  });
+});
+
+describe('what the phone itself reads with', () => {
+  afterEach(() => setRecognition(undefined));
+
+  it('is the printed text on a cover, never the picture model', async () => {
+    const vision = new RecordingVision({ [STILL.uri]: { text: [] } }, { capabilities: { available: true, vision: true, guidedGeneration: true, contextSize: 4096 } });
+    const store = new RecognitionConfigStore({ storage: new MemoryKeyValueStore(), fetcher: async () => ({ status: 'notModified' }) });
+    setRecognition({ store, selector: new EngineSelector({ vision, settings: () => store.current() }) });
+
+    const reading = await createDevicePipelineDeps(MOCK_LIBRARY_ID).recognition.read(STILL, () => {}, { shotKind: 'single_cover' });
+
+    expect(reading.engine).toBe('vision_pipeline');
+    expect(vision.readCalls).toEqual([]);
+  });
+
+  it.each([
+    ['a server from before covers', { shelfReader: true }, false],
+    ['a server that reads covers', { shelfReader: true, coverReader: true }, true],
+  ])('asks %s for covers only if it says it can', async (_name, flags, reads) => {
+    const store = new RecognitionConfigStore({
+      storage: new MemoryKeyValueStore(),
+      fetcher: async () => ({ status: 'ok', body: { ...DEFAULT_RECOGNITION_CONFIG, ...flags } }),
+    });
+    await store.refresh();
+    expect(store.coverReader()).toBe(reads);
   });
 });
