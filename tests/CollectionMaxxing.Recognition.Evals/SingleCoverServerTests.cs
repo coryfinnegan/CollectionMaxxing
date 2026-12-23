@@ -1,4 +1,5 @@
 using CollectionMaxxing.Application.Evals;
+using CollectionMaxxing.Application.ShelfReading;
 using CollectionMaxxing.TestSupport.Evals;
 using static CollectionMaxxing.Recognition.Evals.EvalFixtures;
 
@@ -126,6 +127,27 @@ public sealed class SingleCoverServerTests : IDisposable
 
         row.Items.Select(i => i.ReadTitle).ShouldBe(["Copper Meadow Song"], "the phone's side is Vision's row, not the Apple model's");
         EvalCombination.Of([model, vision], Truths()).Single().Items.Select(i => i.ReadTitle).ShouldBe(["Ashen Lantern Row"]);
+    }
+
+    private static GroundedItem Spine(string title) => NotFound(title) with { Read = new GroundedRead(null, null, null, null, null, null, "shelf_spine") };
+
+    [Fact]
+    public void A_phone_spine_read_that_found_nothing_gives_way_to_the_servers_title()
+    {
+        var row = ServerRow(Phone(Spine("Zebra Opvs")), Server(NotFound("Zebra Opus Nowhere")));
+
+        row.Items.Select(i => (i.ReadTitle, i.Unconfirmed)).ShouldBe([("Zebra Opus Nowhere", true)]);
+    }
+
+    [Fact]
+    public void Of_two_phone_items_of_the_servers_release_the_confirmed_one_is_the_card()
+    {
+        var doubtful = Book("Quill Harbor Tides") with { Unconfirmed = true, ResolvedBy = "model" };
+        var sure = Book("Quill Harbor Tides") with { ResolvedBy = "vision_text" };
+
+        var row = ServerRow(Phone(doubtful, sure), Server(Book("Quill Harbor Tides")));
+
+        row.Items.ShouldBe([sure]);
     }
 
     [Theory]
@@ -287,6 +309,20 @@ public sealed class SingleCoverServerTests : IDisposable
         var run = Evaluate([.. ARunFromTheNewApp(), Photo("s1", Vision, [Book("Ashen Lantern Row")]), Photo("s1", ServerModel, [Book("Ashen Lantern Row")])]);
 
         run.Summary.Gate.Engine.ShouldBe("server_vision");
+    }
+
+    [Fact]
+    public void A_cover_reading_is_its_first_titled_item_as_the_app_takes_it()
+    {
+        var reading = new ServerReading(
+            new ShelfReadResult(
+                [new ShelfReadItem(" ", "", ShelfItemKind.Book), new ShelfReadItem("Quill Harbor Tides", "", ShelfItemKind.Book), new ShelfReadItem("Spare Words", "", ShelfItemKind.Book)],
+                ShelfReadStatus.Ok),
+            10,
+            Cover: true);
+
+        ServerReadInput.Of("c1", reading).Items!.Select(i => i.Read.Title).ShouldBe(["Quill Harbor Tides"]);
+        ServerReadInput.Of("c1", reading with { Cover = false }).Items!.Count.ShouldBe(3);
     }
 
     [Fact]

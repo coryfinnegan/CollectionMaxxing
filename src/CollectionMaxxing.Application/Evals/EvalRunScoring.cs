@@ -56,10 +56,11 @@ public sealed class EvalRunScoring(
         CancellationToken cancellationToken,
         IReadOnlyList<WorkKind?>? kindsOfTheSnap = null,
         IReadOnlyCollection<string>? platformsOfTheSnap = null,
-        IdentifyKind identifyKind = IdentifyKind.Shelf)
+        IdentifyKind identifyKind = IdentifyKind.Shelf,
+        bool oneItem = false)
     {
         var shot = result.Outcome == EvalOutcome.Ok
-            ? await grounder.GroundWithSkipsAsync(result.Engine!.Value, result.Items ?? [], memo, result.PrintKind, cancellationToken, kindsOfTheSnap, platformsOfTheSnap, identifyKind)
+            ? await grounder.GroundWithSkipsAsync(result.Engine!.Value, result.Items ?? [], memo, result.PrintKind, cancellationToken, kindsOfTheSnap, platformsOfTheSnap, identifyKind, oneItem)
             : new GroundedShot([], 0);
         var items = shot.Items;
         return new GroundedPhoto(
@@ -127,11 +128,12 @@ public sealed class EvalRunScoring(
         var printedPlatforms = IdentifyCleaning.PrintedPlatforms(
             results.Where(r => r.Outcome == EvalOutcome.Ok).SelectMany(r => r.Items ?? []).Select(i => i.Read));
         var grounded = new List<GroundedPhoto>(results.Count);
+        var oneItem = results.Count > 0 && results[0].PhotoId is { } shotId && EvalShots.IsOneItem(golden, shotId);
         var appleIndex = -1;
         var visionIndex = -1;
         for (var i = 0; i < results.Count; i++)
         {
-            grounded.Add(await GroundAsync(results[i], memo, cancellationToken, platformsOfTheSnap: printedPlatforms));
+            grounded.Add(await GroundAsync(results[i], memo, cancellationToken, platformsOfTheSnap: printedPlatforms, oneItem: oneItem));
             if (results[i].Engine == ScanEngine.AppleModel)
             {
                 appleIndex = i;
@@ -149,14 +151,14 @@ public sealed class EvalRunScoring(
         if (appleIndex >= 0 && visionIndex >= 0 && results[appleIndex].Outcome == EvalOutcome.Ok && results[visionIndex].Outcome == EvalOutcome.Ok
             && EvalCombination.StandingModelKinds(grounded[visionIndex], grounded[appleIndex]) is { Count: > 0 } modelKinds)
         {
-            grounded[visionIndex] = await GroundAsync(results[visionIndex], memo, cancellationToken, modelKinds, printedPlatforms);
+            grounded[visionIndex] = await GroundAsync(results[visionIndex], memo, cancellationToken, modelKinds, printedPlatforms, oneItem: oneItem);
         }
 
         var apple = appleIndex >= 0 ? results[appleIndex] : null;
         var printKind = results.FirstOrDefault(r => r.Engine == ScanEngine.VisionPipeline && r.Outcome == EvalOutcome.Ok)?.PrintKind;
         if (apple is { Outcome: EvalOutcome.Ok } && printKind is { } kind)
         {
-            grounded[appleIndex] = await WithPrintLentAsync(grounded[appleIndex], apple, kind, memo, printedPlatforms, cancellationToken);
+            grounded[appleIndex] = await WithPrintLentAsync(grounded[appleIndex], apple, kind, memo, printedPlatforms, oneItem, cancellationToken);
         }
 
         if (server != ServerReadMode.None && serverReadings is { IsConfigured: true } && results.Count > 0 && results[0].PhotoId is { } photoId)
@@ -184,9 +186,10 @@ public sealed class EvalRunScoring(
 
     /// <summary>The row's own items stay as they are; its same items are grounded again with the shelf's printed kind lent (<see cref="GroundedPhoto.ItemsLentPrint"/>).</summary>
     private async Task<GroundedPhoto> WithPrintLentAsync(
-        GroundedPhoto row, EvalPhotoInput input, WorkKind printKind, EvalGroundingMemo memo, IReadOnlyCollection<string> printedPlatforms, CancellationToken cancellationToken)
+        GroundedPhoto row, EvalPhotoInput input, WorkKind printKind, EvalGroundingMemo memo, IReadOnlyCollection<string> printedPlatforms, bool oneItem, CancellationToken cancellationToken)
     {
-        var lent = await grounder.GroundWithSkipsAsync(ScanEngine.AppleModel, input.Items ?? [], memo, printKind, cancellationToken, platformsOfTheSnap: printedPlatforms);
+        var lent = await grounder.GroundWithSkipsAsync(
+            ScanEngine.AppleModel, input.Items ?? [], memo, printKind, cancellationToken, platformsOfTheSnap: printedPlatforms, oneItem: oneItem);
         return row with
         {
             ItemsLentPrint = lent.Items,
@@ -212,7 +215,7 @@ public sealed class EvalRunScoring(
 
         var row = (await GroundAsync(input, memo, cancellationToken, platformsOfTheSnap: printedPlatforms)) with { Engine = ServerEngines.Model };
         return input.Outcome == EvalOutcome.Ok && printKind is { } kind
-            ? await WithPrintLentAsync(row, input, kind, memo, printedPlatforms, cancellationToken)
+            ? await WithPrintLentAsync(row, input, kind, memo, printedPlatforms, oneItem: false, cancellationToken) // a shelf read: the cover read returned above
             : row;
     }
 

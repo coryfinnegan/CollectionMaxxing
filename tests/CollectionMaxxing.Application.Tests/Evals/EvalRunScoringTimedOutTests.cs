@@ -20,7 +20,7 @@ public class EvalRunScoringTimedOutTests
     }
 
     private static EvalRunScoring Scoring() => new(
-        null!, null!, new EvalGrounder(null!, null!, new ScanningOptions(), Options.Create(new EvalsOptions()), null!, TimeProvider.System),
+        new StubGoldenSet(), null!, new EvalGrounder(null!, null!, new ScanningOptions(), Options.Create(new EvalsOptions()), null!, TimeProvider.System),
         Options.Create(new EvalsOptions()), new FixedScoring(), NullLogger<EvalRunScoring>.Instance);
 
     private static EvalPhotoInput Photo(bool? timedOut) =>

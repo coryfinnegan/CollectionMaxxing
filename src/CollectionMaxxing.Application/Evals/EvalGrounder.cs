@@ -67,7 +67,8 @@ public sealed class EvalGrounder(
         CancellationToken cancellationToken,
         IReadOnlyList<WorkKind?>? kindsOfTheSnap = null,
         IReadOnlyCollection<string>? platformsOfTheSnap = null,
-        IdentifyKind identifyKind = IdentifyKind.Shelf)
+        IdentifyKind identifyKind = IdentifyKind.Shelf,
+        bool oneItem = false)
     {
         if (items.Count == 0)
         {
@@ -99,7 +100,8 @@ public sealed class EvalGrounder(
             [.. cleaned.Select((c, i) => FragmentReads.ReadOf(c.Facts, c.Profile, answers[i], id => ReleaseOf(local, id)))]).ToHashSet();
 
         // And so is a shelf spine the catalogue found nothing for after every retry (UnfoundSpines): /identify skips it the same way.
-        var unfound = UnfoundSpines.Of([.. cleaned.Select((c, i) => new UnfoundRead(c.Profile, answers[i].Verdict))]).ToHashSet();
+        // A picture of one item is one item however many reads it gave: none of them is an unfound spine, as on the scan.
+        var unfound = oneItem ? [] : UnfoundSpines.Of([.. cleaned.Select((c, i) => new UnfoundRead(c.Profile, answers[i].Verdict))]).ToHashSet();
         var grounded = new List<GroundedItem>(items.Count - repeats.Count);
         var skipped = new List<GroundedItem>();
         var standing = new HashSet<string>(StringComparer.Ordinal);

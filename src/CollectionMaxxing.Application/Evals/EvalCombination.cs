@@ -138,7 +138,7 @@ public static class EvalCombination
     /// items the rule keeps; the phone model's reads (<c>apple_model</c>) are left out. A server item is confirmed only when a Vision item
     /// names the same release; a kept Vision item is unconfirmed. When the server's read failed (an error row: it was neither answered nor
     /// cut short) nothing changes on the phone, so the row is the <c>apple_vision</c> row of the photo. A single cover or loose item follows
-    /// <see cref="PcShelfUpgrade.DecideCover"/> (<see cref="OneItem"/>), with Vision's row as the phone's side.
+    /// <see cref="CoverCard.Pick"/> (<see cref="OneItem"/>), with Vision's row as the phone's side.
     /// </remarks>
     public static IReadOnlyList<GroundedPhoto> OfServerRead(IReadOnlyList<GroundedPhoto> photos, IReadOnlyDictionary<string, TruthEntry> truths)
     {
@@ -178,12 +178,10 @@ public static class EvalCombination
     }
 
     /// <summary>
-    /// A picture of one item once the server has read it, under the app's cover rule (<see cref="PcShelfUpgrade.DecideCover"/>). The phone's
-    /// side is Vision's read, never the picture model's: the app no longer asks that model. A server release is the only item (a Vision item
-    /// naming the same release stands in for it; the server's own is unconfirmed); a Vision item a printed code identified keeps the card
-    /// against another release; with no server release Vision's items stand, and the server's item is the card only when there are none.
-    /// The app holds the phone's read back while the PC reads, so the row's time, and its first item, is the two reads added up. That is reading
-    /// time only, not how soon a cover shows (<see cref="M3Gate.ServerSingleTimeLeavesOut"/>).
+    /// A picture of one item once the server has read it: <see cref="CoverCard.Pick"/>, the app's own rule, over Vision's items and the server's.
+    /// The phone's side is Vision's read, never the picture model's: the app no longer asks that model. The server's item is unconfirmed, as
+    /// the row the scan endpoint saves for it is. The app holds the phone's read back while the PC reads, so the row's time, and its first item,
+    /// is the two reads added up. That is reading time only, not how soon a cover shows (<see cref="M3Gate.ServerSingleTimeLeavesOut"/>).
     /// </summary>
     private static GroundedPhoto OneItem(GroundedPhoto server, GroundedPhoto vision)
     {
@@ -195,21 +193,14 @@ public static class EvalCombination
 
         var readingMs = server.LatencyMs + vision.LatencyMs;
         var visionItems = vision.Outcome == Ok ? vision.Items : [];
-        var items = visionItems;
+        List<(GroundedItem Item, bool Server)> rows = [.. visionItems.Select(item => (item, false))];
         if (server.Items.Count > 0)
         {
-            var read = server.Items[0];
-            var decision = PcShelfUpgrade.DecideCover(ShelfReadOf(read), [.. visionItems.Select(ShelfReadOf)]);
-            if (!decision.PhoneStands)
-            {
-                var same = decision.ServerConfirmed[0] ? visionItems.First(item => ShelfReadOf(item).Release == ShelfReadOf(read).Release) : null;
-                items = [same ?? read with { Unconfirmed = true }];
-            }
-            else if (visionItems.Count == 0)
-            {
-                items = [read with { Unconfirmed = true }];
-            }
+            rows.Add((server.Items[0] with { Unconfirmed = true }, true));
         }
+
+        var shown = CoverCard.Pick([.. rows.Select(row => CoverRowOf(row.Item, row.Server))]).Shown;
+        var items = rows.Where((_, i) => shown[i]).Select(row => row.Item).ToList();
 
         return phone with
         {
@@ -277,6 +268,19 @@ public static class EvalCombination
         item.Read?.Creator,
         item.Best?.Creators,
         item.FromCode);
+
+    /// <summary>
+    /// A grounded item as a row of the app's cover rule, the one place the rule's inputs are made here. In an eval every lookup has answered
+    /// (nothing is pending or gave up) and nobody has touched a row; a read the scan sets aside is in the row's skipped items, not here.
+    /// </summary>
+    private static CoverRow CoverRowOf(GroundedItem item, bool server) => new(
+        server,
+        item.Best is null ? CoverLookup.Nothing : CoverLookup.Named,
+        PcShelfUpgrade.ReleaseKey.Of(item.Best?.Title, item.Best?.Year),
+        Coded: !server && item.FromCode,
+        Unconfirmed: item.Unconfirmed,
+        Unfound: !server && item.Best is null && item.Read?.Profile == EnumText.ToText(ScoringProfileKind.ShelfSpine),
+        Titled: !server || item.ReadTitle is not null);
 
     /// <summary>A shot of many spines, as opposed to one item (<see cref="EvalShots.IsOneItem"/>).</summary>
     private static bool IsShelfShot(TruthEntry truth) => !EvalShots.IsOneItem(truth.Set, truth.ShotKind);

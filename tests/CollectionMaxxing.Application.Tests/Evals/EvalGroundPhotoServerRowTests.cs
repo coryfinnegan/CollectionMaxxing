@@ -64,14 +64,14 @@ public class EvalGroundPhotoServerRowTests
         }
     }
 
-    private static EvalRunScoring Scoring(IServerReadings? server)
+    private static EvalRunScoring Scoring(IServerReadings? server, IGoldenSet? golden = null)
     {
         var scanning = new ScanningOptions { JobResolveBudget = TimeSpan.FromSeconds(30) };
         var resolver = new TextSearchResolver(null!, new Catalogue(), [new BookAndGame()], scanning, NullLogger<TextSearchResolver>.Instance);
         var grounder = new EvalGrounder(
             new IdentifyGrounding(resolver, new FixedScoring()), null!, scanning,
             Options.Create(new EvalsOptions { GroundingParallelism = 4 }), new NoSerials(), TimeProvider.System);
-        return new EvalRunScoring(null!, null!, grounder, Options.Create(new EvalsOptions()), new FixedScoring(), NullLogger<EvalRunScoring>.Instance, server);
+        return new EvalRunScoring(golden ?? new StubGoldenSet(), null!, grounder, Options.Create(new EvalsOptions()), new FixedScoring(), NullLogger<EvalRunScoring>.Instance, server);
     }
 
     private static EvalReadItemInput ModelItem(string title, string? creator, WorkKind? kind) => new(
@@ -89,6 +89,24 @@ public class EvalGroundPhotoServerRowTests
 
     private static Task<IReadOnlyList<GroundedPhoto>> Ground(EvalRunScoring scoring, ServerReadMode mode, params EvalPhotoInput[] phone) =>
         scoring.GroundPhotoAsync(phone, new EvalGroundingMemo(), CancellationToken.None, mode);
+
+    [Theory]
+    [InlineData("single", null, 6)]
+    [InlineData("shelf", "single_cover", 6)]
+    [InlineData("shelf", "loose_item", 6)]
+    [InlineData("shelf", null, 0)]
+    public async Task A_picture_of_one_item_keeps_a_spine_read_that_found_nothing_as_identify_does(string set, string? shotKind, int shown)
+    {
+        var golden = new StubGoldenSet(
+            set, shotKind is null ? null : $$"""{"shotKind":"{{shotKind}}","items":[{"title":"Quiet Harbor Atlas","mediaType":"book"}]}""");
+        // Enough reads that each is scored as a spine.
+        var vision = Photo(ScanEngine.VisionPipeline, null, [.. new[] { "Zebra", "Quokka", "Walrus", "Ibex", "Otter", "Heron" }.Select(name => ModelItem(name + " Opus Nowhere", null, null))]);
+
+        var row = (await Ground(Scoring(null, golden), ServerReadMode.None, vision)).Single();
+
+        row.Items.Count.ShouldBe(shown);
+        (row.SkippedItems?.Count ?? 0).ShouldBe(6 - shown);
+    }
 
     [Fact]
     public async Task With_a_reader_the_photo_gets_a_server_model_row_after_the_phones_rows_and_without_one_it_does_not()

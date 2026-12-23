@@ -69,7 +69,7 @@ public sealed class ServerReadings(
             return null;
         }
 
-        var cover = IsOneItem(photoId);
+        var cover = EvalShots.IsOneItem(golden, photoId);
         var cachePath = CachePath(picture, settings, cover);
         await OneAtATime.WaitAsync(cancellationToken);
         try
@@ -157,14 +157,6 @@ public sealed class ServerReadings(
         {
             return null;
         }
-    }
-
-    /// <summary>Whether the golden photo is a picture of one item, by its set and the shot its truth file labels. A photo with no truth is what its set says.</summary>
-    private bool IsOneItem(string photoId)
-    {
-        var set = golden.List().FirstOrDefault(p => p.Id == photoId)?.Set ?? GoldenSets.Shelf;
-        var shot = golden.ReadTruth(photoId) is { } text ? TruthFiles.Parse(photoId, set, text)?.ShotKind : null;
-        return EvalShots.IsOneItem(set, shot);
     }
 
     private string? CachePath(byte[] picture, ShelfReaderOptions settings, bool cover)

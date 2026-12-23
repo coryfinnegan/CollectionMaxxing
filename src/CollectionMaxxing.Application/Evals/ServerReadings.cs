@@ -46,6 +46,11 @@ public static class EvalShots
 {
     /// <summary>The single set, and a shelf-set photo whose truth labels it a single cover or a loose item.</summary>
     public static bool IsOneItem(string set, string? shotKind) => set == GoldenSets.Single || shotKind is "single_cover" or "loose_item";
+
+    /// <summary><see cref="IsOneItem(string, string?)"/> of a golden photo, by its set and the shot its truth file labels; false for a photo the folder does not hold.</summary>
+    public static bool IsOneItem(IGoldenSet golden, string photoId) =>
+        golden.SetOf(photoId) is { } set
+        && IsOneItem(set, golden.ReadTruth(photoId) is { } text ? TruthFiles.Parse(photoId, set, text)?.ShotKind : null);
 }
 
 /// <summary>
@@ -83,7 +88,8 @@ public static class ServerReadInput
             ScanEngine.AppleModel, // the grounding is the model engine's; the row is labelled server_model afterwards
             ok ? EvalOutcome.Ok : EvalOutcome.Error,
             null,
-            ok ? [.. reading.Result.Items.Select(Item)] : [],
+            // A cover is its first item with a title, as the scan takes it.
+            ok ? [.. (reading.Cover ? reading.Result.Items.Where(item => !string.IsNullOrWhiteSpace(item.Title)).Take(1) : reading.Result.Items).Select(Item)] : [],
             0,
             reading.LatencyMs,
             null,
