@@ -50,6 +50,9 @@ const UNDO_NEW_SCAN = "Couldn't undo because you've started a new scan. The item
 /** No answer to Add: it may have added them. Sending the same Add again finds out. */
 const ADD_UNCONFIRMED = "Couldn't confirm the add. Tap Add again. Nothing is added twice.";
 
+/** No answer to Undo, or no way to ask what it did. */
+const UNDO_UNCONFIRMED = "Couldn't confirm the undo. Tap Undo again.";
+
 /** No answer, or a server that fell over: the request may have been carried out. A refusal is an answer. */
 const answerLost = (error: unknown) => !(error instanceof ApiError) || error.status >= 500;
 
@@ -626,9 +629,11 @@ export function useReview({
           } else {
             // No answer, or a server that fell over: it may be undone. The scan is remembered, so it cannot be lost: it comes back
             // after the current one, and is let go of without a word if the server still calls it added.
-            const unsure = scan === 'unknown' || !(error instanceof ApiError) || error.status >= 500;
+            const unsure = scan === 'unknown' || answerLost(error);
             if (unsure && !signedOut()) tray.getState().comeBackLater(toast.sessionId);
-            setToast({ ...toast, message: `${friendlyError(error)} The items are still in your library.`, canUndo: true, unsure: toast.unsure || unsure });
+            // Once an Undo may have reached the server, the phone cannot say where the items are.
+            const message = unsure || toast.unsure ? UNDO_UNCONFIRMED : `${friendlyError(error)} The items are still in your library.`;
+            setToast({ ...toast, message, canUndo: true, unsure: toast.unsure || unsure });
           }
           return;
         }

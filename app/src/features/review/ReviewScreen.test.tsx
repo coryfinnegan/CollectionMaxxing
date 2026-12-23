@@ -582,7 +582,7 @@ describe('Review screen', () => {
       await screen.findByText('Added 1 item');
       reviewMock.failNextUndo = 500;
       fireEvent.press(screen.getByLabelText('Undo'));
-      await screen.findByText(/still in your library/);
+      await screen.findByText(/Couldn't confirm the undo\./);
       expect(screen.getByLabelText('Undo')).toBeTruthy();
       expect(screen.queryByText(/Undone/)).toBeNull();
       expect(itemsState.entries.some((e) => e.item.id === scanMock.sessions.get(SESSION)!.candidates[0]!.createdItemId)).toBe(true);

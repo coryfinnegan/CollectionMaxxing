@@ -25,7 +25,10 @@ import { createWalkStore, setWalkStore } from './walkStore';
 const SESSION = 'a0000000-0000-4000-8000-000000000001';
 const COMMIT = '*/api/v1/scan-sessions/:id/commit';
 const PATCH = '*/api/v1/scan-sessions/:id/candidates/:cid';
+const SNAPSHOT = '*/api/v1/scan-sessions/:id';
+const UNDO = /\/api\/v1\/scan-sessions\/([^/]+)\/commit:undo$/;
 const ADD_UNCONFIRMED = "Couldn't confirm the add. Tap Add again. Nothing is added twice.";
+const UNDO_UNCONFIRMED = "Couldn't confirm the undo. Tap Undo again.";
 
 const session = () => scanMock.sessions.get(SESSION)!;
 const seed = (rows: CandidateDto[]) =>
@@ -33,6 +36,7 @@ const seed = (rows: CandidateDto[]) =>
 const row = (title: string, n: number, extra: Partial<CandidateDto> = {}) => candidate({ release: release(n, title, { format: 'paperback' }), ...extra });
 
 const tray = () => getTrayStore(MOCK_LIBRARY_ID).getState();
+const wait = (ms = 100) => act(async () => void (await new Promise((resolve) => setTimeout(resolve, ms))));
 const open = () => renderWithProviders(<ReviewList libraryId={MOCK_LIBRARY_ID} sessionId={SESSION} onOpenResult={jest.fn()} />);
 const press = async (label: string) => {
   const target = await screen.findByLabelText(label);
@@ -160,5 +164,65 @@ describe('an Add whose answer is lost', () => {
 
     await said('This scan session was already added to the library.');
     expect(screen.queryByText(/Nothing was added/)).toBeNull();
+  });
+});
+
+describe('an Undo whose answer is lost', () => {
+  const addAlien = async () => {
+    seed([row('Alien', 1)]);
+    await open();
+    await press('Add 1 item');
+    await said('Added 1 item');
+  };
+
+  it.each([
+    ['the connection drops', () => HttpResponse.error()],
+    ['the server falls over', () => HttpResponse.json({ status: 500, title: 'x' }, { status: 500 })],
+  ])('says it could not confirm when %s', async (_how, answer) => {
+    await addAlien();
+    server.use(http.post(UNDO, answer, { once: true }));
+
+    await press('Undo');
+
+    await said(UNDO_UNCONFIRMED);
+    expect(screen.queryByText(/still in your library/)).toBeNull();
+    await press('Undo');
+    await screen.findByText(/Undone/);
+    expect(reviewMock.undos).toHaveLength(1); // the one that reached the mock
+  });
+
+  it('says the same when the status cannot be read after a refusal', async () => {
+    await addAlien();
+    server.use(
+      http.post(UNDO, () => conflict('scan.undo_items_changed', 'Conflict'), { once: true }),
+      http.get(SNAPSHOT, () => HttpResponse.error()),
+    );
+
+    await press('Undo');
+
+    await said(UNDO_UNCONFIRMED);
+    expect(screen.queryByText(/Conflict/)).toBeNull();
+  });
+
+  it('keeps the words of a clear refusal', async () => {
+    await addAlien();
+    reviewMock.failNextUndo = 403;
+
+    await press('Undo');
+
+    await said("You don't have permission to change this library. The items are still in your library.");
+  });
+
+  it('claims nothing when a refused retry follows a lost answer', async () => {
+    await addAlien();
+    server.use(http.post(UNDO, () => HttpResponse.error(), { once: true }));
+    await press('Undo');
+    await said(UNDO_UNCONFIRMED);
+    reviewMock.failNextUndo = 429;
+
+    await press('Undo');
+
+    await said(UNDO_UNCONFIRMED);
+    expect(screen.queryByText(/still in your library/)).toBeNull();
   });
 });
