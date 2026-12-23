@@ -1,5 +1,5 @@
 // A scan the server has finished (added or discarded) that the phone still holds, because the answer that would have said so never
-// arrived (#964). The server refuses everything sent to it (409 `scan.session_closed`), so the phone lets go of it and carries on
+// arrived (#964). The server refuses everything sent to it (409 `scan.session_closed`), so the phone lets go of it and goes on
 // with a new scan. A scan the server calls open is never let go of.
 import type { StoreApi } from 'zustand/vanilla';
 import { getScanSession } from '@/api/generated/scanning/scanning';

@@ -1,5 +1,5 @@
 // The server says a scan is finished (added or discarded) and the phone did not know: it was closed before Add's answer came (#964).
-// The phone lets go of that scan and carries on with a new one. A scan that is really open is never let go of, nothing is sent or
+// The phone lets go of that scan and goes on with a new one. A scan that is really open is never let go of, nothing is sent or
 // added twice, and a retried Add still gets its first answer.
 import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -29,9 +29,8 @@ import { conflict, scanMock } from '@/mocks/scan';
 import { reviewMock } from '@/mocks/scan-review';
 import { server } from '@/mocks/server';
 import { useLibraryStore } from '@/state/library';
-import { loadIntoCards } from './api';
 import { renderWithProviders } from '@/test/render';
-import { patchCandidate } from './api';
+import { loadIntoCards, patchCandidate } from './api';
 import { createProvisionalOutbox, setProvisionalOutbox } from './provisionals';
 import { ReviewList } from './ReviewList';
 import { candidate, release } from './testData';
@@ -77,7 +76,7 @@ const gate = () => {
   };
 };
 const open = () => renderWithProviders(<ReviewList libraryId={MOCK_LIBRARY_ID} sessionId={SESSION} onOpenResult={jest.fn()} />);
-const useReviewOf = (sessionId: string) => {
+const renderReview = (sessionId: string) => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
   return renderHook(() => useReview({ libraryId: MOCK_LIBRARY_ID, sessionId }), { wrapper });
@@ -242,7 +241,7 @@ describe('Add whose answer was lost', () => {
     });
     seed([row('Alien', 1), pick]);
     lose();
-    const { result } = await useReviewOf(SESSION);
+    const { result } = await renderReview(SESSION);
     await waitFor(() => expect(result.current.count).toBe(1));
     await act(async () => result.current.select(pick, (pick.alternatives as unknown as ReturnType<typeof release>[])[1]!));
     await act(async () => void (await result.current.commit()));

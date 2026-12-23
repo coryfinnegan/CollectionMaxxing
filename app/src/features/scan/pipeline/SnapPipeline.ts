@@ -439,7 +439,7 @@ export class SnapPipeline {
         }
         if (identifying && sessionId && isSessionClosed(error)) {
           // The server finished the scan and the phone had not heard (#964): the picture goes to a new one.
-          if (!(await letGoIfFinished(error, sessionId, { tray, libraryId: this.deps.libraryId }))) return; // not known yet: it waits
+          if (!(await letGoIfFinished(error, sessionId, { tray, libraryId: this.deps.libraryId }))) return; // nobody can say yet: it waits
           tray.getState().setOnline(true);
           if (resets++ > 0) return;
           continue;
