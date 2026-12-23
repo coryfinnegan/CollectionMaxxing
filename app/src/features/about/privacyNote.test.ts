@@ -4,8 +4,8 @@ const text = PRIVACY_NOTE.join(' ');
 const para = (re: RegExp) => PRIVACY_NOTE.find((p) => re.test(p))!;
 
 describe('privacy note', () => {
-  it('says covers are read on the phone, with Apple’s on-device tools, and nothing goes to an outside AI service', () => {
-    expect(PRIVACY_NOTE[0]).toBe('Covers are read on your iPhone with Apple’s on-device tools. Nothing goes to an outside AI service.');
+  it('says the phone reads barcodes and text, the server can read photos, and nothing goes to an outside AI service', () => {
+    expect(PRIVACY_NOTE[0]).toBe('Your iPhone reads barcodes and printed text itself. If the server that hosts your library can read photos, it reads them too. Nothing goes to an outside AI service.');
   });
 
   it('reads right on the web too: it never says "this iPhone"', () => {
@@ -22,11 +22,15 @@ describe('privacy note', () => {
     expect(text).not.toMatch(/three cases|two cases/i);
   });
 
-  it('says a shelf photo is sent smaller with its hidden details removed, read by a free model on the server, and thrown away, never kept', () => {
-    const shelf = para(/shelf photo/i);
-    expect(shelf).toMatch(/When it can read shelves, a shelf photo is sent smaller, with its hidden photo details removed/);
-    expect(shelf).toMatch(/free model running on that server reads the spines/i);
-    expect(shelf).toMatch(/thrown away, never kept/i);
+  it('says a photo of a shelf, a cover or a loose item is sent smaller with its hidden details removed, read by a free model on the server, and thrown away, never kept', () => {
+    const read = para(/free model/i);
+    expect(read).toMatch(/When it can read photos, a photo of a shelf, a cover or a loose item is sent smaller, with its hidden photo details removed/);
+    expect(read).toMatch(/free model running on that server reads it/i);
+    expect(read).toMatch(/thrown away, never kept/i);
+  });
+
+  it('never says covers are read only on the phone: the server reads them too', () => {
+    expect(text).not.toMatch(/covers are read on your iPhone|on-device/i);
   });
 
   it('no longer promises that photos never leave the phone', () => {

@@ -11,7 +11,7 @@ You open the scanner and point it at things. It works out what it's looking at a
 | What the camera sees | What happens | Match quality |
 |---|---|---|
 | **One or more barcodes** | Every code in the frame is read instantly. No tap needed. | exact release/edition |
-| **One item with no barcode in view**: a loose cartridge, VHS sleeve or bare tape, game box, disc, book cover | The phone snaps a picture by itself once the camera is steady and **Apple's on-device model reads it** (§5) | title and platform reliably; edition from printed marks and artwork comparison |
+| **One item with no barcode in view**: a loose cartridge, VHS sleeve or bare tape, game box, disc, book cover | The phone snaps a picture by itself once the camera is steady and **the server's reader or the phone's text engine reads it** (§5) | title and platform reliably; edition from printed marks and artwork comparison |
 | **Many items at once**: a shelf of spines, a row of VHS, covers spread on the floor | The same automatic snap. The model lists every item in the picture (§4). | title-level; edition may be unsure |
 | **Something you already own** | Whichever of the above applies, and the result **leads with ownership**: "You own this: VHS, Shelf B" | — |
 
@@ -24,35 +24,38 @@ You open the scanner and point it at things. It works out what it's looking at a
 
 ## Apple frameworks only, on the phone: $0 per scan
 
-Every recognition job has exactly one Apple tool:
+(The heading is kept for its links. Since ADR-036 the server's open model reads pictures first; the phone keeps Apple Vision.)
+
+Every recognition job has one tool:
 
 | Job | Apple framework | Where | Cost |
 |---|---|---|---|
 | **Read barcodes** (many per frame) | **Vision** `VNDetectBarcodesRequest` on live camera frames | phone | $0 |
-| **Read the picture**: split it into items; titles, creators, kind, platform (from the cartridge/case shape), edition marks, completeness | **Foundation Models**: the on-device model with image input (iOS 27), guided generation (`@Generable`), streamed | phone | $0 |
+| **Read the picture**: titles, creators, kind; on a cover also format, platform, edition marks, completeness | An open vision-language model (Qwen3-VL 8B, ADR-033, ADR-036), where the server has a reader set up | server | $0 |
 | **Exact text boxes** (for shelf highlights) and fallback reading | **Vision** `VNRecognizeTextRequest` (accurate, at 0°/90°/270°), `VNDetectRectanglesRequest` | phone | $0 |
 | **Compare artwork** (same item as one you confirmed before? which of these editions?) | **Vision** `VNGenerateImageFeaturePrintRequest` + `computeDistance` | phone | $0 |
 | **Ground everything** against the catalogue | our .NET API: trigram text search + free provider APIs (no AI) | server | $0 |
 
-No third-party AI, no vector database, and no cloud AI bill. **On a shelf (ADR-033):** an open-source vision-language model on the server that hosts your library (today, your own PC) also reads the snap, because it reads far more spines than the phone does: on the 20 golden shelf photos the phone's read gets 256 of 358 items right and the two reads combined, server first, get 318 (books 82% to 94%). Apple's read still shows first; the server's rows arrive some seconds later through `POST /api/v1/scan-sessions/{id}/snaps/{snapId}:read-shelf`, and phone rows the server's read leaves out move to skipped unless the person has acted on them. Single covers stay on the phone.
+No cloud AI, no vector database, and no AI bill. **On a shelf (ADR-033):** an open-source vision-language model on the server that hosts your library (today, your own PC) also reads the snap, because it reads far more spines than the phone does: on the 20 golden shelf photos the phone's read gets 256 of 358 items right and the two reads combined, server first, get 318 (books 82% to 94%). Apple's read still shows first; the server's rows arrive some seconds later through `POST /api/v1/scan-sessions/{id}/snaps/{snapId}:read-shelf`, and phone rows the server's read leaves out move to skipped unless the person has acted on them.
+
+**On a single cover or a loose item (ADR-036):** the same model reads the picture with one question at 1024 px. The card waits for it for 8 seconds from the upload, and at most 20, then shows what the phone read from the printed text. One rule (`CoverCard.Pick`) picks the card for the snap: a row the person kept; a phone row a printed product code identified; the server's release, or a phone row of the same release in its place (unless only the phone was unsure); the phone's rows; the server's title. It runs again when a lookup answers late or gives up, and when the person decides or searches. A server row never adds itself. A cover snapped for a row in Review ("Snap cover") is read on the phone only.
+
+**A photo with no readable text** (a cover, a loose item, or a shelf the person snapped) is still sent: `identify` takes an empty list for it when the config says `coverReader`. If the server finds nothing either, the person is told, unless auto-snap took the photo by itself.
 
 **The shelf row ends the same whenever its answer arrives (ADR-035).** Identify gives the catalogue about 2 seconds a row; a row that is still `Pending` when the server's read arrives is answered later by the resolve job, which then runs the same kind, place and repeat passes and settles the snap again with the rule `:read-shelf` uses, so a late phone row is left out or stands exactly as an in-time one would. A server read that a phone row stands in for is saved as a repeat-skipped server row (it shows as no card, under Skipped as "Read twice"), and comes back as the card if the stand-in later loses its place. Five guardrails keep the phone's Vision rows that stand beside the server's read honest: the row's family must be a leading family on the photo, a title made only of banner words (on 3 or more spines) does not stand, nor does a server read's creator name, nor part of a server read's release, and numbers are not title words. On the phone, `guardPieces` merges a spine's own pieces after the shelf split (title boxes overlapping by 0.35, or closer than half the median pitch, under a 1.5-times-median width cap), and a wide leftover piece is split again or goes out with no box, so it lights nothing and never blocks a server card from borrowing a spine's box. A read the reader has started is finished and kept when the phone's request drops: a second ask for the snap joins it and is answered from the stored rows, the app's first retry after a dropped send is 5 seconds, and the reader is woken when the app returns to the foreground signed in, as well as when the scanner opens.
 
-**The model never decides a match on its own.** Its title is a search query, not an answer. That contains the main weakness of a small on-device model, which can confidently invent a plausible title: an invented title either finds nothing in the catalogue (→ Fix it) or loses to the text, platform and artwork evidence.
+**The model never decides a match on its own.** Its title is a search query, not an answer. That contains the main weakness of a small open model, which can confidently invent a plausible title: an invented title either finds nothing in the catalogue (→ Fix it) or loses to the text, platform and artwork evidence.
 
 **Privacy:** photos stay on the phone. Only the recognised text and structured fields are sent to our API. A photo leaves the phone only if
 
 - you pick "Use my photo" as an item's cover (it's uploaded to your own PC).
-- a shelf reader is set up on your PC (ADR-033; the recognition config says `shelfReader: true`): a shelf snap is then sent to the server that hosts your library (today, your own PC), read there in memory and thrown away.
+- a reader is set up on your PC (the recognition config says `shelfReader: true` for shelves, ADR-033, and `coverReader: true` for single covers and loose items, ADR-036): the snap is then sent to the server that hosts your library (today, your own PC), read there in memory and thrown away.
 
-### Two engines, one interface, no modes
+### One engine on the phone, no modes
 
-| Engine | Used when | How it reads a picture |
-|---|---|---|
-| **Apple model engine** (primary) | iOS 27, Apple Intelligence on, and the on-device model reports image support. Your **iPhone 17 Pro** qualifies. **M0 check (passed 2026-10-14):** it works in a free-signed app, and it needs no entitlement, so the TestFlight build (ADR-024) behaves the same. | One Foundation Models call per snap, streamed so cards appear one by one |
-| **Vision text engine** (fallback) | Apple Intelligence turned off, or the model declines, times out or runs out of context on a particular snap | Vision text recognition + rectangles + simple item splitting (§1) |
+The phone reads every snap with the **Vision text engine**: text recognition, rectangles and simple item splitting (§1). The server's reader then reads the picture where one is set up. There is nothing to choose. Settings → Recognition says what reads shelves and covers.
 
-The phone picks one per snap and you never see it. Settings → Recognition shows which one is active.
+The **Apple on-device model** is no longer used, by the scanner or by the evals (ADR-036). Its code is still in the app until it is deleted, so the next section and the "Apple model engine" steps in this document are history.
 
 ### The Apple model call
 
@@ -103,7 +106,7 @@ The Apple model engine ships as primary if, on the golden photo set, it:
 
 If it misses, the Vision text engine becomes primary and the model handles only items the text engine can't resolve. Both engines feed the same `/identify` endpoint, so nothing else changes.
 
-The decision was made (ADR-032): the fallback was adopted for shelves, and the model stays primary on single covers. The eval gate now measures the combined row, which is what the app shows, against the same bars. When a shelf reader is set up (ADR-033) the app shows the server-first row on a shelf, so the gate reads its shelf measures from that row and its single-cover measures from the combined row (ADR-034); speed and thermals stay on the phone's rows.
+The decision was made in ADR-032 and replaced by ADR-036: the model is not used at all. The gate measures what the app shows, against the same bars: the server-first row for shelves (ADR-034) and for single covers (ADR-036), each when it covers every photo of its set, else the phone's row. Shelf speed and thermals stay on the phone's rows. A single cover's speed is reading time only, not how soon the card shows.
 
 ### Not used, and why
 
@@ -190,7 +193,7 @@ still
 
 *Reference: this layout follows the Flippr scanner from the reel you shared. We leave out its category picker, because we detect instead.*
 
-**Offline:** barcodes and pictures are read on the phone. The on-device model needs no network. Only the catalogue match waits, as **Queued**. Items you've confirmed before match instantly, even offline.
+**Offline:** barcodes and pictures are read on the phone. The phone's text engine needs no network. The catalogue match waits, as **Queued**, and so does the server's read of the photo. Items you've confirmed before match instantly, even offline.
 
 **Ergonomics:** torch toggle, bottom-anchored controls, the screen stays awake while scanning, and scanning pauses while the receipt is pulled up.
 
@@ -265,7 +268,7 @@ At 100 free lookups per day, the initial cataloguing of, say, 800 DVDs and games
 
 1. **Local first.** A confirmed barcode never hits UPCitemdb again.
 2. **Daily quota tracking.** When the quota runs out, product codes resolve as **Pending**: "We'll look this up tomorrow. Hold up the front cover to identify it now." A nightly job drains the queue; the results are waiting the next time you open the app.
-3. **Cover fallback.** The front cover goes through the on-device picture path, which is free. The barcode is learned when you confirm.
+3. **Cover fallback.** The front cover goes through the same picture path as any cover (the phone, then the server's reader), which is free. The barcode is learned when you confirm.
 4. **Upgrade lever.** UPCitemdb's DEV plan can be switched on for one month during the big import. It's a config flag.
 
 ## 4. Shelves and piles: many items in one picture
@@ -285,7 +288,7 @@ Tapping a result shows **your photo with that item boxed**. The box comes from V
 
 ### Import from Photos
 
-The **Photos** button imports shelf pictures you've already taken. They go through exactly the same on-device pipeline.
+The **Photos** button imports shelf pictures you've already taken. They go through exactly the same pipeline, the server's reader included.
 
 **Dense shelves:** wide shots are split into halves for the model's context budget. If spines are still unreadable, the chip says "Get closer for these 6", with their boxes drawn on the photo.
 
@@ -299,7 +302,7 @@ The **Photos** button imports shelf pictures you've already taken. They go throu
 
 ### What it recognises, and from what
 
-| The camera sees | Main signals (all on the phone) | Notes |
+| The camera sees | Main signals ("the model" is the server's reader, ADR-036; the phone reads printed text and compares artwork) | Notes |
 |---|---|---|
 | **Loose cartridge** | the model reads the label text and recognises **the shell shape → platform** (N64 vs SNES vs Game Boy vs Genesis) | Completeness defaults to *Cart only*; your photo becomes the cover by default |
 | **Game box** | title, platform banding and edition marks (*Player's Choice*, *Greatest Hits*) read by the model; artwork comparison against candidate box art for close calls | |
@@ -318,11 +321,11 @@ Apple Vision's feature prints measure how visually similar two images are. They 
 
 **When it is skipped.** An item is a close call (`needsArt` on the candidate) only when text left it undecided: Ambiguous, or Matched with a lead under `scoring.art.closeCallMargin`. The server never asks for a barcode candidate (an exact code is not settled by a picture), for a shelf-segment shot that read several items (a shelf photo shows spines, not covers, so comparing it against cover art misranks — #519; a shot framed as a shelf that read exactly one item was a cover held up to the camera, and its candidate is stored as a single-cover shot so it is compared), for an item whose scoring profile gives the art term no weight (a spine on a shelf has no cover to compare), for one the person has already decided, or once artwork has been reported for it. Each alternative's `artworkUrl` is its release's cover, or its work's, when the caller may see that file; a provider-only release with no stored cover has none, and the phone then has nothing to compare, so the item stays as the text scored it and the person picks. A candidate the phone could not compare (no cover) scores no better on art than the weakest picture that was compared, and never above neutral, so it can not win because the picture matched nothing well (#519). The art term can lower scores as well as raise them: if it would leave nothing above the Ambiguous threshold, the item stays Ambiguous with the same alternatives, so a poor artwork match never takes the choice away from the person.
 
-There's no catalogue-wide image search: an item whose text can't be read at all and that you've never scanned before goes to **Fix it**. With Apple's model reading labels, that should be rare; the evals measure how rare.
+There's no catalogue-wide image search: an item whose text can't be read at all and that you've never scanned before goes to **Fix it**. With the server's reader reading labels, that should be rare; the evals measure how rare.
 
 ### What it feels like
 
-- Hold the cart up and the phone snaps it on its own. A card usually appears in **1–3 seconds**: the on-device model's read, then the catalogue match.
+- Hold the cart up and the phone snaps it on its own. A card usually appears in **1–3 seconds**: the server's read (the phone's own when the server cannot answer in time), then the catalogue match. A reader that has been asleep takes longer the first time.
 - The detail shows **your photo beside the matched artwork**, inferred chips (*Loose cartridge*, *NTSC*), ownership, and **Wrong item? Fix it**.
 - If a barcode comes into view, the barcode wins.
 
@@ -368,9 +371,9 @@ The art weight is redistributed when there's no artwork comparison, which is the
 
 **Search fallback.** A title-and-author search that finds nothing close to the title is asked again with the title alone, and both rounds' releases are scored: a bare-words search with a misread author still answers, with unrelated books.
 
-**Model reads that run out of time.** The on-device model has `engine.modelTimeoutMs` (30 s) per picture. A dense shelf can stream for longer: whatever items had finished are kept as the reading, and only a read that produced nothing falls back to the next engine.
+**Model reads that run out of time (history: the Apple model, no longer used).** The on-device model had `engine.modelTimeoutMs` (30 s) per picture. A dense shelf can stream for longer: whatever items had finished are kept as the reading, and only a read that produced nothing falls back to the next engine.
 
-**What the read carries into the catalogue.** The server drops what the on-device model put in a field that can't hold it before anything scores or stores it: a platform on a book or film, the model's own words as a platform ("boxed", "looseCart"), a loose-cart completeness on a book, and ratings, bestseller lines and ISBNs as the edition. A read kind of `other` is no kind, so every provider is asked. A read format fills a provider release that names none, and a catalogue release stored with format Unknown is added in the read format at commit, so a DVD cover becomes a DVD. Provider hints are never filters: IGDB keeps games that aren't on the read platform (ranked after), and TMDB searches films and shows for any video read and retries a year that finds nothing.
+**What the read carries into the catalogue.** The server drops what a model put in a field that can't hold it before anything scores or stores it: a platform on a book or film, the model's own words as a platform ("boxed", "looseCart"), a loose-cart completeness on a book, and ratings, bestseller lines and ISBNs as the edition. A read kind of `other` is no kind, so every provider is asked. A read format fills a provider release that names none, and a catalogue release stored with format Unknown is added in the read format at commit, so a DVD cover becomes a DVD. Provider hints are never filters: IGDB keeps games that aren't on the read platform (ranked after), and TMDB searches films and shows for any video read and retries a year that finds nothing.
 
 | Outcome | Rule | UI |
 |---|---|---|
@@ -401,7 +404,7 @@ Every result runs this check, so the scanner always answers "do I own this?". Ow
 | Operation | Cost |
 |---|---|
 | Barcode scan | $0 |
-| Picture of one item / a shelf | **$0**: Apple's on-device model and Vision |
+| Picture of one item / a shelf | **$0**: Apple Vision on the phone and an open model on your own server |
 | Server matching | pennies of CPU (text search + cached provider calls) |
 
 There's no AI bill, no budget breaker to manage and no model hosting.
@@ -411,8 +414,7 @@ There's no AI bill, no budget breaker to manage and no model hosting.
 | Failure | Behaviour |
 |---|---|
 | No network while scanning | Pictures are read on the phone; the catalogue match waits as **Queued** and resolves when you're back online. Your previously confirmed items still match offline. |
-| Apple Intelligence turned off, or the model is unavailable | The Vision text engine reads instead, with a one-time tip in Settings → Recognition |
-| The model declines an image (safety filter) | That snap silently uses the Vision text engine |
+| The server's reader is off, busy or cannot be reached | The phone's own read of the printed text stands. A waiting photo is sent again later. |
 | Shelf too dense for the model's context | Split into halves automatically; "Get closer for these" if needed |
 | Provider down or rate-limited | The circuit breaker opens; the next provider is tried, otherwise **Pending** (retried by a background job) |
 | UPC quota exhausted | **Pending** + "Hold up the front cover to identify it now" |

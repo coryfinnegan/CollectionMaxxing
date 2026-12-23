@@ -7,8 +7,9 @@ Point the iPhone at a shelf, and the collection catalogs itself.
 
 - **Scan.** The iPhone reads barcodes and photographs shelves, cases, and loose
   cartridges. Results land on a receipt, then move to the library in one review
-  pass. Camera and recognition are iPhone-only and on-device (Vision +
-  Foundation Models); the catalog lookup is the only network step.
+  pass. The camera is iPhone-only. The phone reads barcodes and text (Apple
+  Vision); the library's own server reads shelf and cover photos with an open
+  model, and looks them up in the catalog.
 - **Browse and manage.** The library grid and table, item details, locations
   ("Game room › Shelf 1"), lending, and a wishlist. The web app covers all of
   this; the phone adds scanning.

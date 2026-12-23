@@ -38,4 +38,9 @@ describe('iOS permission strings in app.config.ts', () => {
   it('explains why the photo library is read', () => {
     expect(source).toMatch(/photosPermission:\s*'[^']{20,}'/);
   });
+
+  it('says in both that the server may read pictures too, never that only the phone does', () => {
+    expect(source.match(/Pictures are read on your phone and, if it can read photos, by the server that hosts your library\./g)).toHaveLength(2);
+    expect(source).not.toMatch(/processed on your phone/i);
+  });
 });

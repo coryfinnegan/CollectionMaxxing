@@ -5,7 +5,7 @@
 **Why this beats the alternatives for this project** (the full ADR is in [12](12-decision-log.md#adr-003-expo-react-native-for-ios-and-web)):
 
 1. **You're on Windows.** Native iOS builds need Xcode on a Mac, whatever the framework. That includes .NET MAUI: its one Mac-free shortcut, Hot Restart, needs the paid membership and is gone from Visual Studio 2026. **GitHub's free macOS runners compile and sign the iOS app in the cloud** and upload it to TestFlight, which installs and updates it on your iPhone (ADR-024; it was AltStore with a free Apple ID until the Apple Developer Program was paid for). No Mac.
-2. **Scanning quality.** `react-native-vision-camera` v5 gives full control of the iPhone camera, and a small Swift module plugs Apple's Vision and Foundation Models straight into its frames and stills.
+2. **Scanning quality.** `react-native-vision-camera` v5 gives full control of the iPhone camera, and a small Swift module plugs Apple's Vision straight into its frames and stills.
 3. **One codebase for iOS and web.** Expo Router targets both. Platform-specific pieces (the camera, a dense web table) live in `.ios.tsx` / `.web.tsx` files.
 4. **Fast iteration without spending build minutes.** Most changes are JavaScript, which reloads live on your iPhone from the dev server on your PC (over Tailscale). The cloud Mac is needed only when native code or dependencies change. With SwiftUI, Flutter or MAUI, every change would be a ~20-minute cloud build.
 
@@ -95,6 +95,8 @@ interface ScannerSource {
 
 ## Recognition engines
 
+**The scanner uses `VisionPipelineEngine` only** (`EngineSelector.scan`), and photos go to the server's reader through `ShelfUpgrades` (ADR-036). `AppleModelEngine` below is unused and waits to be deleted.
+
 ```ts
 interface RecognitionEngine {
   readonly name: 'apple_model' | 'vision_pipeline';
@@ -164,7 +166,7 @@ There's no Developer Mode, no weekly re-signing and no app limit. The release si
 - The web app explains this under **Settings → Get the iPhone app**.
 - It works anywhere: there's nothing to refresh at home.
 - Family who only browse don't need the app: the web app works in Safari, or on Android.
-- iPhones without Apple Intelligence use the Vision text engine automatically.
+- No iPhone needs Apple Intelligence: the scanner does not use it (ADR-036).
 
 Builds are uploaded as *TestFlight internal testing only*, so they can never reach external testers or the App Store. No EAS Build. The API base URL (your PC's Tailscale HTTPS name) comes from the QR code when you pair.
 

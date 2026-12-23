@@ -542,7 +542,7 @@ Short Architecture Decision Records. Status is **Proposed** until you approve th
 
 ## ADR-032: The M3 decision is made; the gate now measures what ships (owner decision)
 
-- **Status:** **Accepted** (owner decision, 2026-10-31; written by the lead). Settles the M3 gate in docs/02 ("The M3 gate").
+- **Status:** **Accepted** (owner decision, 2026-10-31; written by the lead). Settles the M3 gate in docs/02 ("The M3 gate"). Which engine reads is replaced by ADR-036; the bars stand.
 - **Context:**
   - docs/02 made M3 a decision gate: the Apple model ships as primary if, alone, it meets the bars; if it misses, the Vision text engine becomes primary and the model handles only what Vision can't resolve.
   - On the golden set the model missed badly on shelves. On the two original book shelves it found 1–3 of 17 per shelf while Vision found 15–16, it took about 19 s a shelf, and every wrong automatic add came from titles it invented.
@@ -662,3 +662,27 @@ Short Architecture Decision Records. Status is **Proposed** until you approve th
   - Real items that lose their box under the wide-piece rule on the recorded photos include Congo, The Truth According to Ember, The Luckiest Lady in London and Manacled (#886 lists them). The card stays.
   - A cold reader still takes 37 to 53 seconds to load (#873). The foreground warm-up hides it only when the app is opened in time. `--sleep-idle-seconds` is unchanged; #888 suggests 900 seconds, and the compose file is the lead's.
   - Open follow-ups: #885 (a rejected stand-in holds its place against a late read; the restore can lend a box a standing row holds; two surviving mutants; server-only repeat rows show under Skipped in the app and Put back makes a second card; the un-skip gap; a request ceiling for the job path), #889 (a member removed mid-read; slow-failing tests; shutdown between save and enqueue; warm on a cold launch), #881 (a re-score replays the answers its run recorded; see docs/09), and #870 (the scan cleanup deletes a session 7 days after it was created, not after its last use; a fix is open in #875).
+
+## ADR-036: No Apple-only model; the server's open model reads single covers too (owner decision; extends ADR-033, replaces ADR-032's choice of engine)
+
+- **Status:** **Accepted** (owner decision, 2026-12-22; written by the lead). Built in #936, #937, #938, #939 and #944. Deleting the model's code from the app is a later step.
+- **Context:**
+  - The owner: for the long-run health of the app it is better not to depend on a proprietary model that runs on one manufacturer's phones. This also approves sending single-cover photos from the phone to the owner's server.
+  - On shelves the Apple model's answers varied between runs, and the kinds it named sent films to books. The server-first row did not use its reads.
+  - On the 19 golden single items the Apple model had 16 right after matching, the phone's text alone 7, and the server's reader 10 with the shelf prompt. With a prompt written for one item, the server's model read 18 of 19 titles exactly and 19 of 19 kinds, in 1.4 s at the median at 1024 px. Larger pictures were slower and no better.
+- **Decision:**
+  - The scanner and the evals do not use the Apple model. The phone keeps Apple Vision for barcodes, text, outlines and feature prints.
+  - The server's reader reads single covers and loose items: one question, a 1024 px still, no second look. The picture is read in memory and never stored.
+  - One pure rule picks a cover's card (docs/02). A server row never adds itself.
+  - The app shows a cover as being read rather than a guess that may change, with a time limit.
+- **Alternatives:**
+  - Keep the Apple model for covers: rejected by the owner.
+  - Show the phone's read at once and replace it: rejected. It is right on 7 of 19 covers, so the card would often change under the person's eyes.
+  - Add a cover by itself when the server is sure: rejected. One model's word is not evidence enough.
+- **Consequences:**
+  - With the server off or busy, a cover is read from its printed text alone, which is much weaker.
+  - A shelf the server cannot read also loses the few titles the Apple model used to add to the phone's own read.
+  - A cover whose card is the server's own row always waits in Review. Only a phone row can still be added by itself, as before. More covers therefore need a look, and the eval's review rate for singles is expected to rise.
+  - The graphics card is shared with whatever else the PC does. In the first re-score with covers, 17 of 19 cover reads timed out. Other programs were using the card right afterwards, which is the likely cause but was not recorded during the run (#945). So **the accuracy after matching is not measured yet**.
+  - Apple Vision is still Apple-only. An Android app would need its own text and barcode reading.
+  - Old scans and eval runs keep the engine name `apple_model`.

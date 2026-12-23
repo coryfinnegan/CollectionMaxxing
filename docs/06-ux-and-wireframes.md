@@ -168,7 +168,7 @@ This follows the Flippr scanner from the reel you shared: aim, get an instant **
 └──────────────────────────────────────┘
 ```
 
-- The box *is* the text column or rectangle the phone found, so it's exact. The photo never leaves the phone; the box is drawn locally.
+- The box *is* the text column or rectangle the phone found, so it's exact. The box is drawn on the phone, on its own copy of the photo.
 - **Wrong item? Fix it** opens the alternatives and search (the same as Pick one in Review).
 - For a single-item picture (one cart, one sleeve), the photo shows that item and the counter is hidden.
 - If you already own it, the bottom section says **"You own this: Living room › Shelf 2"** instead of the add buttons.
@@ -297,7 +297,8 @@ One layout, no modes (#896). At most two buttons in the action row; everything e
 └──────────────────────────────────────┘
 ```
 
-- **Recognition** shows which engine is active (Apple model or Vision text fallback) and whether Apple Intelligence is on.
+- **Recognition** says what reads shelves and covers: the library's server, or the printed text on this iPhone. It says "your library's server", not "your PC", because a family member's library is on someone else's.
+- **While the server reads a cover** the scanner and Review show it as being read and no guess that may change. When the phone read something, that shows after 20 seconds at most; a photo with no readable text stays "being read" until the server answers or the app gives up asking. Photos still being read hold Add back, with a second button to add without them. A photo nothing could read leaves a line that stays until it is tapped. Photos auto-snap took by itself leave none.
 - **Security:** Face ID app lock on/off; **Unpair this iPhone**.
 - **Members** are managed on the web; the phone just shows the count.
 - **Delete account** shows what will happen (your library and photos are deleted within 30 days, and this can't be undone), then requires a fresh sign-in.
