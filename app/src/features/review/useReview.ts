@@ -8,7 +8,6 @@ import { newIdempotencyKey } from '@/features/item/etag';
 import { invalidateLibraryItems } from '@/features/item/useItem';
 import { useCardsStore } from '@/features/scan/cards/cardsStore';
 import { getPipelineStore } from '@/features/scan/pipeline/pipelineStore';
-import { getSnapStore } from '@/features/scan/pipeline/snapStore';
 import { syncLibrary } from '@/features/offline/sync';
 import { flushDiscardOutbox, withoutDiscarded } from '@/features/scan/session/discards';
 import { snapshotGate, watchDecisions } from '@/features/scan/session/rowDecisions';
@@ -26,7 +25,6 @@ import { canCommit, groupCandidates, groupOf, reviewable } from './grouping';
 import { emptyWalk, stillReadingLine, undoWalk, type Answer, type WalkState } from './walk';
 import { getWalkStore } from './walkStore';
 import { flushProvisionalOutbox, keepAsUnverified } from './provisionals';
-import { placeOf } from './placement';
 import { contextWorkIdsFor } from './searchContext';
 import { skippedCandidates, skippedRows } from './skipped';
 import { addCount, commitBody, committable, emptyDraft, isChecked, picked, selectedPick, type Draft, type LineOverride, type ReviewStatus } from './plan';
@@ -47,26 +45,6 @@ const UNDO_NEW_SCAN = "Couldn't undo because you've started a new scan. The item
 export const DECISION_WAIT_MS = 3_000;
 
 const isCoverRow = (c: CandidateDto) => isSingleItemShot(c.shotKind ?? undefined);
-
-/** The photo a row is from, as far as the phone knows: the server's segment and the receipt or still that holds it. */
-const photoOf = (c: CandidateDto) => ({
-  segment: c.segmentId ?? undefined,
-  snap: placeOf(c, { snaps: getPipelineStore().getState().snaps, stored: [...getSnapStore().list()] })?.snapId,
-});
-
-/**
- * Whether a decision brought this row back: a cover's row that was not a card when the person decided, and not known to be from
- * another photo. Nobody has looked at it, whatever the server thinks of its match.
- */
-function isBroughtBack(c: CandidateDto, { decided, shown }: { decided: readonly CandidateDto[]; shown: ReadonlySet<string> }) {
-  if (!isCoverRow(c) || shown.has(c.id) || decided.some((d) => d.id === c.id)) return false;
-  const mine = photoOf(c);
-  return decided.filter(isCoverRow).some((d) => {
-    const theirs = photoOf(d);
-    const same = (mine.segment && mine.segment === theirs.segment) || (mine.snap && mine.snap === theirs.snap);
-    return same || !((mine.segment && theirs.segment) || (mine.snap && theirs.snap));
-  });
-}
 
 /** Waits for `work`, but no longer than the person should. */
 const withinWait = (work: Promise<unknown>) =>
@@ -92,9 +70,7 @@ export function useReview({
   const { role, canAdd } = useLibraryRole(libraryId);
   const queryClient = useQueryClient();
   const byId = useCardsStore((s) => s.byId);
-  const [chosen, setDraft] = useState<Draft>(emptyDraft);
-  /** Decisions whose fetch has not landed: a row of theirs can already be here, by the events. */
-  const [unfetched, setUnfetched] = useState<{ decided: readonly CandidateDto[]; shown: ReadonlySet<string> }[]>([]);
+  const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [loading, setLoading] = useState(!!sessionId);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
@@ -128,11 +104,6 @@ export function useReview({
     },
     [sessionId, walkStore],
   );
-  // What a decision brought back (see isBroughtBack), noted with the walk and, until its fetch lands, worked out here.
-  const draft = useMemo<Draft>(() => {
-    const ask = [...(walk.ask ?? []), ...unfetched.flatMap((d) => list.filter((c) => isBroughtBack(c, d)).map((c) => c.id))];
-    return ask.length === 0 ? chosen : { ...chosen, ask: Object.fromEntries(ask.map((id) => [id, true as const])) };
-  }, [chosen, walk.ask, unfetched, list]);
   // A row the server skips while Review is open (its own read of a shelf photo arrives late, #809) is kept by the cards store as
   // skipped (one rule for every path, see cardsStore): it joins the skipped rows here, with its reason and Put back.
   const serverSkipped = useCardsStore((s) => s.skipped);
@@ -215,8 +186,6 @@ export function useReview({
       return async (decided) => {
         if (decidedIn !== sessionId || inFlight.current || !decided.some(isCoverRow)) return;
         const own = new Set(decided.map((c) => c.id));
-        const pending = { decided, shown: new Set(shown) };
-        setUnfetched((all) => [...all, pending]);
         const apply = begin();
         const fetched = loadSessionSnapshot(sessionId)
           .then((snapshot) => {
@@ -224,9 +193,6 @@ export function useReview({
             if (!alive || store.getState().sessionId !== scan) return;
             const rows = apply(snapshot.candidates);
             if (!rows) return;
-            const back = rows.filter((c) => c.decision !== 'rejected' && isBroughtBack(c, pending)).map((c) => c.id);
-            if (back.length > 0) walkStore.getState().update(sessionId, (w) => ({ ...w, ask: [...new Set([...(w.ask ?? []), ...back])] }));
-            setUnfetched((all) => all.filter((d) => d !== pending));
             mergeSnapshotIntoCards(rows.filter((c) => !own.has(c.id)));
             const skippedNow = useCardsStore.getState().skipped;
             setServerGone((gone) => new Set([...gone, ...shown.filter((id) => !own.has(id) && skippedNow[id])]));
@@ -241,7 +207,7 @@ export function useReview({
       alive = false;
       stop();
     };
-  }, [sessionId, store, walkStore]);
+  }, [sessionId, store]);
 
   /** A discard of a cover's row shows as waiting until what the server chose instead is here, or the wait is over. */
   const settle = async (rows: readonly CandidateDto[], discarding: Promise<void>) => {

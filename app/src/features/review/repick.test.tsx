@@ -346,7 +346,7 @@ describe('what is fetched after a decision', () => {
 describe('a row the person’s own decision brought back', () => {
   /** A sure phone row the server is hiding behind its own card. */
   const behind = (title: string, n: number) => ({ ...sure(title, n), decision: 'rejected' as const, skipReason: 'server_did_not_see' as const });
-  const back = (id: string) => Object.assign(onServer(id), { decision: 'undecided', skipReason: null, changeSeq: ++session().seq });
+  const back = (id: string) => Object.assign(onServer(id), { decision: 'undecided', skipReason: null, replacesRejected: true, changeSeq: ++session().seq });
   const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
   const ticked = (title: string) => screen.getByLabelText(`Add ${title}`).props.accessibilityState.checked;
   /** A decision in the list view, on the one sure row, that leaves it as it is. */
@@ -419,5 +419,90 @@ describe('a row the person’s own decision brought back', () => {
 
     await screen.findByLabelText('Add Cube');
     expect(ticked('Cube')).toBe(true);
+  });
+});
+
+// The server marks such a row (#940), so it starts unticked however Review comes to it.
+describe('a row the server says replaces a rejected card', () => {
+  const replacement = (title: string, n: number) => ({ ...sure(title, n), replacesRejected: true });
+  const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+  const ticked = (title: string) => screen.getByLabelText(`Add ${title}`).props.accessibilityState.checked;
+  const showList = async (count: string) => {
+    await press(count);
+    await screen.findByLabelText('Add Brazil');
+  };
+
+  it('is a card to answer when the card was rejected before Review was opened', async () => {
+    seed([replacement('Brazil', 2)]);
+    await open();
+
+    await onCard(/Brazil/);
+  });
+
+  it('starts unticked in the list when the card was rejected before Review was opened, beside a sure row that stays ticked', async () => {
+    seed([sure('Alien', 1), replacement('Brazil', 2)]);
+    wide();
+    await open();
+
+    await showList('2 items ready. Show them');
+
+    expect(ticked('Brazil')).toBe(false);
+    expect(ticked('Alien')).toBe(true);
+    expect(screen.getByLabelText('Add 1 item')).toBeTruthy();
+  });
+
+  it('starts unticked when Review was closed before the fetch landed', async () => {
+    const [shown, phone] = [sure('Alien', 1), { ...sure('Brazil', 2), decision: 'rejected' as const }];
+    seed([shown, phone]);
+    wide();
+    const first = await open();
+    let answer: () => Promise<void> = async () => undefined;
+    onDecision(() => {
+      Object.assign(onServer(phone.id), { decision: 'undecided', replacesRejected: true, changeSeq: ++session().seq });
+      answer = holdNextFetch();
+    });
+    await press('1 item ready. Show it');
+    await press('Details for Alien');
+    await press('More copies');
+    await act(async () => void first.unmount());
+    await answer();
+    useCardsStore.getState().reset(); // the app was closed
+
+    await open();
+    await showList('2 items ready. Show them');
+
+    expect(ticked('Brazil')).toBe(false);
+  });
+
+  it('starts unticked when the fetch after the decision fails, and another cover’s row stays ticked', async () => {
+    const [shown, other] = [sure('Alien', 1), sure('Cube', 3)];
+    seed([shown, other]);
+    wide();
+    await open();
+    onDecision(() => server.use(http.get(SNAPSHOT, () => new HttpResponse(null, { status: 500 }), { once: true })));
+    await press('2 items ready. Show them');
+    await press('Details for Alien');
+    await press('More copies');
+
+    await act(async () => void useCardsStore.getState().merge([{ ...replacement('Brazil', 2), changeSeq: 300 }]));
+
+    expect(ticked('Brazil')).toBe(false);
+    expect(ticked('Cube')).toBe(true);
+  });
+
+  it('keeps the tick the person gives it, and Add takes it', async () => {
+    const phone = replacement('Brazil', 2);
+    seed([sure('Alien', 1), phone]);
+    wide();
+    await open();
+    await showList('2 items ready. Show them');
+
+    await press('Add Brazil');
+    await act(async () => void useCardsStore.getState().merge([{ ...onServer(phone.id), changeSeq: 300 }]));
+    expect(ticked('Brazil')).toBe(true);
+    await press('Add 2 items');
+
+    await waitFor(() => expect(session().status).not.toBe('open'));
+    expect(onServer(phone.id).decision).toBe('accepted');
   });
 });
