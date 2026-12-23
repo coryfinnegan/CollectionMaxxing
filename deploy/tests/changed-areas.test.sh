@@ -72,6 +72,8 @@ for path in deploy/docker/Dockerfile.api deploy/docker/patch-libc6.sh Directory.
   src/CollectionMaxxing.Infrastructure/Scanning/SiftCoverVerifier.cs \
   src/CollectionMaxxing.Infrastructure/Scanning/CoverSelfCheck.cs \
   src/CollectionMaxxing.Application/Scanning/Artwork/CoverVerification.cs \
+  src/CollectionMaxxing.Application/Scanning/Artwork/VerifyCoverArtwork.cs \
+  src/CollectionMaxxing.Application/Scanning/Artwork/ComparisonCover.cs \
   src/CollectionMaxxing.Domain/Catalog/Matching/ScoringProfiles.cs src/CollectionMaxxing.Api/Program.cs; do
   check "areas: $path builds the image" "image=true" "$(image "docs/x.md\n$path\n")"
 done

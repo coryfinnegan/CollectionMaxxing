@@ -157,8 +157,9 @@ public class VerifyCoverArtworkTests(PostgresFixture db) : DatabaseTest(db)
     }
 
     private static VerifyCoverArtwork.Handler Handler(
-        AppDbContext context, ICurrentUser acting, ICoverFetcher covers, ICoverVerifier verifier, ICoverStore? coverStore = null) =>
-        new(context, acting, new PostgresSessionLock(context), covers, coverStore ?? new StubCoverStore([]), verifier, new FixedScoring(new ScoringOptions()));
+        AppDbContext context, ICurrentUser acting, ICoverFetcher covers, ICoverVerifier verifier, ICoverStore? coverStore = null, TimeProvider? clock = null) =>
+        new(context, acting, new PostgresSessionLock(context), covers, coverStore ?? new StubCoverStore([]), verifier,
+            new FixedScoring(new ScoringOptions()), clock ?? TimeProvider.System);
 
     private static async Task<JsonElement> LastStepOfAsync(PostgresFixture db, ICurrentUser acting, Guid candidateId)
     {
@@ -637,5 +638,404 @@ public class VerifyCoverArtworkTests(PostgresFixture db) : DatabaseTest(db)
 
         result.IsSuccess.ShouldBeFalse();
         result.Error!.Code.ShouldBe("scan.photo_not_jpeg");
+    }
+
+    private const string Igdb = "https://images.igdb.com/igdb/image/upload/t_cover_big/co1.jpg";
+    private const string IgdbLarger = "https://images.igdb.com/igdb/image/upload/t_cover_big_2x/co1.jpg";
+    private const string Books = "https://books.google.com/books/content?id=x&img=1&zoom=1";
+    private const string BooksLarger = "https://books.google.com/books/content?id=x&img=1&zoom=0";
+
+    /// <summary>Reads the width the way the real verifier does: under the floor nothing is compared.</summary>
+    private sealed class WidthVerifier : ICoverVerifier
+    {
+        public List<int> Widths { get; } = [];
+
+        public Task<CoverComparison> CompareAsync(ReadOnlyMemory<byte> capture, ReadOnlyMemory<byte> cover, CoverQuad? quad, CancellationToken ct)
+        {
+            var width = ComparisonCover.SizeOf(cover.Span)!.Width;
+            lock (Widths)
+            {
+                Widths.Add(width);
+            }
+
+            return Task.FromResult(width < CoverVerification.MinCoverWidth
+                ? new CoverComparison(0, 0, 0, 1) { CoverTooSmall = true }
+                : new CoverComparison(150, 200, 150, 12));
+        }
+    }
+
+    private async Task<(Result<CandidateDto> Result, StubCovers Covers, WidthVerifier Verifier, CurrentUser Acting, Seeded Seeded)> VerifyOnlyAsync(
+        Seeded seeded, Dictionary<string, byte[]> pictures, Dictionary<string, byte[]>? blobs = null)
+    {
+        var covers = new StubCovers(pictures);
+        var verifier = new WidthVerifier();
+        var acting = seeded.Library.ActingAs(LibraryRole.Viewer);
+        await using var context = Db.CreateContext(acting);
+        var result = await Handler(context, acting, covers, verifier, new StubCoverStore(blobs ?? [])).HandleAsync(
+            new VerifyCoverArtwork.Command(seeded.SessionId, seeded.CandidateId, JpegFixtures.Plain(), null), default);
+        return (result, covers, verifier, acting, seeded);
+    }
+
+    [Fact]
+    public async Task A_small_cover_address_is_compared_at_its_larger_size()
+    {
+        var run = await VerifyOnlyAsync(
+            await SeedAsync(firstCover: Igdb, single: true),
+            new() { [Igdb] = PictureHeaders.Jpeg(264, 352), [IgdbLarger] = PictureHeaders.Jpeg(528, 704) });
+
+        run.Verifier.Widths.ShouldBe([528]);
+        run.Result.Value.CoverPick!.ReleaseId.ShouldBe(run.Seeded.FirstId);
+        run.Result.Value.Alternatives![0].CoverUrl.ShouldBe(Igdb, "only the comparison uses the larger picture");
+    }
+
+    public static TheoryData<byte[]?> UselessLargerPictures => new()
+    {
+        (byte[]?)null, // the download fails
+        PictureHeaders.Jpeg(100, 133), // smaller
+        PictureHeaders.Jpeg(575, 92), // a strip of a page, as books.google.com answers when it has no larger scan
+        PictureHeaders.Png(575, 750, 9103), // the "image not available" notice
+    };
+
+    [Theory]
+    [MemberData(nameof(UselessLargerPictures))]
+    public async Task A_useless_larger_picture_falls_back_to_the_stored_address(byte[]? larger)
+    {
+        var pictures = new Dictionary<string, byte[]> { [Books] = PictureHeaders.Jpeg(128, 170) };
+        if (larger is not null)
+        {
+            pictures[BooksLarger] = larger;
+        }
+
+        var run = await VerifyOnlyAsync(await SeedAsync(firstCover: Books, single: true), pictures);
+
+        run.Covers.Fetched.ShouldBe([Books, BooksLarger], ignoreOrder: true);
+        run.Verifier.Widths.ShouldBe([128]);
+        run.Result.Error!.Code.ShouldBe("scan.cover_no_covers");
+    }
+
+    [Fact]
+    public async Task A_not_available_notice_is_not_a_compared_cover()
+    {
+        var seeded = await SeedAsync(firstCover: Books, secondCover: "https://covers.test/2001.jpg");
+
+        var run = await VerifyOnlyAsync(seeded, new()
+        {
+            [Books] = PictureHeaders.Png(128, 170, 1269),
+            [BooksLarger] = PictureHeaders.Png(575, 750, 9103),
+            ["https://covers.test/2001.jpg"] = PictureHeaders.Jpeg(600, 900),
+        });
+
+        run.Verifier.Widths.ShouldBe([600]);
+        run.Result.Value.CoverPick.ShouldBeNull();
+        using var trace = await TraceOfAsync(Db, run.Acting, seeded.CandidateId);
+        var missed = trace.RootElement.GetProperty("coverScores").EnumerateArray().Single(s => s.GetProperty("releaseId").GetGuid() == seeded.FirstId);
+        missed.GetProperty("failure").GetString().ShouldBe("no-cover");
+    }
+
+    /// <summary>The first alternative as a catalogue release: with a stored cover file, or with only the provider's address.</summary>
+    private async Task<Seeded> SeedHeldAsync(string? payloadCoverUrl = null, string? sourceUrl = null, bool stored = false, bool second = false)
+    {
+        var seeded = await SeedAsync(firstCover: null, single: !second);
+        await using var seed = Db.CreateContext();
+        var workId = Guid.CreateVersion7();
+        Guid? assetId = stored ? Guid.CreateVersion7() : null;
+        seed.Works.Add(new Work { Id = workId, Kind = WorkKind.Book, Title = "Suddenly You", CreatedAt = Now });
+        seed.Releases.Add(new Release
+        {
+            Id = seeded.FirstId,
+            WorkId = workId,
+            Format = ReleaseFormat.Paperback,
+            Source = ReleaseSource.Provider,
+            CoverAssetId = assetId,
+            ProviderPayloadsJson = payloadCoverUrl is null ? null : $$"""{"coverUrl":"{{payloadCoverUrl}}"}""",
+            CreatedAt = Now,
+        });
+        if (assetId is { } id)
+        {
+            seed.Assets.Add(new Asset { Id = id, Kind = AssetKind.Cover, BlobPath = "ab/held.jpg", ContentType = "image/jpeg", SourceUrl = sourceUrl });
+        }
+
+        await seed.SaveChangesAsync();
+        return seeded;
+    }
+
+    [Fact]
+    public async Task A_stored_cover_under_the_floor_is_compared_at_the_larger_size_of_its_source()
+    {
+        var seeded = await SeedHeldAsync(sourceUrl: Igdb, stored: true);
+        var file = PictureHeaders.Jpeg(264, 352);
+        var blobs = new Dictionary<string, byte[]> { ["ab/held.jpg"] = file };
+
+        var run = await VerifyOnlyAsync(seeded, new() { [IgdbLarger] = PictureHeaders.Jpeg(528, 704) }, blobs);
+
+        run.Covers.Fetched.ShouldBe([IgdbLarger]);
+        run.Verifier.Widths.ShouldBe([528]);
+        run.Result.Value.CoverPick!.ReleaseId.ShouldBe(seeded.FirstId);
+        blobs["ab/held.jpg"].ShouldBe(file, "the stored file is left as it is");
+    }
+
+    [Fact]
+    public async Task A_stored_cover_wide_enough_is_compared_without_a_download()
+    {
+        var seeded = await SeedHeldAsync(sourceUrl: Igdb, stored: true);
+
+        var run = await VerifyOnlyAsync(seeded, [], new() { ["ab/held.jpg"] = PictureHeaders.Jpeg(300, 450) });
+
+        run.Covers.Fetched.ShouldBeEmpty();
+        run.Verifier.Widths.ShouldBe([300]);
+    }
+
+    [Fact]
+    public async Task A_stored_cover_whose_source_no_longer_answers_is_compared_as_it_is()
+    {
+        var seeded = await SeedHeldAsync(sourceUrl: Igdb, stored: true);
+
+        var run = await VerifyOnlyAsync(seeded, [], new() { ["ab/held.jpg"] = PictureHeaders.Jpeg(264, 352) });
+
+        run.Verifier.Widths.ShouldBe([264]);
+        run.Result.Error!.Code.ShouldBe("scan.cover_no_covers");
+    }
+
+    [Fact]
+    public async Task A_held_release_with_only_a_provider_address_is_compared_from_it()
+    {
+        var seeded = await SeedHeldAsync(payloadCoverUrl: Igdb);
+
+        var run = await VerifyOnlyAsync(
+            seeded, new() { [Igdb] = PictureHeaders.Jpeg(264, 352), [IgdbLarger] = PictureHeaders.Jpeg(528, 704) });
+
+        run.Verifier.Widths.ShouldBe([528]);
+        run.Result.Value.CoverPick!.ReleaseId.ShouldBe(seeded.FirstId);
+        run.Result.Value.Alternatives![0].CoverUrl.ShouldBe(Igdb);
+    }
+
+    /// <summary>Answers by the order of the pictures it is shown, so two alike pictures can score apart, as they do from run to run.</summary>
+    private sealed class FirstAheadVerifier : ICoverVerifier
+    {
+        private int _calls;
+
+        public Task<CoverComparison> CompareAsync(ReadOnlyMemory<byte> capture, ReadOnlyMemory<byte> cover, CoverQuad? quad, CancellationToken ct) =>
+            Task.FromResult(new CoverComparison(Interlocked.Increment(ref _calls) == 1 ? 300 : 60, 200, 150, 12));
+    }
+
+    private async Task<CandidateDto> VerifyAheadAsync(Seeded seeded, Dictionary<string, byte[]> pictures, Dictionary<string, byte[]>? blobs = null)
+    {
+        var acting = seeded.Library.ActingAs(LibraryRole.Viewer);
+        await using var context = Db.CreateContext(acting);
+        var result = await Handler(context, acting, new StubCovers(pictures), new FirstAheadVerifier(), new StubCoverStore(blobs ?? [])).HandleAsync(
+            new VerifyCoverArtwork.Command(seeded.SessionId, seeded.CandidateId, JpegFixtures.Plain(), null), default);
+        return result.Value;
+    }
+
+    [Theory]
+    [InlineData(Igdb, "https://images.igdb.com/igdb/image/upload/t_cover_small/co1.jpg")]
+    [InlineData(Books, "https://books.google.com/books/content?id=x&img=1&zoom=5")]
+    public async Task Two_alternatives_on_one_address_are_never_picked_between(string first, string second)
+    {
+        var seeded = await SeedAsync(firstCover: first, secondCover: second);
+
+        var dto = await VerifyAheadAsync(
+            seeded, new() { [first] = PictureHeaders.Jpeg(600, 900, 1), [second] = PictureHeaders.Jpeg(600, 900, 2) });
+
+        dto.CoverPick.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Two_alternatives_with_the_same_picture_are_never_picked_between()
+    {
+        var seeded = await SeedAsync(firstCover: "https://covers.test/a.jpg", secondCover: "https://covers.test/b.jpg");
+        var picture = PictureHeaders.Jpeg(600, 900);
+
+        var dto = await VerifyAheadAsync(
+            seeded, new() { ["https://covers.test/a.jpg"] = picture, ["https://covers.test/b.jpg"] = picture });
+
+        dto.CoverPick.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_stored_cover_and_the_address_it_came_from_are_one_picture()
+    {
+        var seeded = await SeedHeldAsync(sourceUrl: Igdb, stored: true, second: true);
+        await using (var seed = Db.CreateContext())
+        {
+            var candidate = await seed.ScanCandidates.IgnoreQueryFilters().SingleAsync(c => c.Id == seeded.CandidateId);
+            candidate.AlternativesJson = AlternativesJson(seeded.FirstId, seeded.SecondId, null, Igdb);
+            await seed.SaveChangesAsync();
+        }
+
+        var dto = await VerifyAheadAsync(
+            seeded, new() { [Igdb] = PictureHeaders.Jpeg(600, 900, 1) }, new() { ["ab/held.jpg"] = PictureHeaders.Jpeg(600, 900, 2) });
+
+        dto.CoverPick.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData("https://covers.test/a.jpg", "https://covers.test/b.jpg")]
+    [InlineData(Igdb, "https://images.igdb.com/igdb/image/upload/t_cover_big/co2.jpg")]
+    public async Task Two_different_pictures_can_be_picked_between(string first, string second)
+    {
+        var seeded = await SeedAsync(firstCover: first, secondCover: second);
+
+        var dto = await VerifyAheadAsync(
+            seeded, new() { [first] = PictureHeaders.Jpeg(600, 900, 1), [second] = PictureHeaders.Jpeg(600, 900, 2) });
+
+        dto.CoverPick.ShouldNotBeNull();
+    }
+
+    public static TheoryData<byte[]> UselessForAStoredFile => new()
+    {
+        PictureHeaders.Jpeg(100, 133),
+        PictureHeaders.Jpeg(575, 92),
+        PictureHeaders.Png(575, 750, 9103),
+    };
+
+    [Theory]
+    [MemberData(nameof(UselessForAStoredFile))]
+    public async Task A_narrow_stored_cover_is_kept_over_a_useless_larger_picture(byte[] larger)
+    {
+        var seeded = await SeedHeldAsync(sourceUrl: Igdb, stored: true);
+
+        var run = await VerifyOnlyAsync(seeded, new() { [IgdbLarger] = larger }, new() { ["ab/held.jpg"] = PictureHeaders.Jpeg(264, 352) });
+
+        run.Verifier.Widths.ShouldBe([264]);
+    }
+
+    [Fact]
+    public async Task A_stored_cover_is_compared_rather_than_the_address_saved_on_the_release()
+    {
+        var seeded = await SeedHeldAsync(payloadCoverUrl: Igdb, stored: true);
+
+        var run = await VerifyOnlyAsync(
+            seeded, new() { [Igdb] = PictureHeaders.Jpeg(600, 900) }, new() { ["ab/held.jpg"] = PictureHeaders.Jpeg(400, 600) });
+
+        run.Covers.Fetched.ShouldBeEmpty();
+        run.Verifier.Widths.ShouldBe([400]);
+    }
+
+    private const string OtherUrl = "https://covers.test/other.jpg";
+
+    /// <summary>Scores each cover by its mark byte, one count after another for the same cover, the last one repeating.</summary>
+    private sealed class ScriptedVerifier(Dictionary<byte, int[]> counts) : ICoverVerifier
+    {
+        private readonly Dictionary<byte, int> _calls = [];
+
+        public int CallsFor(byte mark) => _calls.GetValueOrDefault(mark);
+
+        public Task<CoverComparison> CompareAsync(ReadOnlyMemory<byte> capture, ReadOnlyMemory<byte> cover, CoverQuad? quad, CancellationToken ct)
+        {
+            var mark = cover.Span[^1];
+            lock (_calls)
+            {
+                var call = _calls.GetValueOrDefault(mark);
+                _calls[mark] = call + 1;
+                return Task.FromResult(new CoverComparison(counts[mark][Math.Min(call, counts[mark].Length - 1)], 200, 150, 12));
+            }
+        }
+    }
+
+    private async Task<(CandidateDto Dto, ScriptedVerifier Verifier, Seeded Seeded, CurrentUser Acting)> VerifyScriptedAsync(int[] first, int[] second)
+    {
+        var seeded = await SeedAsync();
+        var covers = new StubCovers(new() { [FirstUrl] = PictureHeaders.Jpeg(600, 900, 1), [SecondUrl] = PictureHeaders.Jpeg(600, 900, 2) });
+        var verifier = new ScriptedVerifier(new() { [1] = first, [2] = second });
+        var acting = seeded.Library.ActingAs(LibraryRole.Viewer);
+        await using var context = Db.CreateContext(acting);
+        var result = await Handler(context, acting, covers, verifier).HandleAsync(
+            new VerifyCoverArtwork.Command(seeded.SessionId, seeded.CandidateId, JpegFixtures.Plain(), null), default);
+        return (result.Value, verifier, seeded, acting);
+    }
+
+    // SIFT has been seen to answer 0 once and 121 on the same pair the next time.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(40)]
+    public async Task A_cover_that_read_as_no_match_is_compared_again_before_another_is_picked(int firstCount)
+    {
+        var run = await VerifyScriptedAsync([300], [firstCount, 121]);
+
+        run.Verifier.CallsFor(2).ShouldBe(2);
+        run.Verifier.CallsFor(1).ShouldBe(1);
+        run.Dto.CoverPick.ShouldBeNull();
+        using var trace = await TraceOfAsync(Db, run.Acting, run.Seeded.CandidateId);
+        trace.RootElement.GetProperty("coverScores").EnumerateArray().Select(s => s.GetProperty("inliers").GetInt32()).ShouldBe([300, 121]);
+    }
+
+    [Fact]
+    public async Task A_cover_that_reads_as_no_match_twice_keeps_the_higher_count_and_the_pick_stands()
+    {
+        var run = await VerifyScriptedAsync([300], [12, 3, 500]);
+
+        run.Verifier.CallsFor(2).ShouldBe(2);
+        run.Dto.CoverPick.ShouldNotBeNull();
+        using var trace = await TraceOfAsync(Db, run.Acting, run.Seeded.CandidateId);
+        trace.RootElement.GetProperty("coverScores").EnumerateArray().Select(s => s.GetProperty("inliers").GetInt32()).ShouldBe([300, 12]);
+    }
+
+    [Theory]
+    [InlineData(300, 41)] // the other matched something
+    [InlineData(99, 0)] // nothing is about to be picked
+    public async Task Nothing_is_compared_twice_otherwise(int first, int second)
+    {
+        var run = await VerifyScriptedAsync([first], [second]);
+
+        run.Verifier.CallsFor(1).ShouldBe(1);
+        run.Verifier.CallsFor(2).ShouldBe(1);
+    }
+
+    /// <summary>A narrow stored file that is enlarged from its source, beside a second alternative at <paramref name="other"/>.</summary>
+    private async Task<CandidateDto> VerifyEnlargedBesideAsync(string other, byte[] otherPicture)
+    {
+        var seeded = await SeedHeldAsync(sourceUrl: Igdb, stored: true, second: true);
+        await using (var seed = Db.CreateContext())
+        {
+            var candidate = await seed.ScanCandidates.IgnoreQueryFilters().SingleAsync(c => c.Id == seeded.CandidateId);
+            candidate.AlternativesJson = AlternativesJson(seeded.FirstId, seeded.SecondId, null, other);
+            await seed.SaveChangesAsync();
+        }
+
+        return await VerifyAheadAsync(
+            seeded,
+            new() { [IgdbLarger] = PictureHeaders.Jpeg(528, 704, 7), [other] = otherPicture },
+            new() { ["ab/held.jpg"] = PictureHeaders.Jpeg(264, 352) });
+    }
+
+    [Fact]
+    public async Task An_enlarged_stored_cover_is_still_the_picture_of_its_source_address()
+    {
+        var dto = await VerifyEnlargedBesideAsync(
+            "https://images.igdb.com/igdb/image/upload/t_cover_small/co1.jpg", PictureHeaders.Jpeg(600, 900, 8));
+
+        dto.CoverPick.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task An_enlarged_stored_cover_and_the_same_picture_elsewhere_are_never_picked_between()
+    {
+        var dto = await VerifyEnlargedBesideAsync(OtherUrl, PictureHeaders.Jpeg(528, 704, 7));
+
+        dto.CoverPick.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task An_enlarged_stored_cover_can_be_picked_over_another_picture()
+    {
+        var dto = await VerifyEnlargedBesideAsync(OtherUrl, PictureHeaders.Jpeg(528, 704, 9));
+
+        dto.CoverPick.ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task A_larger_picture_and_the_same_bytes_at_another_address_are_never_picked_between()
+    {
+        var seeded = await SeedAsync(firstCover: Igdb, secondCover: OtherUrl);
+
+        var dto = await VerifyAheadAsync(seeded, new()
+        {
+            [Igdb] = PictureHeaders.Jpeg(264, 352),
+            [IgdbLarger] = PictureHeaders.Jpeg(528, 704, 7),
+            [OtherUrl] = PictureHeaders.Jpeg(528, 704, 7),
+        });
+
+        dto.CoverPick.ShouldBeNull();
     }
 }
