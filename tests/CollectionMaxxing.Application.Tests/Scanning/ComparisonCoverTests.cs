@@ -14,6 +14,9 @@ public class ComparisonCoverTests
     [InlineData(
         "https://books.google.com/books/content?id=x&printsec=frontcover&img=1&zoom=1&edge=curl",
         "https://books.google.com/books/content?id=x&printsec=frontcover&img=1&zoom=0&edge=curl")]
+    [InlineData(
+        "https://images.igdb.com/igdb/image/upload/t_cover_small/co1.jpg",
+        "https://images.igdb.com/igdb/image/upload/t_cover_big_2x/co1.jpg")]
     [InlineData("https://books.google.com/books/content?id=x&zoom=5", "https://books.google.com/books/content?id=x&zoom=0")]
     [InlineData("https://books.googleusercontent.com/books/content?zoom=1&id=x", "https://books.googleusercontent.com/books/content?zoom=0&id=x")]
     public void A_small_address_is_asked_for_larger(string stored, string larger) =>
@@ -80,6 +83,42 @@ public class ComparisonCoverTests
     [Fact]
     public void A_wider_picture_of_the_same_shape_is_better() =>
         ComparisonCover.IsBetter(PictureHeaders.Jpeg(264, 352), PictureHeaders.Jpeg(528, 704)).ShouldBeTrue();
+
+    // 200 x 300 stored: a tenth wider or narrower in shape is the same cover, more than that is not.
+    [Theory]
+    [InlineData(400, 600, true)]
+    [InlineData(436, 600, true)] // 9% wider in shape
+    [InlineData(364, 600, true)] // 9% narrower
+    [InlineData(448, 600, false)] // 12% wider
+    [InlineData(352, 600, false)] // 12% narrower
+    public void The_shape_may_differ_by_a_tenth_either_way(int width, int height, bool better) =>
+        ComparisonCover.IsBetter(PictureHeaders.Jpeg(200, 300), PictureHeaders.Jpeg(width, height)).ShouldBe(better);
+
+    [Fact]
+    public void The_notice_is_not_better_than_a_picture_of_its_own_format_and_shape() =>
+        ComparisonCover.IsBetter(PictureHeaders.Png(128, 170), PictureHeaders.Png(575, 750, 9103)).ShouldBeFalse();
+
+    [Theory]
+    [InlineData(
+        "https://images.igdb.com/igdb/image/upload/t_cover_big/co1.jpg",
+        "https://images.igdb.com/igdb/image/upload/t_cover_small/co1.jpg")]
+    [InlineData(
+        "https://books.google.com/books/content?id=x&printsec=frontcover&img=1&zoom=1&edge=curl",
+        "https://books.googleusercontent.com/books/content?id=x&img=1&printsec=frontcover&zoom=5")]
+    [InlineData("https://image.tmdb.org/t/p/w500/a.jpg", "https://image.tmdb.org/t/p/original/a.jpg")]
+    [InlineData("https://covers.openlibrary.org/b/id/42-L.jpg", "https://covers.openlibrary.org/b/id/42-M.jpg")]
+    public void One_picture_at_two_sizes_has_one_key(string address, string other) =>
+        ComparisonCover.PictureKey(address).ShouldBe(ComparisonCover.PictureKey(other));
+
+    [Theory]
+    [InlineData(
+        "https://images.igdb.com/igdb/image/upload/t_cover_big/co1.jpg",
+        "https://images.igdb.com/igdb/image/upload/t_cover_big/co2.jpg")]
+    [InlineData("https://books.google.com/books/content?id=x&zoom=1", "https://books.google.com/books/content?id=y&zoom=1")]
+    [InlineData("https://image.tmdb.org/t/p/w500/a.jpg", "https://image.tmdb.org/t/p/w500/b.jpg")]
+    [InlineData("https://covers.openlibrary.org/b/id/42-L.jpg", "https://covers.openlibrary.org/b/id/43-L.jpg")]
+    public void Two_pictures_have_two_keys(string address, string other) =>
+        ComparisonCover.PictureKey(address).ShouldNotBe(ComparisonCover.PictureKey(other));
 
     [Fact]
     public void A_picture_that_is_not_the_same_cover_made_larger_is_not_better()

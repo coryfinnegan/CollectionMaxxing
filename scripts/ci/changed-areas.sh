@@ -40,6 +40,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   case "$path" in
     deploy/docker/* | Directory.Packages.props | Directory.Build.props | global.json | */packages.lock.json | src/*.csproj | \
       src/CollectionMaxxing.Infrastructure/Scanning/*Cover* | src/CollectionMaxxing.Application/Scanning/Artwork/Cover* | \
+      src/CollectionMaxxing.Application/Scanning/Artwork/VerifyCoverArtwork.cs | src/CollectionMaxxing.Application/Scanning/Artwork/ComparisonCover.cs | \
       src/CollectionMaxxing.Domain/Catalog/Matching/ScoringProfiles.cs | src/CollectionMaxxing.Api/Program.cs | \"*)
       image=true
       ;;

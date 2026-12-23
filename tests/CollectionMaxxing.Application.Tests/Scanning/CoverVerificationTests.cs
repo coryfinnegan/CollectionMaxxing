@@ -86,6 +86,52 @@ public class CoverVerificationTests
         preselected.ShouldBeNull();
     }
 
+    // The text alone leads by 0.20, which is a whole combined margin: the covers must still tell the two apart.
+    [Theory]
+    [InlineData(200, 200)]
+    [InlineData(645, 246)] // measured: the same art with another banner, 800 px against the right one's 300
+    [InlineData(274, 100)]
+    public void A_text_lead_picks_nothing_without_a_visual_lead(int top, int runnerUp)
+    {
+        var (_, preselected) = CoverVerification.Rank(
+            [(Guid.NewGuid(), 0.85, top), (Guid.NewGuid(), 0.65, runnerUp)], alternatives: 2, Options);
+
+        preselected.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(275, 100)]
+    [InlineData(550, 200)]
+    public void Two_and_three_quarter_times_the_inliers_is_a_visual_lead(int top, int runnerUp)
+    {
+        var first = Guid.NewGuid();
+
+        var (_, preselected) = CoverVerification.Rank(
+            [(first, 0.85, top), (Guid.NewGuid(), 0.65, runnerUp)], alternatives: 2, Options);
+
+        preselected.ShouldBe(first);
+    }
+
+    [Fact]
+    public void The_runner_up_is_the_most_inliers_of_all_the_others_not_the_second_by_combined_score()
+    {
+        // Second by combined score has 50 inliers, a quarter of the top's; the third, held back by its text, has 100.
+        var (ranked, preselected) = CoverVerification.Rank(
+            [(Guid.NewGuid(), 0.9, 200), (Guid.NewGuid(), 0.95, 50), (Guid.NewGuid(), 0.0, 100)], alternatives: 3, Options);
+
+        ranked[1].Inliers.ShouldBe(50);
+        preselected.ShouldBeNull();
+    }
+
+    [Fact]
+    public void A_cover_the_text_puts_first_is_not_picked_over_one_with_more_inliers()
+    {
+        var (_, preselected) = CoverVerification.Rank(
+            [(Guid.NewGuid(), 0.9, 120), (Guid.NewGuid(), 0.5, 300)], alternatives: 2, Options);
+
+        preselected.ShouldBeNull();
+    }
+
     [Fact]
     public void A_full_picture_quad_is_usable()
     {

@@ -143,6 +143,16 @@ public static class CoverVerification
     /// </summary>
     public const int MinCoverWidth = 300;
 
+    /// <summary>
+    /// How many times the runner-up's inliers the picked cover needs, the runner-up being the most of all the others.
+    /// The text can lead by a whole combined margin on its own, and covers that share their art (one edition per
+    /// console, say) then both read as strong: only a gap in what was actually matched tells them apart. The gap has to
+    /// be this wide because a wider picture yields more inliers: the same art with another banner reached 2.63 times
+    /// the right cover's when the right one was 300 px wide and the wrong one 800 (1.04 at equal widths), while a right
+    /// edition against another one is usually far beyond it.
+    /// </summary>
+    public const double MinInlierLead = 2.75;
+
     private const int Decimals = 9;
 
     /// <summary>One compared cover, best first. Ties keep their input order.</summary>
@@ -181,7 +191,8 @@ public static class CoverVerification
     /// <summary>
     /// Ranks the compared covers best first and decides the preselect: the top cover is picked when it is a clear visual
     /// match and leads the runner-up (none counts as unlimited) by at least <see cref="CoverVerifyOptions.PreselectMargin"/>.
-    /// A relative best that matches nothing is never picked. Nor is anything while one of the
+    /// Among several it also needs <see cref="MinInlierLead"/> times the inliers of any other, so the text alone never
+    /// makes a "cover match". A relative best that matches nothing is never picked. Nor is anything while one of the
     /// <paramref name="alternatives"/> went uncompared: that one could be the right edition.
     /// </summary>
     public static (IReadOnlyList<RankedCover> Ranked, Guid? Preselected) Rank(
@@ -200,7 +211,8 @@ public static class CoverVerification
             .ToList();
 
         Guid? preselected = null;
-        if (ranked.Count > 0 && ranked.Count == alternatives && ranked[0].Visual >= 1.0)
+        if (ranked.Count > 0 && ranked.Count == alternatives && ranked[0].Visual >= 1.0
+            && ranked.Skip(1).All(other => ranked[0].Inliers >= MinInlierLead * other.Inliers))
         {
             var lead = ranked.Count > 1
                 ? Math.Round(ranked[0].Combined - ranked[1].Combined, Decimals)

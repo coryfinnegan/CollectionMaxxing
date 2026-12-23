@@ -38,6 +38,41 @@ public static partial class ComparisonCover
     }
 
     /// <summary>
+    /// What picture an address names, whatever size it asks for: two alternatives with one key show the same cover,
+    /// so no comparison can tell them apart.
+    /// </summary>
+    public static string PictureKey(string address)
+    {
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri))
+        {
+            return address;
+        }
+
+        var (host, path, query) = (uri.Host, uri.AbsolutePath, uri.Query);
+        switch (host)
+        {
+            case "images.igdb.com":
+                path = IgdbSize().Replace(path, "/upload/");
+                break;
+            case "image.tmdb.org":
+                path = TmdbSize().Replace(path, "/t/p/");
+                break;
+            case "covers.openlibrary.org":
+                path = OpenLibrarySize().Replace(path, ".jpg");
+                break;
+            case "books.google.com" or "books.googleusercontent.com" when path == "/books/content":
+                // One book under either host; zoom is the size and edge=curl a decoration.
+                host = "books.google.com";
+                query = string.Join('&', query.TrimStart('?').Split('&')
+                    .Where(p => !p.StartsWith("zoom=", StringComparison.Ordinal) && !p.StartsWith("edge=", StringComparison.Ordinal))
+                    .Order(StringComparer.Ordinal));
+                break;
+        }
+
+        return $"{host}{path}?{query.TrimStart('?')}";
+    }
+
+    /// <summary>
     /// Whether this is the "image not available" notice books.google.com answers, with a 200, for a scan it does not
     /// have. Judged by format, size and weight rather than its exact bytes, so a re-compressed one is still caught.
     /// </summary>
@@ -131,4 +166,13 @@ public static partial class ComparisonCover
 
     [GeneratedRegex("([?&]zoom=)[15](?=&|$)")]
     private static partial Regex GoogleSmall();
+
+    [GeneratedRegex("/upload/t_[a-z0-9_]+/")]
+    private static partial Regex IgdbSize();
+
+    [GeneratedRegex("^/t/p/(?:w[0-9]+|original)/")]
+    private static partial Regex TmdbSize();
+
+    [GeneratedRegex("-[SML][.]jpg$")]
+    private static partial Regex OpenLibrarySize();
 }

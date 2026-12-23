@@ -9,6 +9,7 @@ using CollectionMaxxing.Infrastructure.Providers.Fetching;
 using CollectionMaxxing.Infrastructure.Scanning;
 using CollectionMaxxing.TestSupport;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using OpenCvSharp;
 using WireMock.RequestBuilders;
 using WireMock.ResponseBuilders;
@@ -34,10 +35,14 @@ public class LargerCoverComparisonTests(PostgresFixture db) : DatabaseTest(db)
     }
 
     /// <summary>The real guarded fetcher, with the picture host's origin swapped for the fake's.</summary>
-    private sealed class FakedHost(HttpCoverFetcher inner, string origin) : ICoverFetcher
+    private sealed class FakedHost(HttpCoverFetcher inner, string origin, Action<string> asked) : ICoverFetcher
     {
-        public Task<CoverFetchResult> FetchAsync(string url, CancellationToken cancellationToken) =>
-            inner.FetchAsync(url.Replace(Host, origin, StringComparison.Ordinal), cancellationToken);
+        public Task<CoverFetchResult> FetchAsync(string url, CancellationToken cancellationToken)
+        {
+            var fetching = inner.FetchAsync(url.Replace(Host, origin, StringComparison.Ordinal), cancellationToken);
+            asked(url);
+            return fetching;
+        }
     }
 
     private sealed class NoBlobs : ICoverStore
@@ -70,7 +75,7 @@ public class LargerCoverComparisonTests(PostgresFixture db) : DatabaseTest(db)
         _pictures.Given(Request.Create().WithPath($"/igdb/image/upload/{size}/{id}.jpg").UsingGet())
             .RespondWith(Response.Create().WithStatusCode(200).WithHeader("Content-Type", "image/jpeg").WithBody(picture));
 
-    private async Task<(Guid? Pick, string? Error, Guid Matching)> VerifyAsync()
+    private async Task<(Guid? Pick, string? Error, Guid Matching)> VerifyAsync(TimeProvider? clock = null, Action<string>? asked = null)
     {
         var library = await TestData.CreateLibraryAsync(Db);
         var (sessionId, candidateId) = (Guid.CreateVersion7(), Guid.CreateVersion7());
@@ -105,8 +110,8 @@ public class LargerCoverComparisonTests(PostgresFixture db) : DatabaseTest(db)
         var acting = library.ActingAs(LibraryRole.Viewer);
         await using var context = Db.CreateContext(acting);
         var handler = new VerifyCoverArtwork.Handler(
-            context, acting, new PostgresSessionLock(context), new FakedHost(fetcher, _pictures.Url!), new NoBlobs(),
-            new SiftCoverVerifier(new Scoring()), new Scoring());
+            context, acting, new PostgresSessionLock(context), new FakedHost(fetcher, _pictures.Url!, asked ?? (_ => { })), new NoBlobs(),
+            new SiftCoverVerifier(new Scoring()), new Scoring(), clock ?? TimeProvider.System);
 
         var result = await handler.HandleAsync(
             new VerifyCoverArtwork.Command(sessionId, candidateId, CoverFixtures.CaptureOf(art, corners), quad), TestContext.Current.CancellationToken);
@@ -158,5 +163,41 @@ public class LargerCoverComparisonTests(PostgresFixture db) : DatabaseTest(db)
         pick.ShouldBeNull();
         error.ShouldBe("scan.cover_no_covers");
         _pictures.LogEntries.ShouldNotContain(e => e.RequestMessage!.Path.Contains("elsewhere", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_larger_picture_that_is_slow_is_given_up_after_four_seconds()
+    {
+        using var art2001 = CoverFixtures.Edition2001();
+        using var art2003 = CoverFixtures.Edition2003();
+        Serve("t_cover_big", "co2001", JpegOf(art2001, 400));
+        Serve("t_cover_big", "co2003", JpegOf(art2003, 400));
+        foreach (var id in new[] { "co2001", "co2003" })
+        {
+            _pictures.Given(Request.Create().WithPath($"/igdb/image/upload/t_cover_big_2x/{id}.jpg").UsingGet())
+                .RespondWith(Response.Create().WithStatusCode(200).WithDelay(TimeSpan.FromSeconds(60)).WithBody(JpegOf(art2001, 528)));
+        }
+
+        var clock = new FakeTimeProvider();
+        var askedForBoth = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = 0;
+        var running = VerifyAsync(clock, _ =>
+        {
+            if (Interlocked.Increment(ref asked) == 4)
+            {
+                askedForBoth.SetResult();
+            }
+        });
+        await askedForBoth.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        clock.Advance(TimeSpan.FromSeconds(3));
+        await Task.Delay(TimeSpan.FromMilliseconds(500), TestContext.Current.CancellationToken);
+        running.IsCompleted.ShouldBeFalse();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        // Well inside the fetcher's own 15 seconds: it is the handler that gave up.
+        var (pick, error, matching) = await running.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        error.ShouldBeNull();
+        pick.ShouldBe(matching);
     }
 }
