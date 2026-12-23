@@ -506,3 +506,110 @@ describe('a row the server says replaces a rejected card', () => {
     expect(onServer(phone.id).decision).toBe('accepted');
   });
 });
+
+// An edition the server preselected by comparing covers is a suggestion: it is added only once the person answers the row.
+describe('a pick row the server preselected an edition on', () => {
+  const editions = [release(11, 'Heat', { year: 1995 }), release(12, 'Heat', { year: 1996 })];
+  const preselected = () =>
+    candidate({
+      source: 'picture_text',
+      shotKind: 'single_cover',
+      resolution: 'ambiguous',
+      release: editions[0],
+      alternatives: editions as never,
+      coverPick: { releaseId: editions[1]!.id, reason: 'cover_match' },
+    });
+  const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+  const arrive = async (c: CandidateDto) => {
+    add(c);
+    await act(async () => void useCardsStore.getState().merge([{ ...onServer(c.id) }]));
+  };
+  const committed = () => waitFor(() => expect(session().status).not.toBe('open'));
+  const untouched = (c: CandidateDto) => {
+    expect(onServer(c.id).decision).toBe('undecided');
+    expect(onServer(c.id).release!.id).toBe(editions[0]!.id);
+  };
+
+  it('is offered and not added when it arrives after the end of the walk', async () => {
+    const late = preselected();
+    seed([row('Alien', 1)]);
+    await open();
+    await press('Add to collection: Alien');
+    await screen.findByLabelText('Add 1 item');
+
+    await arrive(late);
+
+    await screen.findByLabelText('1 more to check');
+    expect(screen.queryByLabelText('Add 2 items')).toBeNull();
+    await press('Add 1 item');
+    await committed();
+    untouched(late);
+  });
+
+  it('is not counted or shown as chosen in the list, also after Review is opened again, and Add leaves it out', async () => {
+    const pickRow = preselected();
+    seed([sure('Alien', 1), pickRow]);
+    wide();
+    const first = await open();
+    await screen.findByText('Pick one · 1');
+    await act(async () => void first.unmount());
+    useCardsStore.getState().reset();
+    await open();
+
+    await screen.findByText('Pick one · 1');
+    expect(screen.getByLabelText('Select Heat (1996), DVD').props.accessibilityState.selected).toBe(false);
+    expect(screen.getByText('Cover match')).toBeTruthy();
+    await press('Add 1 item');
+    await committed();
+    untouched(pickRow);
+  });
+
+  it('is added with the preselected edition by one tap on it in the list', async () => {
+    const pickRow = preselected();
+    seed([pickRow]);
+    wide();
+    await open();
+
+    await press('Select Heat (1996), DVD');
+    await press('Add 1 item');
+
+    await committed();
+    expect(onServer(pickRow.id).release!.id).toBe(editions[1]!.id);
+    expect(onServer(pickRow.id).decision).toBe('accepted');
+  });
+
+  it('is added with the preselected edition once its card is answered, also offline and after a restart', async () => {
+    const pickRow = preselected();
+    seed([pickRow]);
+    const first = await open();
+    server.use(http.patch(PATCH, () => HttpResponse.error(), { once: true }));
+    await press('Add to collection: Heat');
+    await act(async () => void first.unmount());
+    useCardsStore.getState().reset();
+    await open();
+
+    await press('Add 1 item');
+
+    await committed();
+    expect(onServer(pickRow.id).release!.id).toBe(editions[1]!.id);
+    expect(onServer(pickRow.id).decision).toBe('accepted');
+  });
+
+  it('keeps the scan open and offers the card when it is all the scan has', async () => {
+    seed([preselected()]);
+    await open();
+
+    await screen.findByLabelText('Add to collection: Heat');
+    expect(screen.queryByLabelText(/^Add \d+ items?$/)).toBeNull();
+    expect(session().status).toBe('open');
+  });
+
+  it('cannot be added from the list while nobody has chosen on it', async () => {
+    seed([preselected()]);
+    wide();
+    await open();
+
+    await screen.findByText('Pick one · 1');
+    expect(screen.getByLabelText('Add 0 items').props.accessibilityState.disabled).toBe(true);
+  });
+});

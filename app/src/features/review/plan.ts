@@ -1,7 +1,7 @@
 // What the owner has chosen on Review, and what that means for the commit. All pure.
 // Add to, Status, condition and per-line overrides ride along in the single commit request.
 import type { CandidateDto, ItemCondition, ItemStatus, ReleaseDto } from '@/api/generated/models';
-import { alternativesOf, canCommit, defaultChecked, groupOf, preselectedOf } from './grouping';
+import { alternativesOf, canCommit, defaultChecked, groupOf } from './grouping';
 
 export type ReviewStatus = Extract<ItemStatus, 'owned' | 'wishlist'>;
 
@@ -33,14 +33,14 @@ export const isAsked = (c: CandidateDto): boolean => !!c.replacesRejected && c.d
 export const isChecked = (draft: Draft, c: CandidateDto): boolean => draft.checked[c.id] ?? (!isAsked(c) && defaultChecked(c, groupOf(c)));
 
 /**
- * The edition a pick-one row has selected: the person's staged tap first, the engine's
- * preselection next. A staged id the row no longer lists (a re-lookup swapped the
- * alternatives) selects nothing, and rows outside the pick group never select.
+ * The edition the person has chosen on a pick-one row, by a tap or their answer on its card. The server's preselection
+ * (`coverPick`) is only a suggestion: its card opens on it, and it is not chosen until the person says so. A staged id the
+ * row no longer lists (a re-lookup swapped the alternatives) selects nothing, and rows outside the pick group never select.
  */
 export const selectedPick = (draft: Draft, c: CandidateDto): ReleaseDto | null => {
   if (groupOf(c) !== 'pick') return null;
   const options = alternativesOf(c);
-  const id = draft.picks[c.id] ?? preselectedOf(c)?.releaseId ?? null;
+  const id = draft.picks[c.id];
   return options.find((r) => r.id === id) ?? null;
 };
 

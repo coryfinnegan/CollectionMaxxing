@@ -468,9 +468,9 @@ describe('Review screen', () => {
     ]);
     await open();
     await screen.findByText('Pick one · 1');
-    expect(screen.getByLabelText('Select Aliens (1986), DVD').props.accessibilityState.selected).toBe(true);
+    expect(screen.getByLabelText('Select Aliens (1986), DVD').props.accessibilityState.selected).toBe(false);
     expect(screen.getByText('Cover match')).toBeTruthy();
-    expect(screen.getByLabelText('Add 1 item')).toBeTruthy();
+    expect(screen.getByLabelText('Add 0 items')).toBeTruthy();
     await press('Select Alien (1979), DVD');
     expect(screen.getByLabelText('Select Aliens (1986), DVD').props.accessibilityState.selected).toBe(false);
     expect(screen.getByText('Cover match')).toBeTruthy(); // the reason stays with the suggested edition
