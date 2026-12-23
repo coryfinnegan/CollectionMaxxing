@@ -13,6 +13,7 @@ import { flushDiscardOutbox, withoutDiscarded } from '@/features/scan/session/di
 import { snapshotGate, watchDecisions } from '@/features/scan/session/rowDecisions';
 import { isSingleItemShot } from '@/features/scan/shotkind/shotKind';
 import { loadSessionSnapshot, mergeSnapshotIntoCards } from '@/features/scan/session/sessionApi';
+import { useLibraryStore } from '@/state/library';
 import { loadSessionMemory, resolveReviewDefaults } from '@/features/scan/session/sessionContext';
 import { useLibraryRole } from '@/features/scan/session/useScanSession';
 import { getTrayStore } from '@/features/scan/tray/storage';
@@ -469,7 +470,10 @@ export function useReview({
       // start the next session.
       const held = store.getState().sessionId;
       if (held === null || held === sessionId) {
-        useCardsStore.getState().endSession(sessionId);
+        // The cards are shared by the libraries: after a switch during Add they are the other library's, and only these rows go.
+        const shown = useLibraryStore.getState().activeLibraryId;
+        if (shown && shown !== libraryId) useCardsStore.getState().closeScan(sessionId, rowsOfThisScan);
+        else useCardsStore.getState().endSession(sessionId, rowsOfThisScan);
         setSkipped([]); // its skipped rows can no longer be put back
         store.getState().closeSession();
         setDraft(emptyDraft());

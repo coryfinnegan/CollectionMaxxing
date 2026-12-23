@@ -76,7 +76,7 @@ type CardsState = {
    * The session was committed and is closed: its candidates leave, so the next scan starts clean (a leftover row would show up
    * ticked in the next Review and fail its commit). The phone's own cards stay: they belong to pictures not sent yet.
    */
-  endSession(sessionId?: string): void;
+  endSession(sessionId?: string, ids?: readonly string[]): void;
   reset(): void;
 };
 
@@ -203,9 +203,9 @@ export const useCardsStore = create<CardsState>((set, get) => ({
     const { [id]: _waiting, ...holding } = get().holding;
     set({ byId: rest, holding });
   },
-  endSession: (sessionId) => {
-    const { byId, skipped, holding, closed } = get();
-    const ids = [byId, skipped, holding].flatMap((rows) => Object.keys(rows));
+  endSession: (sessionId, ids = []) => {
+    const { closed } = get();
+    // Only the rows named are remembered as this scan's: the store is shared by every library, so others can be in it.
     set({ byId: {}, skipped: {}, held: {}, holding: {}, ...(sessionId ? { closed: { ...closed, [sessionId]: ids } } : {}) });
   },
   reset: () => set({ byId: {}, order: {}, announced: {}, local: {}, skipped: {}, held: {}, holding: {}, closed: {} }),
