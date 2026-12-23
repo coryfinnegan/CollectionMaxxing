@@ -107,16 +107,20 @@ public static partial class PcShelfUpgrade
     }
 
     /// <summary>
-    /// The rule for a snap of one item (a cover or a loose item): when the server's read names a release, it is the snap's row and no phone read
-    /// stands beside it (one naming the same release stands in for it, and only such a read confirms it); when it names none, the phone's reads all stand.
-    /// A printed code is stronger evidence than a title reading: when a phone read a code identified names another release, and none names the
-    /// server's, the server's row does not replace it and the phone's reads all stand. None of the shelf's guardrails apply. Pure.
+    /// <see cref="CoverCard.Pick"/> over a snap of one item nobody has touched, as a shelf-shaped decision: when the server's read is the card,
+    /// no phone read stands beside it; when a phone read of the same release is the card in its place, it confirms the server's; otherwise the
+    /// phone's reads all stand. A read a printed code identified is the card whatever the server read. Pure.
     /// </summary>
     public static Decision DecideCover(ShelfRead server, IReadOnlyList<ShelfRead> phone)
     {
-        var named = server.Release is { } key && phone.Any(read => read.Release == key);
-        var phoneStands = server.Release is null || (!named && phone.Any(read => read.FromCode && read.Release is not null));
-        return new Decision([named], [.. phone.Select(_ => phoneStands)], phoneStands);
+        static CoverRow Row(ShelfRead read, bool server) => new(
+            server, read.Release is null ? CoverLookup.Nothing : CoverLookup.Named, read.Release, Coded: read.FromCode);
+
+        var shown = CoverCard.Pick([.. phone.Select(read => Row(read, server: false)), Row(server, server: true)]).Shown;
+        var serverStands = shown[^1];
+        var standsIn = !serverStands && server.Release is { } key && phone.Where((_, i) => shown[i]).Any(read => read.Release == key);
+        var phoneStands = server.Release is null || (!serverStands && !standsIn);
+        return new Decision([standsIn], [.. phone.Select(_ => phoneStands)], phoneStands);
     }
 
     /// <summary>The fewest letters a one-word read needs to be taken for a title run together: a short word is a name or a logo.</summary>

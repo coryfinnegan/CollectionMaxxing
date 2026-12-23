@@ -11,7 +11,7 @@ namespace CollectionMaxxing.Application.Recognition;
 /// </summary>
 /// <param name="Version">A hash of the content below; it changes whenever the content does. It is also the response's ETag.</param>
 /// <param name="ShelfReader">True when this server has a shelf reader set up (ADR-033): the phone then sends each shelf snap's picture to <c>POST /scan-sessions/{id}/snaps/{snapId}:read-shelf</c>, and only then. Set from the host's settings when the config is served, not from the config file.</param>
-/// <param name="CoverReader">True when that endpoint also takes a single-cover or loose-item snap: exactly when <paramref name="ShelfReader"/> is. An older server never says so, and is never sent a cover.</param>
+/// <param name="CoverReader">True when that endpoint also takes a single-cover or loose-item snap: exactly when <paramref name="ShelfReader"/> is; <c>identify</c> then also takes an empty item list for a shelf, cover or loose-item snap. An older server never says so, and is never sent a cover.</param>
 public sealed record RecognitionConfig(
     string Version,
     RecognitionPrompt Prompt,
@@ -21,6 +21,7 @@ public sealed record RecognitionConfig(
     RecognitionSplitting Splitting,
     RecognitionFingerprints Fingerprints,
     bool ShelfReader = false,
+    [property: System.ComponentModel.Description("True when :read-shelf also takes a single-cover or loose-item snap, and identify takes an empty items list for a shelf, single-cover or loose-item snap the phone read no words on.")]
     bool CoverReader = false);
 
 /// <summary>

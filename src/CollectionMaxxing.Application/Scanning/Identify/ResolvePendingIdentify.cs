@@ -87,6 +87,22 @@ public sealed class ResolvePendingIdentify(
                 return;
             }
 
+            // A cover snap the server has read: its cards are picked over all its rows, as they are without any earlier pick.
+            var snap = job.ProofItemId is null && row.SnapId is { } snapId
+                ? await db.ScanSnaps.FirstOrDefaultAsync(s => s.Id == snapId && s.SessionId == row.SessionId, cancellationToken)
+                : null;
+            if (snap is not null)
+            {
+                await db.ScanSnaps.Entry(snap).ReloadAsync(cancellationToken);
+            }
+
+            var cover = snap is not null && CoverSettle.IsCover(snap.ShotKind);
+            var coverRows = cover && snap!.ServerReadAt is not null ? await CoverSettle.RowsAsync(db, snap, cancellationToken) : null;
+            if (coverRows is not null)
+            {
+                CoverSettle.RevealAll(coverRows);
+            }
+
             await resolver.ApplyAsync(job.LibraryId, row, answer, cancellationToken);
             if (job.ProofItemId is { } proofItemId)
             {
@@ -100,7 +116,11 @@ public sealed class ResolvePendingIdentify(
                 }
             }
             var coverFiles = new List<string>();
-            if (job.ProofItemId is null && profile == ScoringProfileKind.ShelfSpine && row.Resolution == CandidateResolution.NotFound)
+            if (coverRows is not null)
+            {
+                await SettleCoverAsync(session, snap!, coverRows, row, answer, job.UserId, coverFiles, cancellationToken);
+            }
+            else if (job.ProofItemId is null && !cover && profile == ScoringProfileKind.ShelfSpine && row.Resolution == CandidateResolution.NotFound)
             {
                 // The job's answer is final: a shelf spine the catalogue found nothing for is skipped, as /identify skips one it answered
                 // itself (UnfoundSpines), so a row the job settles ends where the request would have left it.
@@ -112,7 +132,6 @@ public sealed class ResolvePendingIdentify(
                 // A server shelf read whose release a phone row of the snap already shows: that row is the row, never a second item. A row the
                 // person acted on is theirs: it is left as it is, and the settle below decides about the phone row instead.
                 CandidateSkip.Apply(row, RepeatReads.StepName);
-                await LateShelfRow.SettleCoverRepeatAsync(db, row, cancellationToken);
             }
             else if (job.ProofItemId is null)
             {
@@ -143,6 +162,36 @@ public sealed class ResolvePendingIdentify(
                 await releaseCovers.DeleteFilesAsync(coverFiles); // nothing points at the covers just downloaded
                 throw;
             }
+        }
+    }
+
+    /// <summary>
+    /// The row the job answered, on a cover snap the server has read: its photo's passes (a phone row), then <see cref="CoverCard.Pick"/> over
+    /// the snap, then the automatic add of a card that was eligible for one, never beside a row a person touched.
+    /// </summary>
+    private async Task SettleCoverAsync(
+        ScanSession session, ScanSnap snap, List<ScanCandidate> rows, ScanCandidate row, BarcodeResolution answer, Guid userId,
+        List<string> coverFiles, CancellationToken cancellationToken)
+    {
+        if (row.Resolution == CandidateResolution.Pending)
+        {
+            ResolveGaveUp.Apply(row);
+        }
+        else if (row.Source != CandidateSource.PictureServerModel
+            && await LateShelfRow.PassesAsync(db, resolver, row, answer, cancellationToken) is { } step)
+        {
+            CandidateSkip.Apply(row, step);
+        }
+
+        var verdict = CoverSettle.Apply(db, snap, rows, await ShelfSnapSettle.PickedAsync(db, rows, cancellationToken));
+        if (!verdict.MayAdd)
+        {
+            return;
+        }
+
+        foreach (var card in verdict.Cards.Where(card => card.Source != CandidateSource.PictureServerModel))
+        {
+            await autoCommit.TryAddAsync(session, card, userId, currentUser.RoleIn(session.LibraryId), cancellationToken, coverFiles);
         }
     }
 
