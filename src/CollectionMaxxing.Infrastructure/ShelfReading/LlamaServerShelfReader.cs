@@ -11,7 +11,8 @@ namespace CollectionMaxxing.Infrastructure.ShelfReading;
 /// Reads a shelf picture through any OpenAI-compatible server (llama.cpp's llama-server): one chat completion and, when the first answer ended normally, one second look for items it left out; no retry (a
 /// retry would double a 10 s GPU call). Logs carry counts, status and timing, never titles or picture bytes.
 /// </summary>
-public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<ShelfReaderOptions> options, ILogger<LlamaServerShelfReader> log)
+public sealed partial class LlamaServerShelfReader(
+    HttpClient http, IOptions<ShelfReaderOptions> options, ILogger<LlamaServerShelfReader> log, ShelfReaderState? state = null, TimeProvider? time = null)
     : IShelfReader
 {
     private static readonly object ItemsSchema = new
@@ -84,16 +85,28 @@ public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<She
             return ShelfReadResult.Empty(status);
         }
 
+        using var attempt = state?.TryBegin();
+        if (state is not null && attempt is null)
+        {
+            return ShelfReadResult.Empty(ShelfReadStatus.Busy);
+        }
+
         var clock = Stopwatch.StartNew();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, settings.TimeoutSeconds)));
+        var started = Time.GetTimestamp();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Max(1, settings.TimeoutSeconds)), Time);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
         try
         {
             var firstMessage = FirstMessage(jpeg, settings.Prompt);
             var first = await SendAsync(settings, [firstMessage], settings.MaxTokens, timeout.Token);
             var result = first.Result;
+            if (result.Status != ShelfReadStatus.Unavailable)
+            {
+                attempt?.Answered(Speed(first.Tokens, Time.GetElapsedTime(started), loaded: true));
+            }
+
             string? secondContent = null;
-            if (settings.SecondLook && first.Content is not null && result.Status == ShelfReadStatus.Ok && result.Items.Count > 0 && !first.Degenerate
+            if (state?.IsStuck != true && settings.SecondLook && first.Content is not null && result.Status == ShelfReadStatus.Ok && result.Items.Count > 0 && !first.Degenerate
                 && TimeSpan.FromSeconds(settings.TimeoutSeconds) - clock.Elapsed >= SecondLookFloor)
             {
                 (result, secondContent) = await SecondLookAsync(settings, firstMessage, first.Content, result, clock, cancellationToken, timeout.Token);
@@ -116,6 +129,7 @@ public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<She
         }
         catch (OperationCanceledException)
         {
+            attempt?.TimedOut();
             LogRead(ShelfReadStatus.TimedOut, 0, (int)clock.ElapsedMilliseconds, 0);
             return ShelfReadResult.Empty(ShelfReadStatus.TimedOut);
         }
@@ -153,7 +167,7 @@ public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<She
     };
 
     /// <summary>One turn: what it read, the model's words exactly (null when none), whether it was not a clean answer (cut short, or the repeat rule dropped or cut items: no second look after it, and a second turn like it is not accepted), and the HTTP status.</summary>
-    private sealed record Turn(ShelfReadResult Result, string? Content, bool Degenerate, int HttpStatus);
+    private sealed record Turn(ShelfReadResult Result, string? Content, bool Degenerate, int HttpStatus, TokenCount? Tokens = null);
 
     /// <summary>One chat completion. A server error comes back as an Unavailable result; cancellation and timeouts throw.</summary>
     private async Task<Turn> SendAsync(ShelfReaderOptions settings, object[] messages, int maxTokens, CancellationToken token)
@@ -171,7 +185,7 @@ public sealed partial class LlamaServerShelfReader(HttpClient http, IOptions<She
 
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
         var (result, content, degenerate) = Interpret(doc.RootElement, settings.MaxRepeats);
-        return new Turn(result, content, degenerate, status);
+        return new Turn(result, content, degenerate, status, TokensOf(doc.RootElement));
     }
 
     /// <summary>

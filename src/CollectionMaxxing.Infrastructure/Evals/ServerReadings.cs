@@ -28,7 +28,8 @@ public sealed class ServerReadings(
     IOptions<EvalsOptions> evals,
     TimeProvider time,
     ILogger<ServerReadings> logger,
-    int readerVersion = ServerReadings.ReaderVersion) : IServerReadings
+    int readerVersion = ServerReadings.ReaderVersion,
+    ShelfReaderState? state = null) : IServerReadings
 {
     private const string CacheFolder = "reader-cache";
     private const int MaxPictureBytes = 64 * 1024 * 1024;
@@ -43,7 +44,14 @@ public sealed class ServerReadings(
     /// <summary>As <see cref="ReaderVersion"/>, for cover reads only: bump it when the cover parsing changes, so no shelf is read again for it.</summary>
     public const int CoverReaderVersion = 1;
 
+    /// <summary>After this many reads in a row that timed out, or as soon as the reader is stuck, no more are asked in this pass.</summary>
+    public const int TimeoutsBeforeGivingUp = 3;
+
     private static readonly SemaphoreSlim OneAtATime = new(1, 1);
+
+    // This class is made anew for each pass of the worker, so these are one pass's.
+    private int _timeoutsInARow;
+    private bool _gaveUp;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -84,6 +92,12 @@ public sealed class ServerReadings(
                 return null;
             }
 
+            if (_gaveUp || state?.RetryAfter is not null)
+            {
+                _gaveUp = true;
+                return new ServerReading(ShelfReadResult.Empty(ShelfReadStatus.Busy), 0, cover);
+            }
+
             var still = cover ? stills.MakeCover(picture) : stills.Make(picture);
             if (still is null)
             {
@@ -106,6 +120,13 @@ public sealed class ServerReadings(
             if (result.Status == ShelfReadStatus.Off)
             {
                 return null;
+            }
+
+            _timeoutsInARow = result.Status == ShelfReadStatus.TimedOut ? _timeoutsInARow + 1 : 0;
+            if (_timeoutsInARow >= TimeoutsBeforeGivingUp || result.Status == ShelfReadStatus.Busy || state?.IsStuck == true)
+            {
+                _gaveUp = true;
+                logger.LogInformation("The server's reader is busy; no more photos are read in this pass.");
             }
 
             var served = new ServerReading(result, elapsed, cover);

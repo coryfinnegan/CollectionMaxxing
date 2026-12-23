@@ -54,6 +54,7 @@ public static class ReadShelfSnap
         IShelfStillMaker stills,
         ShelfReadGate gate,
         ShelfReadsUnderWay underWay,
+        ShelfReaderState readerState,
         ILogger<Handler> logger)
     {
         /// <summary>The most items one reading may add; a reader that lists more is cut off here (the same cap <c>identify</c> has).</summary>
@@ -137,6 +138,12 @@ public static class ReadShelfSnap
         {
             // The reader does one picture at a time. Whoever leaves this block (an answer, a failure) frees it. Only the wait for the turn
             // gives up when the phone goes away; a read the reader has started is finished (#873).
+            // A stuck reader (a busy graphics card) is said to be busy at once: the phone shows its own read and asks again later.
+            if (readerState.RetryAfter is not null)
+            {
+                return ShelfReadErrors.ReaderBusy;
+            }
+
             ShelfReadResult read;
             IDisposable? turn;
             using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, dropped))
@@ -176,6 +183,11 @@ public static class ReadShelfSnap
                 if (read.Status == ShelfReadStatus.Off)
                 {
                     return ShelfReadErrors.ReaderOff;
+                }
+
+                if (read.Status == ShelfReadStatus.Busy)
+                {
+                    return ShelfReadErrors.ReaderBusy; // it got stuck while this request waited for its turn
                 }
 
                 if (!PcShelfUpgrade.IsUsable(read.Status))

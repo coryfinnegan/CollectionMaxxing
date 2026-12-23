@@ -80,7 +80,7 @@ public sealed class ServerReadingsTests : IDisposable
 
     private static ShelfReadResult Ok() => new([new ShelfReadItem("Quiet Harbor Atlas", "A. Example", ShelfItemKind.Book)], ShelfReadStatus.Ok);
 
-    private ServerReadings Readings(IShelfReader reader, ShelfReaderOptions? options = null, bool enabled = true, IShelfStillMaker? stills = null, int version = ServerReadings.ReaderVersion) => new(
+    private ServerReadings Readings(IShelfReader reader, ShelfReaderOptions? options = null, bool enabled = true, IShelfStillMaker? stills = null, int version = ServerReadings.ReaderVersion, ShelfReaderState? state = null) => new(
         new FileGoldenSet(Options.Create(new EvalsOptions { Enabled = enabled, GoldenPath = _golden.Golden, ResultsPath = _golden.Results })),
         reader,
         stills ?? new PassThrough(),
@@ -89,7 +89,8 @@ public sealed class ServerReadingsTests : IDisposable
         Options.Create(new EvalsOptions { Enabled = enabled, GoldenPath = _golden.Golden, ResultsPath = _golden.Results }),
         _clock,
         NullLogger<ServerReadings>.Instance,
-        version);
+        version,
+        state);
 
     private string CacheFolder => Path.Combine(_golden.Results, "reader-cache");
 
@@ -336,5 +337,73 @@ public sealed class ServerReadingsTests : IDisposable
 
         one.ShouldStartWith("model example-vl, prompt hash ");
         one.ShouldNotBe(another);
+    }
+
+    [Fact]
+    public async Task After_three_timeouts_in_a_row_the_reader_is_not_asked_again_in_this_pass_but_kept_readings_are_still_served()
+    {
+        foreach (var id in new[] { "c1", "c2", "c3", "c4", "c5", "c6" })
+        {
+            _golden.AddShelf(id, null);
+            File.AppendAllText(Path.Combine(_golden.Golden, "shelf", id + ".jpg"), id);
+        }
+
+        var calls = 0;
+        var reader = new CountingReader(() => ++calls == 1 ? Ok() : ShelfReadResult.Empty(ShelfReadStatus.TimedOut));
+        var readings = Readings(reader);
+        var statuses = new List<ShelfReadStatus>();
+        foreach (var id in new[] { "c1", "c2", "c3", "c4", "c5", "c6", "c1" })
+        {
+            statuses.Add((await readings.ReadAsync(id, false, _patience.Token).WaitAsync(Patience))!.Result.Status);
+        }
+
+        reader.Calls.ShouldBe(4);
+        statuses.ShouldBe([ShelfReadStatus.Ok, ShelfReadStatus.TimedOut, ShelfReadStatus.TimedOut, ShelfReadStatus.TimedOut, ShelfReadStatus.Busy, ShelfReadStatus.Busy, ShelfReadStatus.Ok]);
+    }
+
+    [Fact]
+    public async Task A_stuck_reader_is_not_asked_at_all()
+    {
+        _golden.AddShelf("c1", null);
+        var state = new ShelfReaderState(Options.Create(new ShelfReaderStuckOptions()), _clock, NullLogger<ShelfReaderState>.Instance);
+        using (var attempt = state.TryBegin()!)
+        {
+            attempt.TimedOut();
+        }
+
+        var reader = new CountingReader(Ok);
+
+        var reading = await Readings(reader, state: state).ReadAsync("c1", false, _patience.Token).WaitAsync(Patience);
+
+        reading!.Result.Status.ShouldBe(ShelfReadStatus.Busy);
+        reader.Calls.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_persons_scan_that_arrives_while_an_eval_read_waits_goes_first()
+    {
+        _golden.AddShelf("c1", null);
+        using var gate = new ShelfReadGate(Options.Create(new ShelfReadQueueOptions { QueueWaitSeconds = 5, QueueMaxWaiting = 3 }));
+        var reader = new CountingReader(Ok);
+        var readings = new ServerReadings(
+            new FileGoldenSet(Options.Create(new EvalsOptions { Enabled = true, GoldenPath = _golden.Golden, ResultsPath = _golden.Results })),
+            reader, new PassThrough(), gate,
+            Options.Create(new ShelfReaderOptions { Endpoint = "http://127.0.0.1:1", Model = "example-vl" }),
+            Options.Create(new EvalsOptions { Enabled = true, GoldenPath = _golden.Golden, ResultsPath = _golden.Results }),
+            _clock, NullLogger<ServerReadings>.Instance);
+        var held = (await gate.EnterAsync(_patience.Token))!;
+        var eval = readings.ReadAsync("c1", false, _patience.Token);
+        await Task.Delay(100);
+        var person = gate.EnterAsync(_patience.Token);
+
+        held.Dispose();
+        var turn = await person.WaitAsync(Patience);
+        await Task.Delay(500);
+
+        turn.ShouldNotBeNull();
+        reader.Calls.ShouldBe(0, "the person has the reader");
+        turn.Dispose();
+        await eval.WaitAsync(Patience);
+        reader.Calls.ShouldBe(1);
     }
 }

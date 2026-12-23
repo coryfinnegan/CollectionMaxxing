@@ -159,7 +159,10 @@ public static class EvalReport
             {
                 [ServerEngines.Model] = unread.Count,
                 [ServerEngines.Vision] = unread.Count(p => withVision.Contains(p.PhotoId)),
-            });
+            })
+        {
+            NotAsked = unread.Count(p => p.NotRead == ServerNotReadReasons.Busy),
+        };
     }
 
     private static string Kept(string count, string set) => $"{count} {set} {(count == "1" ? "photo" : "photos")}";
@@ -294,7 +297,7 @@ public static class EvalReport
             AppendSlice(text, "Single", numbers.Single);
             if (ServerEngines.Is(engine) && summary.ServerNotRead is { } notRead)
             {
-                text.Append("- Not read, so not in these numbers: ").Append(notRead.ByRow.GetValueOrDefault(engine)).Append(" (timed out ").Append(notRead.TimedOut).Append(", failed ").Append(notRead.Failed).AppendLine(").");
+                text.Append("- Not read, so not in these numbers: ").Append(notRead.ByRow.GetValueOrDefault(engine)).Append(" (timed out ").Append(notRead.TimedOut).Append(", failed ").Append(notRead.Failed - notRead.NotAsked).Append(notRead.NotAsked > 0 ? ", not asked " + notRead.NotAsked : string.Empty).AppendLine(").");
             }
 
             if (engine == ServerEngines.Model && readerBoxes is { Count: > 0 })

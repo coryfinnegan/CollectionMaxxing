@@ -193,7 +193,10 @@ internal static class ShelfReadEndpoint
         if (ShelfReadErrors.IsTemporary(refused))
         {
             var busy = refused.Code == ShelfReadErrors.ReaderBusy.Code;
-            request.HttpContext.Response.Headers.RetryAfter = (busy ? RetryAfterBusySeconds : RetryAfterUnavailableSeconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            // A stuck reader says how long it will not be asked; otherwise a short fixed wait.
+            var stuck = busy ? request.HttpContext.RequestServices.GetRequiredService<ShelfReaderState>().RetryAfter : null;
+            var seconds = stuck is { } wait ? (int)Math.Ceiling(wait.TotalSeconds) : busy ? RetryAfterBusySeconds : RetryAfterUnavailableSeconds;
+            request.HttpContext.Response.Headers.RetryAfter = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
             LogOutcome(logger, refused.Code, StatusCodes.Status503ServiceUnavailable, 0, clock);
             return ProblemResults.Problem(StatusCodes.Status503ServiceUnavailable, "Temporarily unavailable", refused.Message, refused.Code);
         }

@@ -67,22 +67,30 @@ public sealed class ShelfReadGate(Microsoft.Extensions.Options.IOptions<ShelfRea
 
     /// <summary>
     /// Waits for the reader's turn for as long as it takes, outside the queue's limits: the eval's re-ground reads its photos through here,
-    /// one turn per photo, so a person's read never runs beside one and waits at most for the photo being read. It takes no place in the
-    /// queue, so it never makes a person's request be told the reader is busy. Throws <see cref="OperationCanceledException"/> when cancelled.
+    /// one turn per photo. A person's read always goes first: this takes the reader only when nobody has it and no request is waiting,
+    /// so a person waits at most for the photo already being read. It takes no place in the queue, so it never makes a person's request be told
+    /// the reader is busy. Throws <see cref="OperationCanceledException"/> when cancelled.
     /// </summary>
     public async Task<IDisposable> WaitTurnAsync(CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _others);
         try
         {
-            await _turn.WaitAsync(cancellationToken);
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (Volatile.Read(ref _waiting) == 0 && _turn.Wait(0, CancellationToken.None))
+                {
+                    return new Turn(_turn);
+                }
+
+                await Task.Delay(IdlePoll, cancellationToken);
+            }
         }
         finally
         {
             Interlocked.Decrement(ref _others);
         }
-
-        return new Turn(_turn);
     }
 
     /// <summary>How long a boxes turn may wait for an idle reader before it is dropped (<see cref="ShelfReadQueueOptions.BoxesWaitSeconds"/>).</summary>

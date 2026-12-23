@@ -46,9 +46,20 @@ public sealed partial class LlamaServerShelfReader
             return ShelfReadResult.Empty(status);
         }
 
+        using var attempt = state?.TryBegin();
+        if (state is not null && attempt is null)
+        {
+            return ShelfReadResult.Empty(ShelfReadStatus.Busy);
+        }
+
         var clock = Stopwatch.StartNew();
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, settings.TimeoutSeconds)));
+        var started = Time.GetTimestamp();
+        // Two limits: the whole of it (the model may have to load) and, once it is loaded, the read's own (WatchCoverAsync).
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Max(1, settings.TimeoutSeconds)), Time);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
+        using var finished = new CancellationTokenSource();
+        var loaded = true;
+        var watch = WatchCoverAsync(settings, started, timeout, () => loaded = false, finished.Token);
         var httpStatus = 0;
         try
         {
@@ -63,6 +74,10 @@ public sealed partial class LlamaServerShelfReader
             {
                 using var reply = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
                 result = InterpretCover(reply.RootElement);
+                if (result.Status != ShelfReadStatus.Unavailable)
+                {
+                    attempt?.Answered(Speed(TokensOf(reply.RootElement), Time.GetElapsedTime(started), loaded));
+                }
             }
 
             LogCoverRead(result.Status, result.Items.Count, (int)clock.ElapsedMilliseconds, httpStatus);
@@ -74,6 +89,7 @@ public sealed partial class LlamaServerShelfReader
         }
         catch (OperationCanceledException)
         {
+            attempt?.TimedOut(); // a load never ends the read's own limit; past the whole limit it is no ordinary load
             LogCoverRead(ShelfReadStatus.TimedOut, 0, (int)clock.ElapsedMilliseconds, 0);
             return ShelfReadResult.Empty(ShelfReadStatus.TimedOut);
         }
@@ -81,6 +97,11 @@ public sealed partial class LlamaServerShelfReader
         {
             LogCoverRead(ShelfReadStatus.Unavailable, 0, (int)clock.ElapsedMilliseconds, httpStatus);
             return ShelfReadResult.Empty(ShelfReadStatus.Unavailable);
+        }
+        finally
+        {
+            await finished.CancelAsync();
+            await watch; // it uses the token sources above
         }
     }
 

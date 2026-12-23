@@ -43,6 +43,12 @@ public sealed class ShelfReaderOptions
     /// <summary>A cold model load takes about 8 s and the fullest shelf 23 s.</summary>
     public int TimeoutSeconds { get; set; } = 120;
 
+    /// <summary>How long a cover read may take once the model is loaded; <see cref="TimeoutSeconds"/> still bounds it with the load.</summary>
+    public int CoverTimeoutSeconds { get; set; } = 20;
+
+    /// <summary>A cover read unanswered for this long asks the server whether it is still loading the model.</summary>
+    public int LoadProbeAfterSeconds { get; set; } = 3;
+
     public int MaxLongEdge { get; set; } = 2048;
 
     /// <summary>The most times one title is kept when it repeats in a row.</summary>
@@ -77,5 +83,5 @@ public sealed class ShelfReaderOptions
     internal static bool IsValid(ShelfReaderOptions o) =>
         (string.IsNullOrWhiteSpace(o.Endpoint) || IsHttpUrl(o.Endpoint))
         && o.MaxTokens > 0 && o.MaxLongEdge > 0 && o.TimeoutSeconds > 0 && o.MaxRepeats > 0 && o.SecondLookMaxTokens > 0
-        && o.BoxesMaxTokens > 0 && o.BoxesTimeoutSeconds > 0 && o.CoverMaxLongEdge > 0 && o.CoverMaxTokens > 0;
+        && o.BoxesMaxTokens > 0 && o.BoxesTimeoutSeconds > 0 && o.CoverMaxLongEdge > 0 && o.CoverMaxTokens > 0 && o.CoverTimeoutSeconds > 0 && o.LoadProbeAfterSeconds > 0;
 }
