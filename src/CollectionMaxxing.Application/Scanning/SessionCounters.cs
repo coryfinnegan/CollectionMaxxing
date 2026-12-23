@@ -114,7 +114,9 @@ public static class SessionCounters
             .Where(c => c.SnapId is not null)
             .GroupBy(c => c.SnapId!.Value)
             .ToDictionary(g => g.Key, g => g.OrderBy(c => c.Seq).ToList());
+        // A picture the phone read nothing on has no segment until the server's read gives it a row: there is nothing to show or wait for.
         return snaps
+            .Where(s => s.ItemCount > 0 || bySnap.ContainsKey(s.Id))
             .OrderBy(s => s.CreatedAt)
             .Select(s => new SessionSegmentDto(
                 s.Id,

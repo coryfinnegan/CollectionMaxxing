@@ -106,9 +106,15 @@ internal static class IdentifyCleaning
             return ScanningErrors.Invalid("scan.engine_required", "Send the engine that read the picture.", "engine");
         }
 
-        // A cover the phone read no words on still makes its snap, with no rows: the server's reader reads the picture (:read-shelf).
-        var wordlessCover = input is { Items.Count: 0, ShotKind: Domain.Scanning.ShotKind.SingleCover or Domain.Scanning.ShotKind.LooseItem, BoundCandidateId: null, BoundItemId: null };
-        if (input.Items is not { Count: > 0 } && !wordlessCover)
+        // A picture the phone read no words on still makes its snap, with no rows: the server's reader reads it (:read-shelf).
+        var wordless = input is
+        {
+            Items.Count: 0,
+            ShotKind: Domain.Scanning.ShotKind.SingleCover or Domain.Scanning.ShotKind.LooseItem or Domain.Scanning.ShotKind.ShelfSegment,
+            BoundCandidateId: null,
+            BoundItemId: null,
+        };
+        if (input.Items is not { Count: > 0 } && !wordless)
         {
             return ScanningErrors.Invalid("scan.items_required", "Send at least one item.", "items");
         }

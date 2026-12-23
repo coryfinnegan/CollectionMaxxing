@@ -1,4 +1,5 @@
 using CollectionMaxxing.Application.Common;
+using CollectionMaxxing.Application.Scanning.ShelfReading;
 using CollectionMaxxing.Domain.Scanning;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -41,7 +42,27 @@ internal static class ResolveGaveUp
                 return;
             }
 
+            var snap = candidate.SnapId is { } snapId
+                ? await db.ScanSnaps.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == snapId && s.SessionId == sessionId && s.LibraryId == libraryId, cancellationToken)
+                : null;
+            var rows = snap is { ServerReadAt: not null } && CoverSettle.IsCover(snap.ShotKind)
+                ? await CoverSettle.RowsAsync(db, snap, cancellationToken, everyLibrary: true)
+                : null;
+            if (rows is not null)
+            {
+                CoverSettle.RevealAll(rows);
+            }
+
             Apply(candidate);
+            if (rows is not null)
+            {
+                // On a cover, a row giving up changes which row is the card.
+                var ids = rows.Select(r => r.Id).ToList();
+                var picked = await db.MatchFeedback.IgnoreQueryFilters().AsNoTracking().Where(f => ids.Contains(f.CandidateId)).Select(f => f.CandidateId)
+                    .ToListAsync(cancellationToken);
+                CoverSettle.Apply(db, snap!, rows, picked.ToHashSet());
+            }
+
             await db.SaveChangesAsync(cancellationToken);
             logger.LogWarning("Gave up on scanned item {CandidateId}: its resolve job failed for good ({Error}).", candidateId, error);
         }
