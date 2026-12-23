@@ -63,34 +63,44 @@ afterEach(() => {
 });
 
 describe('Settings > Recognition', () => {
-  it('shows the Apple model when it is available', async () => {
+  it('says how shelves are read, whatever the model can do', async () => {
+    for (const capabilities of [ready, unavailable('appleIntelligenceOff')]) {
+      recognitionWith(capabilities);
+      const view = await renderWithProviders(<SettingsScreen />);
+      expect(await screen.findByText('Shelves: printed text')).toBeTruthy();
+      expect(screen.getByText("This iPhone reads the print on each spine. If your library's server can read shelves, the photo goes there too.")).toBeTruthy();
+      await view.unmount();
+    }
+  });
+
+  it('shows the Apple model for covers when it is available', async () => {
     await renderWithProviders(<SettingsScreen />);
-    expect(await screen.findByText('Engine: Apple on-device model')).toBeTruthy();
+    expect(await screen.findByText('Covers: Apple on-device model')).toBeTruthy();
     expect(screen.getByText(/Apple Intelligence is on/)).toBeTruthy();
     expect(screen.getByText('Apple Intelligence: On')).toBeTruthy();
   });
 
-  it('shows the Vision fallback and explains it in one line', async () => {
+  it('shows the Vision fallback for covers and explains it in one line', async () => {
     recognitionWith(unavailable('appleIntelligenceOff'));
     await renderWithProviders(<SettingsScreen />);
-    expect(await screen.findByText('Engine: Vision text fallback')).toBeTruthy();
+    expect(await screen.findByText('Covers: printed text')).toBeTruthy();
     expect(screen.getByText(/Apple Intelligence isn't available/)).toBeTruthy();
     expect(screen.getByText('Apple Intelligence: Off')).toBeTruthy();
   });
 
-  it('says a text-only iPhone reads the printed text, with Apple Intelligence on', async () => {
+  it('says a text-only iPhone reads covers from the printed text, with Apple Intelligence on', async () => {
     recognitionWith({ available: true, vision: false, guidedGeneration: true, contextSize: 4096 });
     await renderWithProviders(<SettingsScreen />);
-    expect(await screen.findByText('Engine: Vision text fallback')).toBeTruthy();
+    expect(await screen.findByText('Covers: printed text')).toBeTruthy();
     expect(screen.getByText('Apple Intelligence: On')).toBeTruthy();
-    expect(screen.getByText("This iPhone's model can't read pictures, so scans read the printed text.")).toBeTruthy();
+    expect(screen.getByText("This iPhone's model can't read pictures, so covers are read from the printed text.")).toBeTruthy();
     expect(screen.queryByText(/isn't available/)).toBeNull();
     expect(screen.queryByText(/Turn it on/)).toBeNull();
   });
 
   it('never claims that covers stay on the phone, which a close call does not honor (Apple model)', async () => {
     await renderWithProviders(<SettingsScreen />);
-    expect(await screen.findByText('Engine: Apple on-device model')).toBeTruthy();
+    expect(await screen.findByText('Covers: Apple on-device model')).toBeTruthy();
     expect(screen.queryByText(/never leave/i)).toBeNull();
     expect(screen.getByText(/Covers are read on this iPhone, and nothing goes to an AI service/)).toBeTruthy();
   });
@@ -102,7 +112,7 @@ describe('Settings > Recognition', () => {
   ])('names why the model is unavailable (%s)', async (reason, label) => {
     recognitionWith(unavailable(reason));
     await renderWithProviders(<SettingsScreen />);
-    expect(await screen.findByText('Engine: Vision text fallback')).toBeTruthy();
+    expect(await screen.findByText('Covers: printed text')).toBeTruthy();
     expect(screen.getByText(label)).toBeTruthy();
   });
 

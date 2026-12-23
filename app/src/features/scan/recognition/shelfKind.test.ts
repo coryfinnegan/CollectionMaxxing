@@ -320,13 +320,13 @@ describe('the engines send the shelf kind with the snap', () => {
     expect(reading.printKind).toBeUndefined();
   });
 
-  it('the combined shelf reading keeps the shelf kind Vision read, though the items are the model’s', async () => {
+  it('the scanner’s shelf reading keeps the shelf kind Vision read', async () => {
     const { vision } = deps(shelf);
     const reading = await new EngineSelector({ vision, settings: () => DEFAULT_RECOGNITION_SETTINGS, newId: testIds }).read(STILL, () => {}, {
       shotKind: 'shelf_segment',
     });
 
-    expect(reading.engine).toBe('apple_model');
+    expect(reading.engine).toBe('vision_pipeline');
     expect(reading.printKind).toBe('film');
   });
 

@@ -1,5 +1,6 @@
-// The on-phone eval runner (EVAL-1b). It reads the PC's golden photos one at a time through the Apple model (the scanner's own selector)
-// and the Vision text engine, and sends each photo's readings to the PC the moment they are read. It does no scoring and no
+// The on-phone eval runner (EVAL-1b). It reads the PC's golden photos one at a time as the scanner would: a single cover through the Apple
+// model (the scanner's own selector) and the Vision text engine, a shelf through the Vision text engine alone. It sends each
+// photo's readings to the PC the moment they are read. It does no scoring and no
 // grounding: the PC does, in the background. The run lives on the PC, not here: it is opened there, the PC says which photos it already has, and the
 // phone only ever reads the ones it does not. So a run survives the phone leaving the app, the app being killed, and the PC restarting.
 // It never touches the library: the only requests are the eval routes and the config fetch, and a photo file is deleted the moment it has been read.
@@ -9,9 +10,8 @@ import { prepareSnapPhoto, type Resizer } from '@/features/scan/autosnap/snapPho
 import { discardPicture, trackPicture } from '@/features/scan/pictureFiles';
 import type { RecognitionSettings } from '@/features/scan/recognition/defaults';
 import { sentBoxOf } from '@/features/scan/recognition/mapping';
-import { modelSchemaFor } from '@/features/scan/recognition/modelSchema';
 import { type EngineName, type OcrReading, type ReadItem, type ReadOptions, type RecognitionEngine, type SnapReading, type Still } from '@/features/scan/recognition/types';
-import type { ShotKind } from '@/features/scan/shotkind/shotKind';
+import { isSingleItemShot, type ShotKind } from '@/features/scan/shotkind/shotKind';
 import type { KeyValueStore } from '@/features/scan/tray/trayStore';
 import type { RecognizeTextOptions, TextLine, TextRequestDescription, ThermalState } from '@/native/cm-vision';
 import { RUN_GONE_CODES, type EvalApi } from './api';
@@ -181,8 +181,6 @@ const toItem = (item: ReadItem, engine: EngineName, segmentId: string): EvalRead
     ...(!item.productCode && item.productCodes?.length ? { productCodes: item.productCodes } : {}),
     // A shelf spine's lines, as the scanner sends them, so the PC can ask another line of the spine.
     ...(item.lines?.length ? { lines: item.lines } : {}),
-    // A read only the picture model made, where Vision found nothing: the PC scores it as review, never an auto-add.
-    ...(item.unconfirmed ? { unconfirmed: true } : {}),
     // The phone cannot ground a read, so it claims the commit from confidence: a high-confidence read would
     // auto-commit (T1) and the PC judges whether it was right; anything less is kept as a guess for a human.
     ...(item.confidence === 'high'
@@ -639,13 +637,16 @@ export class EvalRunner {
   }
 
   /**
-   * Reads one photo with both engines and keeps its readings to send. If the app went to the background while it was being read, nothing is
+   * Reads one photo with the engines the scanner would use on it and keeps its readings to send. If the app went to the background while it was being read, nothing is
    * kept: a read that was cut short must never be recorded as an engine error or a timeout, so the photo is read again from the start.
    */
   private async readPhoto(photo: EvalRunPhoto): Promise<void> {
     const epoch = this.epoch;
     const index = (this.run?.photos ?? []).findIndex((p) => p.id === photo.id);
-    this.set({ current: index + 1, step: 'apple' });
+    const shotKind = shotKindOf(photo.set);
+    // The model reads only what the scanner asks it to: a single item. A shelf has a Vision row alone.
+    const engines = ENGINES.filter(({ engine }) => engine !== 'apple_model' || isSingleItemShot(shotKind));
+    this.set({ current: index + 1, step: engines[0].step });
     let uri: string;
     try {
       // A PC that is not answering is waited for, as a send is; only a final answer about this photo (it is not there) skips it. The owner's stop
@@ -673,27 +674,15 @@ export class EvalRunner {
       return;
     }
     try {
-      const shotKind = shotKindOf(photo.set);
-      // The rows go out in ENGINES order, but a shelf is read Vision first: its split decides which item schema the model reads the shelf with,
-      // exactly as the scanner decides it (modelSchemaFor), so the model row measures the read that ships. A single is read in ENGINES order.
-      const order = shotKind === 'shelf_segment' ? [...ENGINES].sort((a, b) => Number(b.engine === 'vision_pipeline') - Number(a.engine === 'vision_pipeline')) : ENGINES;
-      const read = new Map<EngineName, EvalPhotoResult>();
-      let visionReading: SnapReading | undefined;
-      for (const { engine, step } of order) {
+      const results: EvalPhotoResult[] = [];
+      for (const { engine, step } of engines) {
         if (this.stopRequested) return;
         if (!(await this.checkpoint())) return;
         if (this.epoch !== epoch) return;
         this.set({ step });
-        const modelSchema = engine === 'apple_model' && shotKind === 'shelf_segment' ? modelSchemaFor(visionReading) : undefined;
-        read.set(
-          engine,
-          await this.readWith(engine, photo.id, still, shotKind, modelSchema, (reading) => {
-            if (engine === 'vision_pipeline') visionReading = reading;
-          }),
-        );
+        results.push(await this.readWith(engine, photo.id, still, shotKind));
         if (this.epoch !== epoch) return;
       }
-      const results = ENGINES.map(({ engine }) => read.get(engine) as EvalPhotoResult);
       // The probes come last, outside every row's timing, on every photo. The scanner's own read is already done and recorded.
       const probes = await this.probe(still, epoch);
       if (this.epoch !== epoch) return;
@@ -728,12 +717,10 @@ export class EvalRunner {
     photoId: string,
     still: Still,
     shotKind?: ShotKind,
-    modelSchema?: 'spine' | 'full',
-    onReading?: (reading: SnapReading) => void,
   ): Promise<EvalPhotoResult> {
     const started = this.now();
     // Every engine is told what the scanner's framing would have told it, so a single is read as a cover and a shelf as a shelf.
-    const options: ReadOptions = { ...(shotKind ? { shotKind } : {}), ...(modelSchema ? { modelSchema } : {}) };
+    const options: ReadOptions = shotKind ? { shotKind } : {};
     const segmentId = this.newId();
     const capturedAt = new Date(started).toISOString();
     let firstItemMs: number | undefined;
@@ -744,9 +731,8 @@ export class EvalRunner {
     try {
       const reading =
         engine === 'apple_model'
-          ? await this.deps.selector.read(still, onItem, { ...options, combine: false }) // the Vision engine is read and scored on its own; the PC builds the combination
+          ? await this.deps.selector.read(still, onItem, options)
           : await this.deps.pipeline.read(still, onItem, options);
-      onReading?.(reading);
       const modelFailed = engine === 'apple_model' && reading.engine !== 'apple_model';
       const reason = reading.fellBackFrom;
       result = modelFailed

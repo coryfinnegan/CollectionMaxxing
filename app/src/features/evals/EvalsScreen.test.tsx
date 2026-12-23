@@ -52,7 +52,7 @@ describe('EvalsScreen', () => {
 
   it('shows the progress, then the PC\'s gate table when the PC has scored the run', async () => {
     let screenSeenMidRun = '';
-    const kit = makeKit({
+    const kit = makeKit({ singles: true,
       photos: 2,
       onRead: () => {
         screenSeenMidRun ||= JSON.stringify(screen.toJSON());
@@ -63,7 +63,7 @@ describe('EvalsScreen', () => {
 
     expect(await screen.findByText(/M3 gate: pass/)).toBeTruthy();
     expect(screenSeenMidRun).toMatch(/Photo 1 of 2/);
-    expect(screenSeenMidRun).toMatch(/Apple model/);
+    expect(screenSeenMidRun).toMatch(/Apple model/); // photo 2 is the single, which the model reads too
     expect(screen.getByText(/shelf_recall: 93%/)).toBeTruthy();
     expect(screen.getByText('Your PC scored 2 photos.')).toBeTruthy();
   });
@@ -233,7 +233,7 @@ describe('EvalsScreen', () => {
 
     it('says a pause because the app went to the background lifts by itself', async () => {
       let left = false;
-      const kit: ReturnType<typeof makeKit> = makeKit({
+      const kit: ReturnType<typeof makeKit> = makeKit({ singles: true,
         photos: 1,
         onRead: () => {
           if (!left) {

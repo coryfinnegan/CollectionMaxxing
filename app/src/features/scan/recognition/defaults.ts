@@ -426,25 +426,6 @@ export const DEFAULT_LOCAL_TUNING: LocalTuning = {
   guardPitch: 0.5,
 };
 
-/**
- * What a title only the picture model read needs from the shelf's own print before a shelf shot adds it (printSupport.ts). The PC's eval
- * scores the same rule on the same words (`PrintSupport.cs`), so a change to a number here is a change there.
- */
-export interface PrintSupportTuning {
-  /** A word shorter than this says nothing about which title it is. */
-  minWordLength: number;
-  /** A title word is read fuzzily (one letter wrong, missing or extra) only when it and the print word are both at least this long. */
-  fuzzyMinLength: number;
-  /** The share of a title's words the shelf's print must have. */
-  minPrintedShare: number;
-}
-
-export const DEFAULT_PRINT_SUPPORT_TUNING: PrintSupportTuning = {
-  minWordLength: 2,
-  fuzzyMinLength: 5,
-  minPrintedShare: 2 / 3,
-};
-
 export const DEFAULT_RECOGNITION_SETTINGS: RecognitionSettings = {
   ...DEFAULT_RECOGNITION_CONFIG,
   local: DEFAULT_LOCAL_TUNING,
@@ -609,11 +590,3 @@ export const DEFAULT_MULTI_COVER_TUNING: MultiCoverTuning = {
   kindAgreeingCovers: 1,
   gameTitle: { duplicateLineOverlap: 0.9, coverNameMaxWords: 1, coverTitleSimilarHeight: 0.25 },
 };
-
-/**
- * A shelf read asks the picture model for the lean spine shape (title, creator, kind, confidence) only when Vision split the shot into at
- * least this many pieces and found no covers. Measured on the recorded lines: a single cover framed as a segment (every recorded cover at
- * 100%, 70% and 60% framing, with and without a neighbouring spine line) reaches at most 8 pieces, and the recorded shelves have 13 or
- * more. The threshold sits strictly above the first and at or below the second, near the middle of the gap, so a cover keeps its platform.
- */
-export const SPINE_SCHEMA_MIN_PIECES = 10;

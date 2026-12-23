@@ -92,7 +92,7 @@ describe('the selector routes the fallback read on the shot kind', () => {
   it('#504: the repro path (model unavailable, shelf-labelled cover) yields one item', async () => {
     const reading = await selectorOf(coverScene).read(STILL, () => {}, { shotKind: 'shelf_segment' });
     expect(reading.engine).toBe('vision_pipeline');
-    expect(reading.fellBackFrom).toBe('unavailable');
+    expect(reading.fellBackFrom).toBeUndefined(); // a shelf shot never asks the model (#933)
     expect(reading.items).toHaveLength(1);
   });
 
@@ -102,7 +102,7 @@ describe('the selector routes the fallback read on the shot kind', () => {
     expect(reading.items).toHaveLength(1);
   });
 
-  it('a shelf shot still falls back to per-spine items', async () => {
+  it('a shelf shot still reads per-spine items', async () => {
     const reading = await selectorOf(shelfScene).read(STILL, () => {}, { shotKind: 'shelf_segment' });
     expect(reading.engine).toBe('vision_pipeline');
     expect(reading.items).toHaveLength(6);

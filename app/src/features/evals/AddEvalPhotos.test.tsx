@@ -220,7 +220,7 @@ describe('Add photos on the Evals screen', () => {
 
   it('keeps the Add photos card off the screen while a run is going', async () => {
     const { controller } = photosController();
-    const kit = makeKit({ photos: 1, onRead: () => new Promise(() => {}) });
+    const kit = makeKit({ singles: true, photos: 1, onRead: () => new Promise(() => {}) });
     await renderWithProviders(<EvalsScreen runner={kit.runner} photos={controller} />);
     expect(screen.getByRole('button', { name: 'Add photos' })).toBeTruthy();
 
