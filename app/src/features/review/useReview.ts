@@ -17,7 +17,7 @@ import { cardIds, holdScan, letGoOfScan } from '@/features/scan/session/finished
 import { shownLibraryId, useShownLibrary } from '@/features/scan/session/shownLibrary';
 import { loadSessionMemory, resolveReviewDefaults } from '@/features/scan/session/sessionContext';
 import { useLibraryRole } from '@/features/scan/session/useScanSession';
-import { getTrayStore } from '@/features/scan/tray/storage';
+import { getTrayStore, watchSignOut } from '@/features/scan/tray/storage';
 import type { TrayStore } from '@/features/scan/tray/trayStore';
 import { haptics } from '@/lib/haptics';
 import { ApiError } from '@/lib/http';
@@ -35,7 +35,7 @@ import { addCount, addedLine, commitBody, committable, emptyDraft, isChecked, pi
 export const UNDO_MS = 10_000;
 
 /** `sessionId` and `undoKey` are what Undo needs: the session the commit closed, and the key that makes a retried Undo the same request. */
-export type Toast = { message: string; sessionId: string; /** The added scan's own tray: Undo can be tapped after a library switch. */ tray: StoreApi<TrayStore>; undoKey: string; canUndo: boolean; warning?: string | null };
+export type Toast = { message: string; sessionId: string; libraryId: string; /** The added scan's own tray: Undo can be tapped after a library switch. */ tray: StoreApi<TrayStore>; undoKey: string; canUndo: boolean; warning?: string | null };
 
 /** Undo was refused: it is too late (the commit is a couple of minutes old) or an item was changed since. The items stay as they are. */
 const UNDO_REFUSED = "Couldn't undo. These items were added a while ago or have changed since, so they stay in your library.";
@@ -186,7 +186,7 @@ export function useReview({
           letGoOfScan(store, sessionId, libraryId);
           if (session.status === 'committed' && !returned && session.added > 0) {
             const message = addedLine(session.added, 0);
-            setToast({ message, sessionId, tray: store, undoKey: newIdempotencyKey(), canUndo: false });
+            setToast({ message, sessionId, libraryId, tray: store, undoKey: newIdempotencyKey(), canUndo: false });
           }
           return;
         }
@@ -518,6 +518,7 @@ export function useReview({
       setToast({
         message,
         sessionId,
+        libraryId,
         tray: store,
         undoKey: newIdempotencyKey(),
         canUndo: true,
@@ -550,7 +551,14 @@ export function useReview({
       let restored = false;
       // The commit closed the tray's session: Review has the session and its results back now. That happens the moment the
       // server answers, before any wait, and never over a scan started meanwhile (#962).
+      const signedOut = watchSignOut();
+      // The cards are shared by the libraries: the rows go back onto them only while the added scan's library is shown.
+      const itsLibraryIsShown = () => {
+        const shown = shownLibraryId();
+        return !signedOut() && (!shown || shown === toast.libraryId);
+      };
       await undoCommit(toast.sessionId, toast.undoKey, () => {
+        if (signedOut()) return false; // nothing of this account is written any more
         const held = tray.getState().sessionId;
         restored = held === null || held === toast.sessionId;
         if (restored) {
@@ -560,11 +568,12 @@ export function useReview({
         } else {
           tray.getState().comeBackLater(toast.sessionId);
         }
-        return restored;
-      });
+        return restored && itsLibraryIsShown();
+      }, itsLibraryIsShown);
+      if (signedOut()) return;
       // The taken-back items leave the library list by themselves (#448).
-      await invalidateLibraryItems(queryClient, libraryId);
-      void syncLibrary(libraryId); // the taken-back items leave the offline "do I own this" copy too
+      await invalidateLibraryItems(queryClient, toast.libraryId);
+      void syncLibrary(toast.libraryId); // the taken-back items leave the offline "do I own this" copy too
       setToast({ ...toast, message: restored ? 'Undone. What you scanned is back in Review.' : UNDO_COMES_BACK, canUndo: false });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {

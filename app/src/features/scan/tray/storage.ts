@@ -3,6 +3,7 @@
 // unflushed scans in one library can never be flushed or committed from another.
 import { useCallback, useSyncExternalStore } from 'react';
 import type { StoreApi } from 'zustand/vanilla';
+import { useLibraryStore } from '@/state/library';
 import { createTrayStore, MemoryKeyValueStore, type KeyValueStore, type TrayStore } from './trayStore';
 
 const trayKey = (libraryId: string) => `scan-tray-v1:${libraryId}`;
@@ -71,8 +72,18 @@ export function findTray(sessionId: string): { tray: StoreApi<TrayStore>; librar
   return libraryId ? { tray: getTrayStore(libraryId), libraryId } : undefined;
 }
 
-/** Sign-out, unpair and account deletion: forget every library's tray. */
+let signOuts = 0;
+
+/** Asked before something is sent: the answer says whether the person has signed out since, and nothing of theirs may be written. */
+export function watchSignOut(): () => boolean {
+  const at = signOuts;
+  return () => signOuts !== at;
+}
+
+/** Sign-out, unpair and account deletion: forget every library's tray, and which library was shown. */
 export function clearTrayData() {
+  signOuts += 1;
+  useLibraryStore.getState().setActiveLibraryId(null);
   override?.getState().wipe();
   const backend = (storage ??= openStorage());
   for (const id of new Set([...readLibraries(backend), ...stores.keys()])) {

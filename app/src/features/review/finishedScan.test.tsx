@@ -20,14 +20,16 @@ import { createDiscardOutbox, flushDiscardOutbox, getDiscardOutbox, setDiscardOu
 import { acceptCandidate, flushDeps } from '@/features/scan/session/sessionApi';
 import { createSessionCountersStore, setSessionCountersStore } from '@/features/scan/session/sessionCounters';
 import { setSessionContextStorage } from '@/features/scan/session/sessionContext';
-import { getTrayStore, setTrayStore } from '@/features/scan/tray/storage';
+import { clearTrayData, getTrayStore, setTrayStorage, setTrayStore } from '@/features/scan/tray/storage';
 import { createTrayStore, flushTray, MemoryKeyValueStore } from '@/features/scan/tray/trayStore';
-import { MOCK_LIBRARY_ID } from '@/mocks/data';
+import { MOCK_LIBRARY_ID, mockAccount } from '@/mocks/data';
 import { resetItems } from '@/mocks/items';
 import { identifyMock } from '@/mocks/identify';
 import { conflict, scanMock } from '@/mocks/scan';
 import { reviewMock } from '@/mocks/scan-review';
 import { server } from '@/mocks/server';
+import { useLibraryStore } from '@/state/library';
+import { loadIntoCards } from './api';
 import { renderWithProviders } from '@/test/render';
 import { patchCandidate } from './api';
 import { createProvisionalOutbox, setProvisionalOutbox } from './provisionals';
@@ -112,6 +114,7 @@ afterEach(() => {
   setPipelineStore(undefined);
   setSessionCountersStore(undefined);
   setWalkStore(undefined);
+  useLibraryStore.getState().setActiveLibraryId(null);
 });
 
 describe('a code for a scan the server has finished', () => {
@@ -462,5 +465,114 @@ describe('a photo, and a tray that has moved on', () => {
     expect(tray().sessionId).toBe(OTHER_SCAN);
     expect(tray().lines.map((l) => l.code)).toContain('999');
     expect(cards()).toContain(theirs.id);
+  });
+});
+
+describe('the library saved on the phone', () => {
+  const OTHER = 'bbbbbbbb-0000-4000-8000-000000000000';
+  const OTHER_SCAN = 'a0000000-0000-4000-8000-000000000030';
+  const UNDO = /\/api\/v1\/scan-sessions\/([^/]+)\/commit:undo$/;
+  const holdUndo = () => {
+    const answer = gate();
+    server.use(
+      http.post(
+        UNDO,
+        async () => {
+          await answer.held;
+          return undefined;
+        },
+        { once: true },
+      ),
+    );
+    return answer;
+  };
+  const addAlien = async () => {
+    seed([row('Alien', 1)]);
+    const view = await open();
+    await press('Add 1 item');
+    await screen.findAllByText('Added 1 item');
+    return view;
+  };
+
+  it.each([null, 'gone-library'])('a row that arrives between the tap on Add and the answer goes too (saved: %s)', async (saved) => {
+    useLibraryStore.getState().setActiveLibraryId(saved);
+    seed([row('Alien', 1)]);
+    const answer = gate();
+    server.use(
+      http.post(
+        COMMIT,
+        async () => {
+          await answer.held;
+          return undefined;
+        },
+        { once: true },
+      ),
+    );
+    await open();
+    await press('Add 1 item');
+    const late = row('Late', 5);
+    session().candidates.push(late);
+    await act(async () => void useCardsStore.getState().merge([late], { sessionId: SESSION }));
+
+    await answer.release();
+
+    await screen.findAllByText('Added 1 item');
+    expect(cards()).toEqual([]);
+  });
+
+  it('is forgotten at sign-out', () => {
+    useLibraryStore.getState().setActiveLibraryId(MOCK_LIBRARY_ID);
+
+    clearTrayData();
+
+    expect(useLibraryStore.getState().activeLibraryId).toBeNull();
+  });
+
+  describe('and Undo', () => {
+    beforeEach(() => {
+      setTrayStore(undefined);
+      setTrayStorage(new MemoryKeyValueStore());
+      tray().setSessionId(SESSION);
+      mockAccount.libraries.push({ ...mockAccount.libraries[0]!, id: OTHER, name: 'Other' });
+    });
+    afterEach(() => {
+      setTrayStorage(undefined);
+      mockAccount.libraries = mockAccount.libraries.filter((l) => l.id !== OTHER);
+    });
+
+    it("puts no rows among the other library's cards after a switch", async () => {
+      useLibraryStore.getState().setActiveLibraryId(MOCK_LIBRARY_ID);
+      const theirs = row('Theirs', 9);
+      scanMock.sessions.set(OTHER_SCAN, { id: OTHER_SCAN, libraryId: OTHER, seq: 100, candidates: [theirs], answers: new Map(), status: 'open', provisionals: [] });
+      getTrayStore(OTHER).getState().setSessionId(OTHER_SCAN);
+      await addAlien();
+      const answer = holdUndo();
+      await press('Undo');
+      await act(async () => useLibraryStore.getState().setActiveLibraryId(OTHER));
+      await act(async () => void (await loadIntoCards(OTHER_SCAN)));
+
+      await answer.release();
+
+      await screen.findByText('Undone. What you scanned is back in Review.');
+      expect(tray().sessionId).toBe(SESSION);
+      expect(cards()).toEqual([theirs.id]);
+    });
+
+    it('writes nothing once the person has signed out', async () => {
+      const disk = new MemoryKeyValueStore();
+      setTrayStorage(disk);
+      tray().setSessionId(SESSION);
+      const view = await addAlien();
+      const answer = holdUndo();
+      await press('Undo');
+      await act(async () => void view.unmount());
+      clearTrayData();
+      useCardsStore.getState().reset();
+
+      await answer.release();
+
+      expect(disk.getString(`scan-tray-v1:${MOCK_LIBRARY_ID}`)).toBeUndefined();
+      expect(cards()).toEqual([]);
+    });
   });
 });

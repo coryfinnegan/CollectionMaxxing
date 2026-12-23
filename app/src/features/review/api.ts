@@ -156,9 +156,9 @@ export type SessionReviewContext = Pick<ScanSessionDto, 'status' | 'defaultLocat
 };
 
 /** Loads the whole session into the cards store (a resumed scan, or Review opened first) and returns its context. */
-export async function loadIntoCards(sessionId: string): Promise<SessionReviewContext> {
+export async function loadIntoCards(sessionId: string, wanted: () => boolean = () => true): Promise<SessionReviewContext> {
   const session = await loadSessionSnapshot(sessionId);
-  mergeSnapshotIntoCards(session.candidates, sessionId);
+  if (wanted()) mergeSnapshotIntoCards(session.candidates, sessionId); // the cards can be another library's by now
   return {
     status: session.status,
     defaultLocationId: session.defaultLocationId,
@@ -226,12 +226,13 @@ export async function rowsNotAdded(sessionId: string, rows: readonly CandidateDt
  * session and sends its results back with every decision, edit and copy count as they were. Then they are loaded into the cards
  * store, so Review shows them again. One Idempotency-Key per toast: a retry after a lost answer gets the first answer back.
  * Throws if it failed (a 409 means it is too late, or an item changed since): the items are left as they are then.
- * `restore` runs as soon as the server has undone it and answers whether the phone takes the session back; when it does not,
- * its rows stay out of the cards. A load that fails after that is not a failed undo: Review loads the session again itself.
+ * `restore` runs as soon as the server has undone it and answers whether the phone takes the session back onto the cards; when it
+ * does not, its rows stay out of them, and so they do when `shown` says no by the time they arrive. A load that fails after that is
+ * not a failed undo: Review loads the session again itself.
  */
-export async function undoCommit(sessionId: string, key: string, restore: () => boolean): Promise<UndoResultDto> {
+export async function undoCommit(sessionId: string, key: string, restore: () => boolean, shown?: () => boolean): Promise<UndoResultDto> {
   const response = await undoScanCommit(sessionId, { headers: { 'Idempotency-Key': key } });
   if (response.status !== 200) throw new ApiError(response.status, {});
-  if (restore()) await loadIntoCards(sessionId).catch(() => {});
+  if (restore()) await loadIntoCards(sessionId, shown).catch(() => {});
   return response.data;
 }
