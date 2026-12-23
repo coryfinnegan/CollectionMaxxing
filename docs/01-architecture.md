@@ -14,7 +14,7 @@
 ```mermaid
 flowchart LR
   subgraph Clients
-    ios["iOS app<br/>Expo / React Native<br/>all recognition on-device:<br/>Apple Foundation Models + Vision"]
+    ios["iOS app<br/>Expo / React Native<br/>reads text and barcodes on-device:<br/>Apple Vision"]
     web["Web app<br/>Expo web build<br/>browse + manage only"]
   end
   subgraph tailnet["Your Tailscale network (private, WireGuard)"]
@@ -55,7 +55,7 @@ The web app is served **from the same origin as the API**. That lets the browser
 | Background work | `BackgroundService` + a Postgres job table (`FOR UPDATE SKIP LOCKED`) | Durable, multi-replica safe, no extra infrastructure |
 | HTTP resilience | `Microsoft.Extensions.Http.Resilience` | Retry with jitter that honours `Retry-After`, timeouts, circuit breakers, per-provider rate limiters |
 | Caching | `HybridCache` (memory) + `provider_cache` table (durable) | Provider responses are cached to respect quotas |
-| Recognition | **None on the server.** All recognition runs on the iPhone with Apple frameworks (Vision, Foundation Models); the API only matches text against the catalogue | See [02](02-scanning-and-recognition.md#apple-frameworks-only-on-the-phone-0-per-scan) |
+| Recognition | The iPhone reads barcodes and text with Apple Vision. An open vision-language model beside the API reads shelf and cover photos where a reader is set up (ADR-033, ADR-036); the API matches both against the catalogue | See [02](02-scanning-and-recognition.md#apple-frameworks-only-on-the-phone-0-per-scan) |
 | Images | `JpegSanitizer` (our own) and OpenCvSharp | Uploads are checked as JPEG and rewritten without their metadata segments (EXIF, GPS, other APPn) without decoding pixels. OpenCvSharp compares a close call's capture with candidate covers in memory (it resizes those in-memory copies). No stored or served picture is re-encoded or resized. |
 | API docs | `Microsoft.AspNetCore.OpenApi` (OpenAPI 3.1) + Scalar UI (development only) | The TypeScript client is generated from this document |
 | Observability | OpenTelemetry → standalone **Aspire Dashboard** container on the PC | Traces, metrics, logs; one trace across app → API → providers |
@@ -66,7 +66,7 @@ We deliberately avoid **MediatR and AutoMapper**. Both moved to commercial licen
 
 ### Front end (details in [05](05-frontend.md))
 
-Expo SDK 57 (React Native 0.86, React 19.2), TypeScript, Expo Router, TanStack Query, Zustand, VisionCamera v5 with a small Swift module for Apple Vision and Foundation Models (iOS only), a client generated with orval from OpenAPI. iOS builds come from GitHub's free macOS runners, signed and uploaded to TestFlight (ADR-024, which replaced AltStore from ADR-019).
+Expo SDK 57 (React Native 0.86, React 19.2), TypeScript, Expo Router, TanStack Query, Zustand, VisionCamera v5 with a small Swift module for Apple Vision (iOS only), a client generated with orval from OpenAPI. iOS builds come from GitHub's free macOS runners, signed and uploaded to TestFlight (ADR-024, which replaced AltStore from ADR-019).
 
 ## Solution structure
 
@@ -159,7 +159,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
   actor U as You
-  participant App as iPhone (Foundation Models + Vision)
+  participant App as iPhone (Apple Vision)
   participant API as API
   participant P as Providers
   U->>App: Hold steady on a shelf
@@ -179,7 +179,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
   actor U as You
-  participant App as iPhone (Foundation Models + Vision)
+  participant App as iPhone (Apple Vision)
   participant API as API
   participant P as Providers
   U->>App: Hold up a loose N64 cart

@@ -297,7 +297,8 @@ One layout, no modes (#896). At most two buttons in the action row; everything e
 └──────────────────────────────────────┘
 ```
 
-- **Recognition** shows which engine is active (Apple model or Vision text fallback) and whether Apple Intelligence is on.
+- **Recognition** says what reads shelves and covers: the library's server, or the printed text on this iPhone. It says "your library's server", not "your PC", because a family member's library is on someone else's.
+- **While the server reads a cover** the scanner and Review show it as being read, for at most 20 seconds, and no guess that may change. Photos still being read hold Add back, with a second button to add without them. A photo nothing could read leaves a line that stays until it is tapped. Photos auto-snap took by itself leave none.
 - **Security:** Face ID app lock on/off; **Unpair this iPhone**.
 - **Members** are managed on the web; the phone just shows the count.
 - **Delete account** shows what will happen (your library and photos are deleted within 30 days, and this can't be undone), then requires a fresh sign-in.

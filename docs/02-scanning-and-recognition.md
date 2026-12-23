@@ -24,17 +24,23 @@ You open the scanner and point it at things. It works out what it's looking at a
 
 ## Apple frameworks only, on the phone: $0 per scan
 
-Every recognition job has exactly one Apple tool:
+(The heading is kept for its links. Since ADR-036 the server's open model reads pictures first; the phone keeps Apple Vision.)
+
+Every recognition job has one tool:
 
 | Job | Apple framework | Where | Cost |
 |---|---|---|---|
 | **Read barcodes** (many per frame) | **Vision** `VNDetectBarcodesRequest` on live camera frames | phone | $0 |
-| **Read the picture**: split it into items; titles, creators, kind, platform (from the cartridge/case shape), edition marks, completeness | **Foundation Models**: the on-device model with image input (iOS 27), guided generation (`@Generable`), streamed | phone | $0 |
+| **Read the picture**: titles, creators, kind; on a cover also format, platform, edition marks, completeness | An open vision-language model (Qwen3-VL 8B, ADR-033, ADR-036), where the server has a reader set up | server | $0 |
 | **Exact text boxes** (for shelf highlights) and fallback reading | **Vision** `VNRecognizeTextRequest` (accurate, at 0°/90°/270°), `VNDetectRectanglesRequest` | phone | $0 |
 | **Compare artwork** (same item as one you confirmed before? which of these editions?) | **Vision** `VNGenerateImageFeaturePrintRequest` + `computeDistance` | phone | $0 |
 | **Ground everything** against the catalogue | our .NET API: trigram text search + free provider APIs (no AI) | server | $0 |
 
-No third-party AI, no vector database, and no cloud AI bill. **On a shelf (ADR-033):** an open-source vision-language model on the server that hosts your library (today, your own PC) also reads the snap, because it reads far more spines than the phone does: on the 20 golden shelf photos the phone's read gets 256 of 358 items right and the two reads combined, server first, get 318 (books 82% to 94%). Apple's read still shows first; the server's rows arrive some seconds later through `POST /api/v1/scan-sessions/{id}/snaps/{snapId}:read-shelf`, and phone rows the server's read leaves out move to skipped unless the person has acted on them. Single covers stay on the phone.
+No cloud AI, no vector database, and no AI bill. **On a shelf (ADR-033):** an open-source vision-language model on the server that hosts your library (today, your own PC) also reads the snap, because it reads far more spines than the phone does: on the 20 golden shelf photos the phone's read gets 256 of 358 items right and the two reads combined, server first, get 318 (books 82% to 94%). Apple's read still shows first; the server's rows arrive some seconds later through `POST /api/v1/scan-sessions/{id}/snaps/{snapId}:read-shelf`, and phone rows the server's read leaves out move to skipped unless the person has acted on them.
+
+**On a single cover or a loose item (ADR-036):** the same model reads the picture with one question at 1024 px. The card waits for it for 8 seconds from the upload, and at most 20, then shows what the phone read from the printed text. One rule (`CoverCard.Pick`) picks the card for the snap: a row the person kept; a phone row a printed product code identified; the server's release, or a sure phone row of the same release in its place; the phone's rows; the server's title. It runs again when a lookup answers late or gives up, and when the person decides or searches. A server row never adds itself. A cover snapped for a row in Review ("Snap cover") is read on the phone only.
+
+**A photo with no readable text** (a cover, a loose item, or a shelf the person snapped) is still sent: `identify` takes an empty list for it when the config says `coverReader`. If the server finds nothing either, the person is told.
 
 **The shelf row ends the same whenever its answer arrives (ADR-035).** Identify gives the catalogue about 2 seconds a row; a row that is still `Pending` when the server's read arrives is answered later by the resolve job, which then runs the same kind, place and repeat passes and settles the snap again with the rule `:read-shelf` uses, so a late phone row is left out or stands exactly as an in-time one would. A server read that a phone row stands in for is saved as a repeat-skipped server row (it shows as no card, under Skipped as "Read twice"), and comes back as the card if the stand-in later loses its place. Five guardrails keep the phone's Vision rows that stand beside the server's read honest: the row's family must be a leading family on the photo, a title made only of banner words (on 3 or more spines) does not stand, nor does a server read's creator name, nor part of a server read's release, and numbers are not title words. On the phone, `guardPieces` merges a spine's own pieces after the shelf split (title boxes overlapping by 0.35, or closer than half the median pitch, under a 1.5-times-median width cap), and a wide leftover piece is split again or goes out with no box, so it lights nothing and never blocks a server card from borrowing a spine's box. A read the reader has started is finished and kept when the phone's request drops: a second ask for the snap joins it and is answered from the stored rows, the app's first retry after a dropped send is 5 seconds, and the reader is woken when the app returns to the foreground signed in, as well as when the scanner opens.
 
@@ -43,16 +49,13 @@ No third-party AI, no vector database, and no cloud AI bill. **On a shelf (ADR-0
 **Privacy:** photos stay on the phone. Only the recognised text and structured fields are sent to our API. A photo leaves the phone only if
 
 - you pick "Use my photo" as an item's cover (it's uploaded to your own PC).
-- a shelf reader is set up on your PC (ADR-033; the recognition config says `shelfReader: true`): a shelf snap is then sent to the server that hosts your library (today, your own PC), read there in memory and thrown away.
+- a reader is set up on your PC (the recognition config says `shelfReader: true` for shelves, ADR-033, and `coverReader: true` for single covers and loose items, ADR-036): the snap is then sent to the server that hosts your library (today, your own PC), read there in memory and thrown away.
 
-### Two engines, one interface, no modes
+### One engine on the phone, no modes
 
-| Engine | Used when | How it reads a picture |
-|---|---|---|
-| **Apple model engine** (primary) | iOS 27, Apple Intelligence on, and the on-device model reports image support. Your **iPhone 17 Pro** qualifies. **M0 check (passed 2026-10-14):** it works in a free-signed app, and it needs no entitlement, so the TestFlight build (ADR-024) behaves the same. | One Foundation Models call per snap, streamed so cards appear one by one |
-| **Vision text engine** (fallback) | Apple Intelligence turned off, or the model declines, times out or runs out of context on a particular snap | Vision text recognition + rectangles + simple item splitting (§1) |
+The phone reads every snap with the **Vision text engine**: text recognition, rectangles and simple item splitting (§1). The server's reader then reads the picture where one is set up. There is nothing to choose. Settings → Recognition says what reads shelves and covers.
 
-The phone picks one per snap and you never see it. Settings → Recognition shows which one is active.
+The **Apple on-device model** is no longer used, by the scanner or by the evals (ADR-036). Its code is still in the app until it is deleted, so the next section and the "Apple model engine" steps in this document are history.
 
 ### The Apple model call
 
@@ -103,7 +106,7 @@ The Apple model engine ships as primary if, on the golden photo set, it:
 
 If it misses, the Vision text engine becomes primary and the model handles only items the text engine can't resolve. Both engines feed the same `/identify` endpoint, so nothing else changes.
 
-The decision was made (ADR-032): the fallback was adopted for shelves, and the model stays primary on single covers. The eval gate now measures the combined row, which is what the app shows, against the same bars. When a shelf reader is set up (ADR-033) the app shows the server-first row on a shelf, so the gate reads its shelf measures from that row and its single-cover measures from the combined row (ADR-034); speed and thermals stay on the phone's rows.
+The decision was made in ADR-032 and replaced by ADR-036: the model is not used at all. The gate measures what the app shows, against the same bars: the server-first row for shelves (ADR-034) and for single covers (ADR-036), each when it covers every photo of its set, else the phone's row. Shelf speed and thermals stay on the phone's rows. A single cover's speed is reading time only, not how soon the card shows.
 
 ### Not used, and why
 
@@ -411,8 +414,7 @@ There's no AI bill, no budget breaker to manage and no model hosting.
 | Failure | Behaviour |
 |---|---|
 | No network while scanning | Pictures are read on the phone; the catalogue match waits as **Queued** and resolves when you're back online. Your previously confirmed items still match offline. |
-| Apple Intelligence turned off, or the model is unavailable | The Vision text engine reads instead, with a one-time tip in Settings → Recognition |
-| The model declines an image (safety filter) | That snap silently uses the Vision text engine |
+| The server's reader is off, busy or cannot be reached | The phone's own read of the printed text stands. A waiting photo is sent again later. |
 | Shelf too dense for the model's context | Split into halves automatically; "Get closer for these" if needed |
 | Provider down or rate-limited | The circuit breaker opens; the next provider is tried, otherwise **Pending** (retried by a background job) |
 | UPC quota exhausted | **Pending** + "Hold up the front cover to identify it now" |
