@@ -43,6 +43,7 @@ import { WalkEnd } from './WalkEnd';
  * After any answer the answers hold this long, with or without motion: a double tap is one answer, never an answer to the next
  * card the person has not seen. A timer lets go, never an animation, so the buttons cannot stick.
  */
+const CHECKING_AGAIN = 'Checking that photo again…';
 export const ANSWER_LOCK_MS = 2 * motionMs.quick;
 
 type Checking = { kind: Exclude<WalkKind, 'needs'>; walk: WalkState };
@@ -89,7 +90,7 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
   useEffect(() => {
     if (rememberPhotos(walk, places) !== walk) updateWalk((w) => rememberPhotos(w, places));
   }, [walk, places, updateWalk]);
-  const reachedEnd = !current && !review.loading;
+  const reachedEnd = !current && !review.loading && !review.settling;
   useEffect(() => {
     // Nothing to review (or the scan was just added) is not the end of a walk: no walk is saved for it.
     if (reachedEnd && !walk.ended && review.sessionId && review.list.length > 0) updateWalk((w) => ({ ...w, ended: true }));
@@ -218,6 +219,16 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
       {review.toast ? <Snackbar message={review.toast.message} actionLabel={review.toast.canUndo ? 'Undo' : undefined} onAction={() => void review.undo()} /> : null}
     </>
   );
+
+  // Nothing to show until the server says what it chose instead of the discarded card: not the end, and not nothing.
+  if (review.settling && !(checking ? checkCurrent : current)) {
+    return (
+      <Screen>
+        <LoadingState label={CHECKING_AGAIN} />
+        {extras}
+      </Screen>
+    );
+  }
 
   if (review.list.length === 0 && review.skipped.length === 0) {
     return (

@@ -20,11 +20,16 @@ export type Draft = {
   addTo: string | null;
   status: ReviewStatus;
   overrides: Record<string, LineOverride>;
+  /** Rows the person's own decision brought back: nobody has looked at them, so they start unticked and are asked about. */
+  ask?: Record<string, true>;
 };
 
 export const emptyDraft = (): Draft => ({ checked: {}, picks: {}, addTo: null, status: 'owned', overrides: {} });
 
-export const isChecked = (draft: Draft, c: CandidateDto): boolean => draft.checked[c.id] ?? defaultChecked(c, groupOf(c));
+/** Whether a row brought back by a decision still waits for its own answer. */
+export const isAsked = (draft: Draft, c: CandidateDto): boolean => !!draft.ask?.[c.id] && c.decision === 'undecided';
+
+export const isChecked = (draft: Draft, c: CandidateDto): boolean => draft.checked[c.id] ?? (!isAsked(draft, c) && defaultChecked(c, groupOf(c)));
 
 /**
  * The edition a pick-one row has selected: the person's staged tap first, the engine's

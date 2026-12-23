@@ -3,7 +3,7 @@
 import type { CandidateDto } from '@/api/generated/models';
 import type { Rect } from '@/native/cm-vision';
 import { defaultChecked, groupOf } from './grouping';
-import type { Draft } from './plan';
+import { isAsked, type Draft } from './plan';
 import type { Place } from './placement';
 
 /**
@@ -13,6 +13,7 @@ import type { Place } from './placement';
 export function needsYou(c: CandidateDto, draft: Draft): boolean {
   const group = groupOf(c);
   if (group === 'pick' || group === 'notFound') return true;
+  if (isAsked(draft, c) && draft.checked[c.id] === undefined) return group === 'ready' || group === 'owned';
   return group === 'ready' && !defaultChecked(c, group) && draft.checked[c.id] !== true;
 }
 
@@ -177,6 +178,8 @@ export interface WalkState {
   place: string | null;
   /** The person reached the end: rows that join later wait behind "N more to check". */
   ended: boolean;
+  /** Rows a decision brought back (#941): kept with the walk, so they stay unticked after Review is opened again. */
+  ask?: string[];
   /** The photo each card was taken from, noted while the card was known, so the caption stays on the right card after an answer or a restart. */
   seen?: Record<string, Seen>;
 }

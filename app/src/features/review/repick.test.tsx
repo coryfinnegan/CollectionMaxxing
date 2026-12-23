@@ -2,7 +2,7 @@
 // (#941). The decision answers with one row only; Review fetches the rest itself, since the scanner that follows the session's
 // events is not mounted under it on every path.
 import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
-import { http } from 'msw';
+import { HttpResponse, http } from 'msw';
 import { useWindowDimensions } from 'react-native';
 import type { CandidateDto } from '@/api/generated/models';
 import { useCardsStore } from '@/features/scan/cards/cardsStore';
@@ -31,6 +31,7 @@ jest.mock('react-native/Libraries/Utilities/useWindowDimensions', () => ({
 const windowSize = useWindowDimensions as unknown as jest.Mock;
 
 const SESSION = 'a0000000-0000-4000-8000-000000000001';
+const SNAPSHOT = '*/api/v1/scan-sessions/:id';
 const PATCH = '*/api/v1/scan-sessions/:id/candidates/:cid';
 
 const session = () => scanMock.sessions.get(SESSION)!;
@@ -39,12 +40,40 @@ const seed = (rows: CandidateDto[]) =>
   scanMock.sessions.set(SESSION, { id: SESSION, libraryId: MOCK_LIBRARY_ID, seq: 100, candidates: rows, answers: new Map(), status: 'open', provisionals: [] });
 
 const row = (title: string, n: number) =>
-  candidate({ source: 'picture_text', release: release(n, title, { format: 'paperback' }), inferred: { unconfirmed: true } as never });
+  candidate({ source: 'picture_text', shotKind: 'single_cover', release: release(n, title, { format: 'paperback' }), inferred: { unconfirmed: true } as never });
 
 /** What the server does to the other rows while it takes a decision. */
 const onDecision = (repick: () => void) => server.use(http.patch(PATCH, () => void repick(), { once: true }));
 const hide = (id: string) => Object.assign(onServer(id), { decision: 'rejected', skipReason: 'server_did_not_see', changeSeq: ++session().seq });
 const add = (r: CandidateDto) => session().candidates.push({ ...r, changeSeq: ++session().seq });
+
+/** The next fetch of the session reads it as it is when asked, and answers only when let go. */
+const holdNextFetch = () => {
+  let release_: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (release_ = resolve));
+  server.use(
+    http.get(
+      SNAPSHOT,
+      async () => {
+        const body = { id: SESSION, status: 'open', candidates: structuredClone(session().candidates) };
+        await held;
+        return HttpResponse.json(body);
+      },
+      { once: true },
+    ),
+  );
+  return async () =>
+    act(async () => {
+      release_();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+};
+/** How many times the session is fetched from here on. */
+const countFetches = () => {
+  const counted = { n: 0 };
+  server.use(http.get(SNAPSHOT, () => void (counted.n += 1)));
+  return counted;
+};
 
 const open = () => renderWithProviders(<ReviewScreen libraryId={MOCK_LIBRARY_ID} sessionId={SESSION} onOpenResult={jest.fn()} />);
 const press = async (label: string) => {
@@ -173,4 +202,222 @@ it('takes a row ticked before the server skipped it, at Add, with what was set o
   await waitFor(() => expect(session().status).not.toBe('open'));
   expect(onServer(ticked.id).decision).toBe('accepted');
   expect(reviewMock.commits[0]!.body!.overrides).toEqual([{ candidateId: ticked.id, condition: 'good' }]);
+});
+
+const sure = (title: string, n: number) => candidate({ source: 'picture_text', shotKind: 'single_cover', release: release(n, title, { format: 'paperback' }) });
+const barcode = (title: string, n: number) => candidate({ release: release(n, title, { format: 'paperback' }) });
+const unfound = (title: string, extra: Partial<CandidateDto> = {}) =>
+  candidate({ resolution: 'not_found', source: 'picture_text', rawCode: null, release: null, visibleText: title, inferred: { title } as never, ...extra });
+
+describe('a fetch that answers after the person has done something else', () => {
+  it('does not bring back a row skipped meanwhile', async () => {
+    const [alien, dune, emma] = [sure('Alien', 1), barcode('Dune', 2), barcode('Emma', 3)];
+    seed([alien, dune, emma]);
+    await open();
+    await press('Check the 3 matched by themselves');
+    await onCard(/Alien/);
+    let answer: () => Promise<void> = async () => undefined;
+    onDecision(() => void (answer = holdNextFetch()));
+
+    await press('Add to collection: Alien');
+    await onCard(/Dune/);
+    await press('Skip: Dune');
+    await answer();
+    await press('Add to collection: Emma');
+
+    await press('Add 2 items');
+    await waitFor(() => expect(session().status).not.toBe('open'));
+    expect(onServer(dune.id).decision).toBe('rejected');
+  });
+
+  it('does not bring back a row discarded meanwhile', async () => {
+    const alien = sure('Alien', 1);
+    const dune = unfound('Dune', { shotKind: undefined });
+    seed([alien, dune]);
+    windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+    await open();
+    await press('1 item ready. Show it');
+    await press('Details for Alien');
+    let answer: () => Promise<void> = async () => undefined;
+    onDecision(() => void (answer = holdNextFetch()));
+
+    await press('More copies');
+    await press('Discard Dune');
+    await answer();
+
+    expect(useCardsStore.getState().byId[dune.id]).toBeUndefined();
+  });
+
+  it(
+    'leaves the card after about 3 seconds and shows what was fetched when it arrives',
+    async () => {
+      const wrong = row('Alien', 1);
+      seed([wrong]);
+      await open();
+      await onCard(/Alien/);
+      let answer: () => Promise<void> = async () => undefined;
+      onDecision(() => {
+        add(row('Jaws', 2));
+        answer = holdNextFetch();
+      });
+
+      await press('Skip: Alien');
+      await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 3_200))));
+      expect(screen.getByText('Skipped · 1')).toBeTruthy(); // the walk has moved on
+      await answer();
+
+      await onCard(/Jaws/);
+    },
+    12_000,
+  );
+});
+
+describe('what is fetched after a decision', () => {
+  it('is nothing for a row off a shelf', async () => {
+    const shelf = { ...row('Alien', 1), shotKind: 'shelf_segment' as const };
+    seed([shelf]);
+    await open();
+    await onCard(/Alien/);
+    const fetches = countFetches();
+
+    await press('Add to collection: Alien');
+
+    expect(fetches.n).toBe(0);
+  });
+
+  it('is nothing for the rows Add itself decides', async () => {
+    seed([sure('Alien', 1)]);
+    await open();
+    await screen.findByLabelText('Add 1 item');
+    const fetches = countFetches();
+
+    await press('Add 1 item');
+
+    await waitFor(() => expect(session().status).not.toBe('open'));
+    expect(fetches.n).toBe(0);
+  });
+
+  it('does not put the decided row itself among the skipped ones', async () => {
+    const wrong = row('Alien', 1);
+    seed([wrong]);
+    await open();
+    await onCard(/Alien/);
+
+    await press('Skip: Alien');
+
+    expect(useCardsStore.getState().skipped[wrong.id]).toBeUndefined();
+  });
+
+  it('shows the row the server chose after a discard, waiting rather than saying there is nothing', async () => {
+    const wrong = unfound('Alien', { shotKind: 'single_cover' });
+    seed([wrong]);
+    await open();
+    await press('Search for Alien');
+    await press('More ways to fix Alien');
+    let answer: () => Promise<void> = async () => undefined;
+    onDecision(() => {
+      add(row('Jaws', 2));
+      // The fetch for the counters goes first; the one for the cards is held.
+      server.use(http.get(SNAPSHOT, () => void (answer = holdNextFetch()), { once: true }));
+    });
+
+    await press('Discard Alien');
+    expect(screen.queryByText('Nothing to review.')).toBeNull();
+    expect(screen.getByText('Checking that photo again…')).toBeTruthy();
+    await answer();
+
+    await onCard(/Jaws/);
+  });
+
+  it('is fetched once for Discard all', async () => {
+    seed([unfound('Alien', { shotKind: 'single_cover' }), unfound('Brazil', { shotKind: 'single_cover' }), unfound('Cube', { shotKind: 'single_cover' })]);
+    windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+    await open();
+    await screen.findByLabelText('Discard all 3 not found items');
+    const fetches = countFetches();
+
+    await press('Discard all 3 not found items');
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 100))));
+
+    expect(fetches.n).toBe(2); // one for the counters, one for the cards
+  });
+});
+
+describe('a row the person’s own decision brought back', () => {
+  /** A sure phone row the server is hiding behind its own card. */
+  const behind = (title: string, n: number) => ({ ...sure(title, n), decision: 'rejected' as const, skipReason: 'server_did_not_see' as const });
+  const back = (id: string) => Object.assign(onServer(id), { decision: 'undecided', skipReason: null, changeSeq: ++session().seq });
+  const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+  const ticked = (title: string) => screen.getByLabelText(`Add ${title}`).props.accessibilityState.checked;
+  /** A decision in the list view, on the one sure row, that leaves it as it is. */
+  const decideInList = async () => {
+    await press('1 item ready. Show it');
+    await press('Details for Alien');
+    await press('More copies');
+  };
+
+  it('is a card to answer in the walk', async () => {
+    const [server_, phone] = [row('Alien', 1), behind('Brazil', 2)];
+    seed([server_, phone]);
+    await open();
+    await onCard(/Alien/);
+    onDecision(() => void back(phone.id));
+
+    await press('Skip: Alien');
+
+    await onCard(/Brazil/);
+  });
+
+  it('starts unticked in the list, stays so after Review is opened again, and Add leaves it out', async () => {
+    const [shown, phone] = [sure('Alien', 1), behind('Brazil', 2)];
+    seed([shown, phone]);
+    wide();
+    const first = await open();
+    onDecision(() => void back(phone.id));
+    await decideInList();
+    expect(ticked('Brazil')).toBe(false);
+
+    await act(async () => void first.unmount());
+    await open();
+    await press('2 items ready. Show them');
+    await screen.findByLabelText('Add Brazil');
+    expect(ticked('Brazil')).toBe(false);
+    await press('Add 1 item');
+
+    await waitFor(() => expect(session().status).not.toBe('open'));
+    expect(onServer(phone.id).decision).toBe('undecided');
+  });
+
+  it('is unticked even when the events bring it before the fetch does', async () => {
+    const [shown, phone] = [sure('Alien', 1), behind('Brazil', 2)];
+    seed([shown, phone]);
+    wide();
+    await open();
+    let answer: () => Promise<void> = async () => undefined;
+    onDecision(() => {
+      back(phone.id);
+      answer = holdNextFetch();
+    });
+    await decideInList();
+
+    await act(async () => void useCardsStore.getState().merge([{ ...onServer(phone.id) }]));
+
+    expect(ticked('Brazil')).toBe(false);
+    await answer();
+    expect(ticked('Brazil')).toBe(false);
+  });
+
+  it('keeps today’s tick for a row from another photo that arrives with it', async () => {
+    const shown = { ...sure('Alien', 1), segmentId: 'photo-1' };
+    const other = { ...sure('Cube', 3), segmentId: 'photo-2' };
+    seed([shown]);
+    wide();
+    await open();
+    onDecision(() => add(other));
+
+    await decideInList();
+
+    await screen.findByLabelText('Add Cube');
+    expect(ticked('Cube')).toBe(true);
+  });
 });
