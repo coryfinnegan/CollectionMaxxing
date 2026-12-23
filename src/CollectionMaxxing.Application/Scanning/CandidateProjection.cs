@@ -5,6 +5,7 @@ using CollectionMaxxing.Application.Items;
 using CollectionMaxxing.Application.Scanning.Artwork;
 using CollectionMaxxing.Application.Scanning.Learning;
 using CollectionMaxxing.Application.Scanning.Quota;
+using CollectionMaxxing.Application.Scanning.ShelfReading;
 using CollectionMaxxing.Domain.Catalog.Matching;
 using CollectionMaxxing.Domain.Common;
 using CollectionMaxxing.Domain.Scanning;
@@ -116,12 +117,14 @@ internal static class CandidateProjection
         var art = await ArtworkLinks.ForCloseCallsAsync(db, candidates, cancellationToken);
         var crops = await CropUrlsAsync(db, candidates, cancellationToken);
         var covers = await AlternativeCoversAsync(db, candidates, cancellationToken);
+        var replacements = await CoverSettle.ReplacementsAsync(db, candidates, cancellationToken);
         return candidates.Select(c => ToDto(
             c,
             c.MatchedReleaseId is { } id && releases.TryGetValue(id, out var release) ? release : null,
             art,
             crops.GetValueOrDefault(c.Id),
-            covers)).ToList();
+            covers,
+            replacements.Contains(c.Id))).ToList();
     }
 
     /// <summary>
@@ -179,7 +182,7 @@ internal static class CandidateProjection
             .ToDictionary(g => g.Key, g => ItemProjection.CoverUrl(g.First().CropAssetId)!);
     }
 
-    public static CandidateDto ToDto(ScanCandidate c, ReleaseDto? release, IReadOnlyDictionary<Guid, string>? artwork = null, string? cropUrl = null, IReadOnlyDictionary<Guid, string>? covers = null)
+    public static CandidateDto ToDto(ScanCandidate c, ReleaseDto? release, IReadOnlyDictionary<Guid, string>? artwork = null, string? cropUrl = null, IReadOnlyDictionary<Guid, string>? covers = null, bool replacesRejected = false)
     {
         var trace = CandidateJson.ReadTrace(c.TraceJson);
         var needsArt = ArtworkLinks.AsksForArt(c, trace);
@@ -190,7 +193,7 @@ internal static class CandidateProjection
             : new CandidateEditsDto(c.EditedFormat, c.EditedPlatform, c.EditedEdition);
         var alternatives = AlternativesOf(c.AlternativesJson, needsArt ? artwork : null, covers);
         var coverPick = trace.CoverPick is { } pick ? new CoverPickDto(pick.ReleaseId, pick.Reason) : null;
-        return ToDto(c, release, trace, needsArt, needsCoverVerify, waitingForQuota, edits, alternatives, cropUrl, coverPick);
+        return ToDto(c, release, trace, needsArt, needsCoverVerify, waitingForQuota, edits, alternatives, cropUrl, coverPick) with { ReplacesRejected = replacesRejected };
     }
 
     /// <summary>The stored alternatives as the response lists them; null when the candidate has none stored. A close call gets the artwork link of each.</summary>

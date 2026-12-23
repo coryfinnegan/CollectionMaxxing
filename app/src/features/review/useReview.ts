@@ -8,7 +8,6 @@ import { newIdempotencyKey } from '@/features/item/etag';
 import { invalidateLibraryItems } from '@/features/item/useItem';
 import { useCardsStore } from '@/features/scan/cards/cardsStore';
 import { getPipelineStore } from '@/features/scan/pipeline/pipelineStore';
-import { getSnapStore } from '@/features/scan/pipeline/snapStore';
 import { syncLibrary } from '@/features/offline/sync';
 import { flushDiscardOutbox, withoutDiscarded } from '@/features/scan/session/discards';
 import { snapshotGate, watchDecisions } from '@/features/scan/session/rowDecisions';
@@ -21,15 +20,14 @@ import type { TrayStore } from '@/features/scan/tray/trayStore';
 import { haptics } from '@/lib/haptics';
 import { ApiError } from '@/lib/http';
 import { friendlyError } from '@/lib/problem';
-import { commitDraft, discardCandidates, loadIntoCards, patchCandidate, searchCandidate, skipCandidate, undoCommit } from './api';
+import { commitDraft, discardCandidates, loadIntoCards, patchCandidate, rowsNotAdded, searchCandidate, skipCandidate, undoCommit } from './api';
 import { canCommit, groupCandidates, groupOf, reviewable } from './grouping';
 import { emptyWalk, stillReadingLine, undoWalk, type Answer, type WalkState } from './walk';
 import { getWalkStore } from './walkStore';
 import { flushProvisionalOutbox, keepAsUnverified } from './provisionals';
-import { placeOf } from './placement';
 import { contextWorkIdsFor } from './searchContext';
 import { skippedCandidates, skippedRows } from './skipped';
-import { addCount, commitBody, committable, emptyDraft, isChecked, picked, selectedPick, type Draft, type LineOverride, type ReviewStatus } from './plan';
+import { addCount, addedLine, commitBody, committable, emptyDraft, isChecked, picked, selectedPick, type Draft, type LineOverride, type ReviewStatus } from './plan';
 
 /** How long the "Added 11 items" toast offers Undo (docs/06 M5). */
 export const UNDO_MS = 10_000;
@@ -47,26 +45,6 @@ const UNDO_NEW_SCAN = "Couldn't undo because you've started a new scan. The item
 export const DECISION_WAIT_MS = 3_000;
 
 const isCoverRow = (c: CandidateDto) => isSingleItemShot(c.shotKind ?? undefined);
-
-/** The photo a row is from, as far as the phone knows: the server's segment and the receipt or still that holds it. */
-const photoOf = (c: CandidateDto) => ({
-  segment: c.segmentId ?? undefined,
-  snap: placeOf(c, { snaps: getPipelineStore().getState().snaps, stored: [...getSnapStore().list()] })?.snapId,
-});
-
-/**
- * Whether a decision brought this row back: a cover's row that was not a card when the person decided, and not known to be from
- * another photo. Nobody has looked at it, whatever the server thinks of its match.
- */
-function isBroughtBack(c: CandidateDto, { decided, shown }: { decided: readonly CandidateDto[]; shown: ReadonlySet<string> }) {
-  if (!isCoverRow(c) || shown.has(c.id) || decided.some((d) => d.id === c.id)) return false;
-  const mine = photoOf(c);
-  return decided.filter(isCoverRow).some((d) => {
-    const theirs = photoOf(d);
-    const same = (mine.segment && mine.segment === theirs.segment) || (mine.snap && mine.snap === theirs.snap);
-    return same || !((mine.segment && theirs.segment) || (mine.snap && theirs.snap));
-  });
-}
 
 /** Waits for `work`, but no longer than the person should. */
 const withinWait = (work: Promise<unknown>) =>
@@ -92,9 +70,7 @@ export function useReview({
   const { role, canAdd } = useLibraryRole(libraryId);
   const queryClient = useQueryClient();
   const byId = useCardsStore((s) => s.byId);
-  const [chosen, setDraft] = useState<Draft>(emptyDraft);
-  /** Decisions whose fetch has not landed: a row of theirs can already be here, by the events. */
-  const [unfetched, setUnfetched] = useState<{ decided: readonly CandidateDto[]; shown: ReadonlySet<string> }[]>([]);
+  const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [loading, setLoading] = useState(!!sessionId);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
@@ -128,11 +104,6 @@ export function useReview({
     },
     [sessionId, walkStore],
   );
-  // What a decision brought back (see isBroughtBack), noted with the walk and, until its fetch lands, worked out here.
-  const draft = useMemo<Draft>(() => {
-    const ask = [...(walk.ask ?? []), ...unfetched.flatMap((d) => list.filter((c) => isBroughtBack(c, d)).map((c) => c.id))];
-    return ask.length === 0 ? chosen : { ...chosen, ask: Object.fromEntries(ask.map((id) => [id, true as const])) };
-  }, [chosen, walk.ask, unfetched, list]);
   // A row the server skips while Review is open (its own read of a shelf photo arrives late, #809) is kept by the cards store as
   // skipped (one rule for every path, see cardsStore): it joins the skipped rows here, with its reason and Put back.
   const serverSkipped = useCardsStore((s) => s.skipped);
@@ -215,8 +186,6 @@ export function useReview({
       return async (decided) => {
         if (decidedIn !== sessionId || inFlight.current || !decided.some(isCoverRow)) return;
         const own = new Set(decided.map((c) => c.id));
-        const pending = { decided, shown: new Set(shown) };
-        setUnfetched((all) => [...all, pending]);
         const apply = begin();
         const fetched = loadSessionSnapshot(sessionId)
           .then((snapshot) => {
@@ -224,9 +193,6 @@ export function useReview({
             if (!alive || store.getState().sessionId !== scan) return;
             const rows = apply(snapshot.candidates);
             if (!rows) return;
-            const back = rows.filter((c) => c.decision !== 'rejected' && isBroughtBack(c, pending)).map((c) => c.id);
-            if (back.length > 0) walkStore.getState().update(sessionId, (w) => ({ ...w, ask: [...new Set([...(w.ask ?? []), ...back])] }));
-            setUnfetched((all) => all.filter((d) => d !== pending));
             mergeSnapshotIntoCards(rows.filter((c) => !own.has(c.id)));
             const skippedNow = useCardsStore.getState().skipped;
             setServerGone((gone) => new Set([...gone, ...shown.filter((id) => !own.has(id) && skippedNow[id])]));
@@ -241,7 +207,7 @@ export function useReview({
       alive = false;
       stop();
     };
-  }, [sessionId, store, walkStore]);
+  }, [sessionId, store]);
 
   /** A discard of a cover's row shows as waiting until what the server chose instead is here, or the wait is over. */
   const settle = async (rows: readonly CandidateDto[], discarding: Promise<void>) => {
@@ -412,6 +378,7 @@ export function useReview({
     setCommitError(null);
     // Only what was listed at the tap is added: a row can arrive during the awaits below, and nobody has seen it.
     const listed = new Set([...list, ...rescued].map((c) => c.id));
+    const counted = [...committable(list, draft), ...picked(list, draft), ...rescued]; // the rows the button's number is
     // What the phone still owes the server goes first. A keep or a discard queued offline would be refused once the commit
     // closes the session, and a discarded row that was accepted on a scanner card would still be added.
     await flushProvisionalOutbox({ libraryId, onStale: () => void loadIntoCards(sessionId).catch(() => {}) }).catch(() => 0);
@@ -459,6 +426,17 @@ export function useReview({
     if (attempt.current?.signature !== signature) attempt.current = { signature, key: newIdempotencyKey() };
     try {
       const result = await commitDraft(sessionId, fresh, settled, attempt.current.key);
+      if (result.created === 0) {
+        // Nothing went in, so the scan is still open: it stays. A new key, or the server would repeat this answer.
+        attempt.current = null;
+        await loadIntoCards(sessionId).catch(() => {});
+        const still = new Set(committable(reviewable(Object.values(useCardsStore.getState().byId)), settled).map((c) => c.id));
+        setCommitError(chosen.every((c) => still.has(c.id)) ? 'Nothing was added, and your picks are still checked.' : 'Nothing was added.');
+        return;
+      }
+      // Fewer items than the button's rows ask for: a row is missing, or only copies of one. The session says which.
+      let leftOut = 0;
+      if (result.created < counted.reduce((n, c) => n + c.copies, 0)) await withinWait(rowsNotAdded(sessionId, counted).then((n) => (leftOut = n)));
       // The library list shows the new items by itself (#448): no pull-to-refresh.
       await invalidateLibraryItems(queryClient, libraryId);
       void syncLibrary(libraryId); // the offline "do I own this" copy learns the new items now, not at the next sync
@@ -470,7 +448,7 @@ export function useReview({
       setSkipped([]); // the session is closed: its skipped rows can no longer be put back
       store.getState().closeSession();
       setDraft(emptyDraft());
-      const message = `Added ${result.created} ${result.created === 1 ? 'item' : 'items'}`;
+      const message = addedLine(result.created, leftOut);
       celebrationKey.current += 1;
       setCelebration({ key: celebrationKey.current, message });
       setToast({

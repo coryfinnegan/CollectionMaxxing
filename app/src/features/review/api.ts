@@ -186,6 +186,20 @@ export async function commitDraft(
 }
 
 /**
+ * How many of these rows the commit made no item for: the commit's answer counts items, so only the session can say which rows
+ * went in. 0 when it cannot be asked: nothing is said that might not be so.
+ */
+export async function rowsNotAdded(sessionId: string, rows: readonly CandidateDto[]): Promise<number> {
+  try {
+    const { candidates } = await loadSessionSnapshot(sessionId);
+    const added = new Set(candidates.filter((c) => c.createdItemId).map((c) => c.id));
+    return rows.filter((c) => !added.has(c.id)).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * Undo after "Added N items": the server removes the items that commit made for good (not into Recently deleted), reopens the
  * session and sends its results back with every decision, edit and copy count as they were. Then they are loaded into the cards
  * store, so Review shows them again. One Idempotency-Key per toast: a retry after a lost answer gets the first answer back.

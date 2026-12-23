@@ -38,7 +38,7 @@ describe('review plan', () => {
     expect(committable(list, draft).map((c) => c.id)).toEqual(['a']);
   });
 
-  it('counts the engine preselection until the person picks another edition (#440)', () => {
+  it('counts an edition only once the person picks it, preselected or not', () => {
     const row = candidate({
       id: 'p',
       resolution: 'ambiguous',
@@ -46,8 +46,8 @@ describe('review plan', () => {
       alternatives: editions as never,
       coverPick: { releaseId: editions[0]!.id, reason: 'cover_match' },
     });
-    expect(selectedPick(emptyDraft(), row)).toBe(editions[0]);
-    expect(addCount([row], emptyDraft())).toBe(1);
+    expect(selectedPick(emptyDraft(), row)).toBeNull();
+    expect(addCount([row], emptyDraft())).toBe(0);
     const changed: Draft = { ...emptyDraft(), picks: { p: editions[1]!.id } };
     expect(selectedPick(changed, row)).toBe(editions[1]);
   });

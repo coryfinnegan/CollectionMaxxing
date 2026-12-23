@@ -199,7 +199,7 @@ test.describe('visual', () => {
       await expectShot(page, 'review-rows');
       await page.getByText('You own these · 1').evaluate((el) => el.scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior }));
       await expectShot(page, 'review-rows-tail');
-      // One tap moves the pick-one selection; Add N still counts the row.
+      // One tap chooses an edition, and only then does Add N count the row.
       await page.getByRole('radio', { name: 'Select Suddenly You (2001), Other' }).click();
       await expect(page.getByRole('radio', { name: 'Select Suddenly You (2001), Other' })).toBeChecked();
       await expect(page.getByRole('button', { name: 'Add 2 items' })).toBeVisible();
@@ -479,6 +479,7 @@ async function openDeleteToast(page: Page, open: (path: string) => Promise<void>
 
 async function openCommitToast(page: Page, open: (path: string) => Promise<void>) {
   await openSeededReview(page, open);
+  await page.getByRole('radio', { name: 'Select Suddenly You (2003), Other' }).click();
   await page.getByRole('button', { name: 'Add 2 items' }).click();
   await expect(page.getByText('Added 2 items')).toBeVisible();
   // The celebration dismisses itself; the toast below keeps the words and the Undo. Wait to see it first: its entrance can
@@ -525,18 +526,18 @@ async function openSeededReview(page: Page, open: (path: string) => Promise<void
   await expect(page.getByLabel('Cover of Dune', { exact: true })).toBeVisible();
   await expect(page.getByLabel('Cover of Super Mario 64', { exact: true })).toHaveCount(0);
   // The pick-one editions (#440): radio rows with authors and edition facts, catalog art on the
-  // 2001 edition and the captured crop standing in on the 2003, the engine preselection with its
-  // reason, the secondary paths as small chips, and Add N counting the selection.
+  // 2001 edition and the captured crop standing in on the 2003, the engine's suggestion with its
+  // reason (not chosen, so not counted), and the secondary paths as small chips.
   await expect(page.getByText('Lisa Kleypas · 2001 · Other')).toBeVisible();
   await expect(page.getByText('Lisa Kleypas · 2003 · Other')).toBeVisible();
   await expect(page.getByLabel('Cover of Suddenly You (2001), Other', { exact: true })).toBeVisible();
   await expect(page.getByLabel('Cover of Suddenly You (2003), Other', { exact: true })).toBeVisible();
   await expect(page.getByRole('radio', { name: 'Select Suddenly You (2001), Other' })).toBeVisible();
-  await expect(page.getByRole('radio', { name: 'Select Suddenly You (2003), Other' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: 'Select Suddenly You (2003), Other' })).not.toBeChecked();
   await expect(page.getByText('Cover match')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Keep Suddenly You as unverified' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Discard Suddenly You' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Add 2 items' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add 1 item' })).toBeVisible();
 }
 
 /**

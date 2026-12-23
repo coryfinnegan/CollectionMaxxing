@@ -1,7 +1,7 @@
 // What the owner has chosen on Review, and what that means for the commit. All pure.
 // Add to, Status, condition and per-line overrides ride along in the single commit request.
 import type { CandidateDto, ItemCondition, ItemStatus, ReleaseDto } from '@/api/generated/models';
-import { alternativesOf, canCommit, defaultChecked, groupOf, preselectedOf } from './grouping';
+import { alternativesOf, canCommit, defaultChecked, groupOf } from './grouping';
 
 export type ReviewStatus = Extract<ItemStatus, 'owned' | 'wishlist'>;
 
@@ -20,26 +20,27 @@ export type Draft = {
   addTo: string | null;
   status: ReviewStatus;
   overrides: Record<string, LineOverride>;
-  /** Rows the person's own decision brought back: nobody has looked at them, so they start unticked and are asked about. */
-  ask?: Record<string, true>;
 };
 
 export const emptyDraft = (): Draft => ({ checked: {}, picks: {}, addTo: null, status: 'owned', overrides: {} });
 
-/** Whether a row brought back by a decision still waits for its own answer. */
-export const isAsked = (draft: Draft, c: CandidateDto): boolean => !!draft.ask?.[c.id] && c.decision === 'undecided';
+/**
+ * Whether a row the server shows because the person rejected another card of the same cover (#940) still waits for its own answer:
+ * nobody has looked at it, so it starts unticked and is asked about.
+ */
+export const isAsked = (c: CandidateDto): boolean => !!c.replacesRejected && c.decision === 'undecided';
 
-export const isChecked = (draft: Draft, c: CandidateDto): boolean => draft.checked[c.id] ?? (!isAsked(draft, c) && defaultChecked(c, groupOf(c)));
+export const isChecked = (draft: Draft, c: CandidateDto): boolean => draft.checked[c.id] ?? (!isAsked(c) && defaultChecked(c, groupOf(c)));
 
 /**
- * The edition a pick-one row has selected: the person's staged tap first, the engine's
- * preselection next. A staged id the row no longer lists (a re-lookup swapped the
- * alternatives) selects nothing, and rows outside the pick group never select.
+ * The edition the person has chosen on a pick-one row, by a tap or their answer on its card. The server's preselection
+ * (`coverPick`) is only a suggestion: its card opens on it, and it is not chosen until the person says so. A staged id the
+ * row no longer lists (a re-lookup swapped the alternatives) selects nothing, and rows outside the pick group never select.
  */
 export const selectedPick = (draft: Draft, c: CandidateDto): ReleaseDto | null => {
   if (groupOf(c) !== 'pick') return null;
   const options = alternativesOf(c);
-  const id = draft.picks[c.id] ?? preselectedOf(c)?.releaseId ?? null;
+  const id = draft.picks[c.id];
   return options.find((r) => r.id === id) ?? null;
 };
 
@@ -54,6 +55,16 @@ export const committable = (list: readonly CandidateDto[], draft: Draft): Candid
 export const addCount = (list: readonly CandidateDto[], draft: Draft): number => committable(list, draft).length + picked(list, draft).length;
 
 export const addLabel = (count: number) => (count === 1 ? 'Add 1 item' : `Add ${count} items`);
+
+/** After Add. A title that was on the button and did not go in is said outright; fewer copies of one is not that. */
+export function addedLine(created: number, leftOut: number): string {
+  const added = `Added ${created} ${created === 1 ? 'item' : 'items'}`;
+  return leftOut === 0 ? added : `${added}. ${leftOut} ${leftOut === 1 ? 'title was' : 'titles were'} left out.`;
+}
+
+/** Above Add in the list while pick rows have no edition chosen: Add closes the scan without them. */
+export const unpickedLine = (n: number) =>
+  n === 1 ? '1 item still needs a pick. Add leaves it out.' : `${n} items still need a pick. Add leaves them out.`;
 
 /** Above Add while rows are still being looked up: Add closes the scan, so they cannot come along. */
 export const leftOutLine = (pending: number) =>

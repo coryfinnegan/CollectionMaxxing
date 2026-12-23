@@ -346,7 +346,7 @@ describe('what is fetched after a decision', () => {
 describe('a row the person’s own decision brought back', () => {
   /** A sure phone row the server is hiding behind its own card. */
   const behind = (title: string, n: number) => ({ ...sure(title, n), decision: 'rejected' as const, skipReason: 'server_did_not_see' as const });
-  const back = (id: string) => Object.assign(onServer(id), { decision: 'undecided', skipReason: null, changeSeq: ++session().seq });
+  const back = (id: string) => Object.assign(onServer(id), { decision: 'undecided', skipReason: null, replacesRejected: true, changeSeq: ++session().seq });
   const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
   const ticked = (title: string) => screen.getByLabelText(`Add ${title}`).props.accessibilityState.checked;
   /** A decision in the list view, on the one sure row, that leaves it as it is. */
@@ -419,5 +419,378 @@ describe('a row the person’s own decision brought back', () => {
 
     await screen.findByLabelText('Add Cube');
     expect(ticked('Cube')).toBe(true);
+  });
+});
+
+// The server marks such a row (#940), so it starts unticked however Review comes to it.
+describe('a row the server says replaces a rejected card', () => {
+  const replacement = (title: string, n: number) => ({ ...sure(title, n), replacesRejected: true });
+  const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+  const ticked = (title: string) => screen.getByLabelText(`Add ${title}`).props.accessibilityState.checked;
+  const showList = async (count: string) => {
+    await press(count);
+    await screen.findByLabelText('Add Brazil');
+  };
+
+  it('is a card to answer when the card was rejected before Review was opened', async () => {
+    seed([replacement('Brazil', 2)]);
+    await open();
+
+    await onCard(/Brazil/);
+  });
+
+  it('starts unticked in the list when the card was rejected before Review was opened, beside a sure row that stays ticked', async () => {
+    seed([sure('Alien', 1), replacement('Brazil', 2)]);
+    wide();
+    await open();
+
+    await showList('2 items ready. Show them');
+
+    expect(ticked('Brazil')).toBe(false);
+    expect(ticked('Alien')).toBe(true);
+    expect(screen.getByLabelText('Add 1 item')).toBeTruthy();
+  });
+
+  it('starts unticked when Review was closed before the fetch landed', async () => {
+    const [shown, phone] = [sure('Alien', 1), { ...sure('Brazil', 2), decision: 'rejected' as const }];
+    seed([shown, phone]);
+    wide();
+    const first = await open();
+    let answer: () => Promise<void> = async () => undefined;
+    onDecision(() => {
+      Object.assign(onServer(phone.id), { decision: 'undecided', replacesRejected: true, changeSeq: ++session().seq });
+      answer = holdNextFetch();
+    });
+    await press('1 item ready. Show it');
+    await press('Details for Alien');
+    await press('More copies');
+    await act(async () => void first.unmount());
+    await answer();
+    useCardsStore.getState().reset(); // the app was closed
+
+    await open();
+    await showList('2 items ready. Show them');
+
+    expect(ticked('Brazil')).toBe(false);
+  });
+
+  it('starts unticked when the fetch after the decision fails, and another cover’s row stays ticked', async () => {
+    const [shown, other] = [sure('Alien', 1), sure('Cube', 3)];
+    seed([shown, other]);
+    wide();
+    await open();
+    onDecision(() => server.use(http.get(SNAPSHOT, () => new HttpResponse(null, { status: 500 }), { once: true })));
+    await press('2 items ready. Show them');
+    await press('Details for Alien');
+    await press('More copies');
+
+    await act(async () => void useCardsStore.getState().merge([{ ...replacement('Brazil', 2), changeSeq: 300 }]));
+
+    expect(ticked('Brazil')).toBe(false);
+    expect(ticked('Cube')).toBe(true);
+  });
+
+  it('keeps the tick the person gives it, and Add takes it', async () => {
+    const phone = replacement('Brazil', 2);
+    seed([sure('Alien', 1), phone]);
+    wide();
+    await open();
+    await showList('2 items ready. Show them');
+
+    await press('Add Brazil');
+    await act(async () => void useCardsStore.getState().merge([{ ...onServer(phone.id), changeSeq: 300 }]));
+    expect(ticked('Brazil')).toBe(true);
+    await press('Add 2 items');
+
+    await waitFor(() => expect(session().status).not.toBe('open'));
+    expect(onServer(phone.id).decision).toBe('accepted');
+  });
+});
+
+// An edition the server preselected by comparing covers is a suggestion: it is added only once the person answers the row.
+describe('a pick row the server preselected an edition on', () => {
+  const editions = [release(11, 'Heat', { year: 1995 }), release(12, 'Heat', { year: 1996 })];
+  const preselected = () =>
+    candidate({
+      source: 'picture_text',
+      shotKind: 'single_cover',
+      resolution: 'ambiguous',
+      release: editions[0],
+      alternatives: editions as never,
+      coverPick: { releaseId: editions[1]!.id, reason: 'cover_match' },
+    });
+  const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+  const arrive = async (c: CandidateDto) => {
+    add(c);
+    await act(async () => void useCardsStore.getState().merge([{ ...onServer(c.id) }]));
+  };
+  const committed = () => waitFor(() => expect(session().status).not.toBe('open'));
+  const untouched = (c: CandidateDto) => {
+    expect(onServer(c.id).decision).toBe('undecided');
+    expect(onServer(c.id).release!.id).toBe(editions[0]!.id);
+  };
+
+  it('is offered and not added when it arrives after the end of the walk', async () => {
+    const late = preselected();
+    seed([row('Alien', 1)]);
+    await open();
+    await press('Add to collection: Alien');
+    await screen.findByLabelText('Add 1 item');
+
+    await arrive(late);
+
+    await screen.findByLabelText('1 more to check');
+    expect(screen.queryByLabelText('Add 2 items')).toBeNull();
+    await press('Add 1 item');
+    await committed();
+    untouched(late);
+  });
+
+  it('is not counted or shown as chosen in the list, also after Review is opened again, and Add leaves it out', async () => {
+    const pickRow = preselected();
+    seed([sure('Alien', 1), pickRow]);
+    wide();
+    const first = await open();
+    await screen.findByText('Pick one · 1');
+    await act(async () => void first.unmount());
+    useCardsStore.getState().reset();
+    await open();
+
+    await screen.findByText('Pick one · 1');
+    expect(screen.getByLabelText('Select Heat (1996), DVD, Cover match').props.accessibilityState.selected).toBe(false);
+    expect(screen.getByText('Cover match')).toBeTruthy();
+    await press('Add 1 item');
+    await committed();
+    untouched(pickRow);
+  });
+
+  it('is added with the preselected edition by one tap on it in the list', async () => {
+    const pickRow = preselected();
+    seed([pickRow]);
+    wide();
+    await open();
+
+    await press('Select Heat (1996), DVD, Cover match');
+    await press('Add 1 item');
+
+    await committed();
+    expect(onServer(pickRow.id).release!.id).toBe(editions[1]!.id);
+    expect(onServer(pickRow.id).decision).toBe('accepted');
+  });
+
+  it('is added with the preselected edition once its card is answered, also offline and after a restart', async () => {
+    const pickRow = preselected();
+    seed([pickRow]);
+    const first = await open();
+    server.use(http.patch(PATCH, () => HttpResponse.error(), { once: true }));
+    await press('Add to collection: Heat');
+    await act(async () => void first.unmount());
+    useCardsStore.getState().reset();
+    await open();
+
+    await press('Add 1 item');
+
+    await committed();
+    expect(onServer(pickRow.id).release!.id).toBe(editions[1]!.id);
+    expect(onServer(pickRow.id).decision).toBe('accepted');
+  });
+
+  it('keeps the scan open and offers the card when it is all the scan has', async () => {
+    seed([preselected()]);
+    await open();
+
+    await screen.findByLabelText('Add to collection: Heat');
+    expect(screen.queryByLabelText(/^Add \d+ items?$/)).toBeNull();
+    expect(session().status).toBe('open');
+  });
+
+  it('cannot be added from the list while nobody has chosen on it', async () => {
+    seed([preselected()]);
+    wide();
+    await open();
+
+    await screen.findByText('Pick one · 1');
+    expect(screen.getByLabelText('Add 0 items').props.accessibilityState.disabled).toBe(true);
+  });
+});
+
+// The phone's copy of the scan can be behind: a lost answer, a fetch that failed, another phone. What Review says after Add is true.
+describe('Add when the phone and the server may differ', () => {
+  const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+  const kept = (title: string, n: number) => ({ ...sure(title, n), decision: 'accepted' as const });
+  const junk = () => unfound('Junk', { shotKind: 'single_cover' });
+  const committed = () => waitFor(() => expect(session().status).not.toBe('open'));
+  const elsewhere = (id: string, change: Partial<CandidateDto>) => Object.assign(onServer(id), { ...change, changeSeq: ++session().seq });
+  const seedThree = () => {
+    seed([junk(), kept('Brazil', 2), barcode('Cube', 3)]);
+    wide();
+  };
+  const said = async (line: string) => expect((await screen.findAllByText(line)).length).toBeGreaterThan(0);
+
+  it('adds both rows after a discard queued offline', async () => {
+    seedThree();
+    await open();
+    server.use(http.patch(PATCH, () => HttpResponse.error(), { once: true }));
+    await press('Discard all 1 not found item');
+
+    await press('Add 2 items');
+
+    await committed();
+    expect(reviewMock.made.get(SESSION)).toHaveLength(2);
+  });
+
+  it('adds both rows when the fetch after a discard failed', async () => {
+    seedThree();
+    await open();
+    onDecision(() => server.use(http.get(SNAPSHOT, () => new HttpResponse(null, { status: 500 }))));
+    await press('Discard all 1 not found item');
+
+    await press('Add 2 items');
+
+    await committed();
+    expect(reviewMock.made.get(SESSION)).toHaveLength(2);
+  });
+
+  it('gets the first answer again when it was lost, for a cover row', async () => {
+    seed([kept('Brazil', 2)]);
+    wide();
+    await open();
+    reviewMock.loseNextCommitAnswer = true;
+    await press('Add 1 item');
+
+    await press('Add 1 item');
+
+    await said('Added 1 item');
+    expect(reviewMock.commits).toHaveLength(2);
+    expect(new Set(reviewMock.commits.map((c) => c.key)).size).toBe(1);
+    expect(reviewMock.made.get(SESSION)).toHaveLength(1);
+  });
+
+  it('leaves a rejection made on another phone standing, and says a row was left out', async () => {
+    const good = kept('Brazil', 2);
+    seed([good, barcode('Cube', 3)]);
+    wide();
+    await open();
+    elsewhere(good.id, { decision: 'rejected' });
+
+    await press('Add 2 items');
+
+    await said('Added 1 item. 1 title was left out.');
+    expect(onServer(good.id).decision).toBe('rejected');
+    expect(screen.getByTestId('commit-celebration').props.accessibilityLabel).toBe('Added 1 item. 1 title was left out. Dismiss.');
+  });
+
+  it('says nothing was left out when another phone lowered the copies', async () => {
+    const alien = { ...kept('Alien', 1), copies: 3 };
+    seed([alien]);
+    wide();
+    await open();
+    elsewhere(alien.id, { copies: 1 });
+
+    await press('Add 1 item');
+
+    await said('Added 1 item');
+    expect(screen.queryByText(/left out/)).toBeNull();
+  });
+
+  it('counts a row that left while Add was saving a pick', async () => {
+    const editions = [release(11, 'Heat', { year: 1995 }), release(12, 'Heat', { year: 1996 })];
+    const pickRow = candidate({ source: 'picture_text', shotKind: 'single_cover', resolution: 'ambiguous', release: editions[0], alternatives: editions as never });
+    const gone = kept('Brazil', 2);
+    seed([pickRow, gone]);
+    wide();
+    await open();
+    await press('Select Heat (1996), DVD');
+    onDecision(() => {
+      elsewhere(gone.id, { decision: 'rejected', skipReason: 'server_did_not_see' });
+      useCardsStore.getState().skip([{ ...onServer(gone.id) }]);
+    });
+
+    await press('Add 2 items');
+
+    await said('Added 1 item. 1 title was left out.');
+  });
+
+  /** The server's way with a key: the same key gets the first answer again, here "nothing" for the first one it sees. */
+  const nothingForTheFirstKey = (meanwhile: () => void = () => undefined) => {
+    let first: string | null = null;
+    server.use(
+      http.post('*/api/v1/scan-sessions/:id/commit', ({ request }) => {
+        const key = request.headers.get('Idempotency-Key');
+        if (first === null) {
+          first = key;
+          meanwhile();
+        }
+        return key === first ? HttpResponse.json({ created: 0, skipped: 1, itemIds: [] }) : undefined;
+      }),
+    );
+  };
+
+  it('keeps the scan when the server added nothing, and the next tap is a new request that adds it', async () => {
+    seed([kept('Brazil', 2)]);
+    wide();
+    await open();
+    nothingForTheFirstKey();
+
+    await press('Add 1 item');
+
+    expect(await screen.findByText('Nothing was added, and your picks are still checked.')).toBeTruthy();
+    expect(screen.queryByText('Added 0 items')).toBeNull();
+    expect(getTrayStore(MOCK_LIBRARY_ID).getState().sessionId).toBe(SESSION);
+    await press('Add 1 item');
+    await committed();
+    expect(reviewMock.made.get(SESSION)).toHaveLength(1);
+  });
+
+  it('shows the scan as it is now after nothing was added, and does not claim picks that are gone', async () => {
+    const good = kept('Brazil', 2);
+    seed([good]);
+    wide();
+    await open();
+    nothingForTheFirstKey(() => elsewhere(good.id, { decision: 'rejected' }));
+
+    await press('Add 1 item');
+
+    expect(await screen.findByText('Nothing was added.')).toBeTruthy();
+    expect(screen.queryByLabelText('Add Brazil')).toBeNull();
+    expect(screen.queryByText(/still checked/)).toBeNull();
+  });
+});
+
+describe('a pick row Add leaves out', () => {
+  const editions = [release(11, 'Heat', { year: 1995 }), release(12, 'Heat', { year: 1996 })];
+  const unanswered = () => candidate({ source: 'picture_text', shotKind: 'single_cover', resolution: 'ambiguous', release: editions[0], alternatives: editions as never });
+  const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+
+  it('is named above Add until an edition is chosen', async () => {
+    seed([sure('Cube', 3), unanswered()]);
+    wide();
+    await open();
+
+    expect(await screen.findByText('1 item still needs a pick. Add leaves it out.')).toBeTruthy();
+    await press('Select Heat (1996), DVD');
+    expect(screen.queryByText(/still needs? a pick/)).toBeNull();
+  });
+
+  it('counts them when there are several', async () => {
+    seed([sure('Cube', 3), unanswered(), unanswered()]);
+    wide();
+    await open();
+
+    expect(await screen.findByText('2 items still need a pick. Add leaves them out.')).toBeTruthy();
+  });
+});
+
+describe('a flagged row the person has already answered for', () => {
+  const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+
+  it('is ticked once it is accepted, whatever the flag says', async () => {
+    seed([sure('Alien', 1), { ...sure('Brazil', 2), replacesRejected: true, decision: 'accepted' }]);
+    wide();
+    await open();
+
+    await press('2 items ready. Show them');
+
+    expect((await screen.findByLabelText('Add Brazil')).props.accessibilityState.checked).toBe(true);
   });
 });

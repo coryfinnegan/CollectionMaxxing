@@ -22,6 +22,9 @@ internal static class CoverSettle
     /// <summary>The trace step that says a person decided something about the row, where its state alone would not (a take-back, one copy again).</summary>
     internal const string PersonStep = "cover_person";
 
+    /// <summary>The trace step of a row that came onto the screen after the person rejected a card of the same cover (#940).</summary>
+    internal const string ReplacementStep = "cover_replaces";
+
     /// <summary>The cards, the phone rows this call skipped, and whether a card may still be added by itself.</summary>
     internal sealed record Outcome(List<ScanCandidate> Cards, List<ScanCandidate> NewlySkipped, bool MayAdd);
 
@@ -50,10 +53,7 @@ internal static class CoverSettle
             .Where(c => c.SessionId == sessionId && c.Id == candidateId && c.Source != CandidateSource.Barcode)
             .Select(c => new { c.SnapId, c.IdempotencyKey })
             .FirstOrDefaultAsync(cancellationToken);
-        var snapId = row?.IdempotencyKey is { Length: > 37 } key && key.StartsWith("snap:", StringComparison.Ordinal)
-            && Guid.TryParseExact(key.AsSpan(5, 32), "N", out var made)
-                ? made
-                : row?.SnapId;
+        var snapId = MadeIn(row?.IdempotencyKey, row?.SnapId);
         if (snapId is null)
         {
             return null;
@@ -109,8 +109,83 @@ internal static class CoverSettle
         }
     }
 
+    /// <summary>
+    /// Which of <paramref name="candidates"/> are on screen because the person rejected a card of the same cover (#940): a row of a cover the
+    /// server has read that nobody has decided on, that was not on screen until after a rejection (<see cref="ReplacementStep"/>), while a
+    /// row the person rejected is still there.
+    /// </summary>
+    internal static async Task<HashSet<Guid>> ReplacementsAsync(
+        IAppDbContext db, IReadOnlyList<ScanCandidate> candidates, CancellationToken cancellationToken)
+    {
+        var open = candidates
+            .Where(c => IsCover(c.ShotKind) && c.Source != CandidateSource.Barcode && c.Decision != CandidateDecision.Rejected)
+            .Select(c => (Row: c, Shot: MadeIn(c.IdempotencyKey, c.SnapId)))
+            .Where(c => c.Shot is { } shot && HandOf(c.Row, shot) == CoverHand.Untouched && IsMarked(c.Row))
+            .ToList();
+        if (open.Count == 0)
+        {
+            return [];
+        }
+
+        var shots = open.Select(c => c.Shot!.Value).Distinct().ToList();
+        var read = await db.ScanSnaps.AsNoTracking()
+            .Where(s => shots.Contains(s.Id) && s.ServerReadAt != null)
+            .Select(s => new { s.Id, s.SessionId })
+            .ToListAsync(cancellationToken);
+        var sessions = read.Select(s => s.SessionId).Distinct().ToList();
+        var rejected = sessions.Count == 0
+            ? []
+            : await db.ScanCandidates.AsNoTracking()
+                .Where(c => sessions.Contains(c.SessionId) && c.Source != CandidateSource.Barcode && c.Decision == CandidateDecision.Rejected
+                    && c.ProvisionalId == null) // "Keep as unverified" retires a row without rejecting it
+                .ToListAsync(cancellationToken);
+        var replaced = read.Select(s => s.Id)
+            .Where(shot => rejected.Any(r => (r.SnapId == shot || MadeIn(r.IdempotencyKey, r.SnapId) == shot) && HandOf(r, shot) == CoverHand.Rejected))
+            .ToHashSet();
+        return [.. open.Where(c => replaced.Contains(c.Shot!.Value)).Select(c => c.Row.Id)];
+    }
+
+    /// <summary>The snap a row was made in, which its idempotency key names; else the snap it is on.</summary>
+    private static Guid? MadeIn(string? idempotencyKey, Guid? snapId) =>
+        idempotencyKey is { Length: > 37 } key && key.StartsWith("snap:", StringComparison.Ordinal)
+            && Guid.TryParseExact(key.AsSpan(5, 32), "N", out var made)
+                ? made
+                : snapId;
+
+    private static bool WasKeptAsUnverified(ScanCandidate row) => row.ProvisionalId is not null;
+
+    private static bool IsMarked(ScanCandidate row) => CandidateJson.ReadTrace(row.TraceJson).Steps.Any(step => step.Provider == ReplacementStep);
+
+    /// <summary>
+    /// A card the person has not had on screen (new, hidden by the rule, or still being looked up as they rejected) is marked, and is not
+    /// left accepted. One they could already see keeps what it had.
+    /// </summary>
+    private static void MarkReplacement(IAppDbContext db, ScanCandidate row)
+    {
+        if (row.Decision == CandidateDecision.Rejected)
+        {
+            return;
+        }
+
+        // What is stored says what the app could show before this change.
+        var entry = db.ScanCandidates.Entry(row);
+        var unseen = entry.State is EntityState.Added or EntityState.Detached
+            || entry.Property(c => c.Decision).OriginalValue == CandidateDecision.Rejected
+            || entry.Property(c => c.Resolution).OriginalValue == CandidateResolution.Pending;
+        if (unseen && !IsMarked(row))
+        {
+            var trace = CandidateJson.ReadTrace(row.TraceJson);
+            row.TraceJson = CandidateJson.Serialize(trace with { Steps = [.. trace.Steps, new TraceStep(ReplacementStep, "shown", 0)] });
+        }
+
+        if (IsMarked(row))
+        {
+            LeaveUnticked(row);
+        }
+    }
+
     /// <summary>A default accept becomes undecided, and is marked so: an undecided match would otherwise read as one the person took back.</summary>
-    private static void LeaveUnticked(ScanCandidate row)
+    internal static void LeaveUnticked(ScanCandidate row)
     {
         var trace = CandidateJson.ReadTrace(row.TraceJson);
         if (row.Decision == CandidateDecision.Accepted && trace.AutoDecision == CandidateDecision.Accepted)
@@ -154,6 +229,17 @@ internal static class CoverSettle
                 if (!read[i].Server)
                 {
                     skipped.Add(row);
+                }
+            }
+        }
+
+        if (rows.Where((row, i) => read[i].Hand == CoverHand.Rejected && !WasKeptAsUnverified(row)).Any())
+        {
+            for (var i = 0; i < rows.Count; i++)
+            {
+                if (verdict.Shown[i] && read[i].Hand == CoverHand.Untouched)
+                {
+                    MarkReplacement(db, rows[i]);
                 }
             }
         }
