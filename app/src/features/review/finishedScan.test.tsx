@@ -840,6 +840,7 @@ describe('a scan the server no longer has', () => {
     await act(async () => hook.result.current.choose('discard'));
     await pause();
 
+    expect(onLeave).toHaveBeenCalledTimes(1);
     expect(tray().sessionId).toBeNull();
   });
 

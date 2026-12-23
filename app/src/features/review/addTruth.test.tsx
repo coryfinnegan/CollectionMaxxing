@@ -267,6 +267,24 @@ describe('an Undo whose answer is lost', () => {
   });
 });
 
+describe('the rows of an added scan', () => {
+  it('leave the cards, and stay away when an answer that names no scan brings one back', async () => {
+    const alien = row('Alien', 1);
+    seed([alien]);
+    const commit = holdNext('post', COMMIT);
+    await open();
+    await press('Add 1 item');
+    const late = row('Heat', 2);
+    await act(async () => void useCardsStore.getState().merge([late]));
+    await commit.release();
+    await said('Added 1 item');
+
+    await act(async () => void useCardsStore.getState().merge([{ ...alien, changeSeq: 999 }]));
+
+    expect(Object.keys(useCardsStore.getState().byId)).toEqual([]);
+  });
+});
+
 describe('a code the server takes just before Add', () => {
   /** Alien is on the tray and in the scan; a second code reaches the server while Add is on its way. */
   const addWithLateCode = async ({ shown = true } = {}) => {
