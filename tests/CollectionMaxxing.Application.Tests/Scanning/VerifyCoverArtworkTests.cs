@@ -403,6 +403,27 @@ public class VerifyCoverArtworkTests(PostgresFixture db) : DatabaseTest(db)
     }
 
     [Fact]
+    public async Task A_comparison_library_that_cannot_load_answers_unavailable_and_records_no_miss()
+    {
+        var seeded = await SeedAsync();
+        var covers = new StubCovers(new Dictionary<string, byte[]>
+        {
+            ["https://covers.test/2003.jpg"] = [0x03],
+            ["https://covers.test/2001.jpg"] = [0x01],
+        });
+        var verifier = new StubVerifier((_, _) => throw new TypeInitializationException("OpenCvSharp", new DllNotFoundException("libfreetype.so.6")));
+        var acting = seeded.Library.ActingAs(LibraryRole.Viewer);
+        await using var context = Db.CreateContext(acting);
+
+        var result = await Handler(context, acting, covers, verifier).HandleAsync(
+            new VerifyCoverArtwork.Command(seeded.SessionId, seeded.CandidateId, JpegFixtures.Plain(), null), default);
+
+        result.Error!.Code.ShouldBe("scan.cover_unavailable");
+        using var trace = await TraceOfAsync(Db, acting, seeded.CandidateId);
+        trace.RootElement.TryGetProperty("coverScores", out _).ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task Unreachable_covers_leave_the_row_for_later()
     {
         var seeded = await SeedAsync();
