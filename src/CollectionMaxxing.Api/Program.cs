@@ -18,7 +18,16 @@ using CollectionMaxxing.Api.Web;
 using CollectionMaxxing.Infrastructure;
 using CollectionMaxxing.Infrastructure.Audit;
 using CollectionMaxxing.Infrastructure.Jobs;
+using CollectionMaxxing.Infrastructure.Scanning;
 using CollectionMaxxing.Infrastructure.Trash;
+
+// `--self-check-covers` compares two generated pictures and exits 0 or 1, before configuration or the database. The
+// release workflow runs it inside the built image (#957).
+if (await CoverSelfCheck.TryRunAsync(args, Console.Out) is { } exitCode)
+{
+    Environment.ExitCode = exitCode;
+    return;
+}
 
 var builder = WebApplication.CreateBuilder(args);
 

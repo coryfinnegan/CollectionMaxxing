@@ -26,6 +26,7 @@ jobs:
     outputs:
       backend: ${{ steps.areas.outputs.backend }}
       app: ${{ steps.areas.outputs.app }}
+      image: ${{ steps.areas.outputs.image }}
     steps:
       # The pull request ref is a merge commit: HEAD^1 is the tip of the base branch, so a depth of 2 reaches it.
       - uses: actions/checkout@v7
@@ -216,6 +217,21 @@ jobs:
       - name: Security scan tooling tests
         run: pwsh -NoProfile -File scripts/security/Run-Tests.ps1
 
+  # The API image compares covers with a native library it must be able to load, and the test runners above have system
+  # libraries the image lacks (#957). So a pull request that can break that builds the image (without the web app) and
+  # has it compare two generated pictures, as release.yml does before attesting. Nothing is pushed.
+  backend-image:
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.image != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the API image
+        run: docker build -f deploy/docker/Dockerfile.api -t collectionmaxxing-api:pr .
+      - name: Covers can be compared in the image
+        run: docker run --rm --network none collectionmaxxing-api:pr --self-check-covers
+
   # Aggregator restoring the `backend` required-check context (ruleset "Require CI on main" requires backend/app/e2e).
   # Passes only when every backend leg succeeded. `if: always()` keeps this job (and its context) present even when a
   # leg fails, is skipped, or is cancelled, and the step fails closed on any non-success result so skips/cancels can
@@ -227,14 +243,20 @@ jobs:
   backend:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, backend-test, backend-format, backend-tooling]
+    needs: [changes, backend-test, backend-format, backend-tooling, backend-image]
     if: always()
     steps:
       - name: Verify all backend legs succeeded
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           BACKEND_CHANGED: ${{ needs.changes.outputs.backend }}
+          IMAGE_RESULT: ${{ needs.backend-image.result }}
         run: |
+          # Skipped is fine (not a pull request, or nothing that can break the image); a failed or cancelled check is not.
+          case "$IMAGE_RESULT" in
+            success | skipped) ;;
+            *) echo "backend-image: $IMAGE_RESULT"; exit 1 ;;
+          esac
           if [ "$CHANGES_RESULT" = success ] && [ "$BACKEND_CHANGED" = false ]; then
             echo "no backend files changed: the backend legs were skipped, so there is nothing to verify"
             exit 0

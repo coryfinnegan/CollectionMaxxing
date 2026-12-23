@@ -78,17 +78,20 @@ public static class VerifyCoverArtwork
             }
 
             var started = Stopwatch.GetTimestamp();
-            var attempts = await CompareAllAsync(command.Quad, cleaned.Value.Bytes, alternatives, cancellationToken);
+            var releases = OnePerRelease(alternatives);
+            var attempts = await CompareAllAsync(command.Quad, cleaned.Value.Bytes, releases, cancellationToken);
             var compared = attempts.Where(a => a.Comparison is not null).ToList();
             if (compared.Count == 0)
             {
                 // Nothing had a cover at all, or everything that did failed transiently: only the second is worth retrying.
-                return attempts.All(a => a.Failure == CoverVerification.NoCover) ? CoverVerifyErrors.NoCovers : CoverVerifyErrors.Unavailable;
+                return attempts.All(a => a.Failure is CoverVerification.NoCover or CoverVerification.CoverTooSmall)
+                    ? CoverVerifyErrors.NoCovers
+                    : CoverVerifyErrors.Unavailable;
             }
 
             var options = scoring.CurrentValue.CoverVerify;
             var (ranked, preselected) = CoverVerification.Rank(
-                compared.Select(c => (c.Alternative.ReleaseId, c.Alternative.Score, c.Comparison!.Inliers)).ToList(), options);
+                compared.Select(c => (c.Alternative.ReleaseId, c.Alternative.Score, c.Comparison!.Inliers)).ToList(), releases.Count, options);
             var elapsed = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 
             await using (await sessionLock.AcquireAsync(session.Id, cancellationToken))
@@ -152,18 +155,28 @@ public static class VerifyCoverArtwork
             return trace.NeedsArt || artCompared || alreadyCompared ? null : CoverVerifyErrors.NotNeeded;
         }
 
+        /// <summary>
+        /// The releases the list names, each once: two entries can name the same one (a provider result pointed at a
+        /// release the catalogue already holds, #514). The entry that names a cover address stands for the release.
+        /// </summary>
+        private static List<StoredAlternative> OnePerRelease(IReadOnlyList<StoredAlternative> alternatives) =>
+            alternatives
+                .GroupBy(a => a.ReleaseId)
+                .Select(same => (same.FirstOrDefault(a => IsAbsoluteHttp(a.CoverUrl)) ?? same.First()) with { Score = same.Max(a => a.Score) })
+                .ToList();
+
         private sealed record Attempt(StoredAlternative Alternative, CoverComparison? Comparison, string? Failure);
 
         /// <summary>Where an alternative's cover comes from: a provider download, a stored blob, or nowhere.</summary>
         private sealed record CoverSource(string? FetchUrl, string? BlobPath, string? Missing);
 
         private async Task<List<Attempt>> CompareAllAsync(
-            CoverQuad? quad, byte[] capture, IReadOnlyList<StoredAlternative> alternatives, CancellationToken cancellationToken)
+            CoverQuad? quad, byte[] capture, List<StoredAlternative> releases, CancellationToken cancellationToken)
         {
             // The sources resolve one at a time: they touch the database, which answers one caller at a time. Only the
             // downloads, reads and comparisons below run side by side.
-            var sources = new List<(StoredAlternative Alternative, CoverSource Source)>(alternatives.Count);
-            foreach (var alternative in alternatives)
+            var sources = new List<(StoredAlternative Alternative, CoverSource Source)>(releases.Count);
+            foreach (var alternative in releases)
             {
                 sources.Add((alternative, await ResolveSourceAsync(alternative, cancellationToken)));
             }
@@ -202,7 +215,9 @@ public static class VerifyCoverArtwork
             try
             {
                 var comparison = await verifier.CompareAsync(capture, bytes, quad, cancellationToken);
-                return new Attempt(alternative, comparison, null);
+                return comparison.CoverTooSmall
+                    ? new Attempt(alternative, null, CoverVerification.CoverTooSmall)
+                    : new Attempt(alternative, comparison, null);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -262,13 +277,13 @@ public static class VerifyCoverArtwork
             var scores = ranked.ToDictionary(r => r.ReleaseId);
 
             // Compared covers best first, then whatever could not be compared in its old order; every entry keeps its
-            // text score, and every alternative gets a score row so a wrong pick can be diagnosed later.
-            var reordered = ranked.Select(r => alternatives.First(a => a.ReleaseId == r.ReleaseId))
+            // text score, and every release gets one score row so a wrong pick can be diagnosed later.
+            var reordered = ranked.SelectMany(r => alternatives.Where(a => a.ReleaseId == r.ReleaseId))
                 .Concat(alternatives.Where(a => !scores.ContainsKey(a.ReleaseId)))
                 .ToList();
             candidate.AlternativesJson = CandidateJson.Serialize(reordered);
 
-            var coverScores = reordered.Select(a =>
+            var coverScores = reordered.DistinctBy(a => a.ReleaseId).Select(a =>
                 scores.TryGetValue(a.ReleaseId, out var r)
                     ? new CoverScore(a.ReleaseId, r.Inliers, r.Visual, r.Combined, null)
                     : new CoverScore(a.ReleaseId, null, null, null, failures.GetValueOrDefault(a.ReleaseId, CoverVerification.NoCover))).ToList();

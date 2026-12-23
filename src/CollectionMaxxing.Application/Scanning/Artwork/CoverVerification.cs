@@ -76,7 +76,11 @@ public sealed record CoverQuad(CoverPoint TopLeft, CoverPoint TopRight, CoverPoi
 }
 
 /// <summary>What one capture-to-cover comparison found: the RANSAC inlier count, the keypoints behind it, and how long it took.</summary>
-public sealed record CoverComparison(int Inliers, int CaptureKeypoints, int CoverKeypoints, long Ms);
+public sealed record CoverComparison(int Inliers, int CaptureKeypoints, int CoverKeypoints, long Ms)
+{
+    /// <summary>The cover is narrower than <see cref="CoverVerification.MinCoverWidth"/>, so nothing was compared.</summary>
+    public bool CoverTooSmall { get; init; }
+}
 
 /// <summary>
 /// Compares a cover capture against one candidate cover image. Implemented by Infrastructure over OpenCvSharp (SIFT +
@@ -129,6 +133,16 @@ public static class CoverVerification
     /// <summary>Why an alternative went uncompared: it has no cover to compare. Stable string: it is recorded in the trace.</summary>
     public const string NoCover = "no-cover";
 
+    /// <summary>Why an alternative went uncompared: its cover is too small to score fairly. Stable string: it is recorded in the trace.</summary>
+    public const string CoverTooSmall = "cover-too-small";
+
+    /// <summary>
+    /// The narrowest cover, in decoded pixels, that is compared. The inlier thresholds are absolute counts and a small
+    /// picture has fewer features to count: the same art scored 227 inliers 600 px wide, 195 at 300, 96 at 200 and 57 at
+    /// 128, so below this a right edition can score like a wrong one.
+    /// </summary>
+    public const int MinCoverWidth = 300;
+
     private const int Decimals = 9;
 
     /// <summary>One compared cover, best first. Ties keep their input order.</summary>
@@ -167,10 +181,11 @@ public static class CoverVerification
     /// <summary>
     /// Ranks the compared covers best first and decides the preselect: the top cover is picked when it is a clear visual
     /// match and leads the runner-up (none counts as unlimited) by at least <see cref="CoverVerifyOptions.PreselectMargin"/>.
-    /// A relative best that matches nothing is never picked.
+    /// A relative best that matches nothing is never picked. Nor is anything while one of the
+    /// <paramref name="alternatives"/> went uncompared: that one could be the right edition.
     /// </summary>
     public static (IReadOnlyList<RankedCover> Ranked, Guid? Preselected) Rank(
-        IReadOnlyList<(Guid ReleaseId, double TextScore, int Inliers)> compared, CoverVerifyOptions options)
+        IReadOnlyList<(Guid ReleaseId, double TextScore, int Inliers)> compared, int alternatives, CoverVerifyOptions options)
     {
         ArgumentNullException.ThrowIfNull(compared);
         ArgumentNullException.ThrowIfNull(options);
@@ -185,7 +200,7 @@ public static class CoverVerification
             .ToList();
 
         Guid? preselected = null;
-        if (ranked.Count > 0 && ranked[0].Visual >= 1.0)
+        if (ranked.Count > 0 && ranked.Count == alternatives && ranked[0].Visual >= 1.0)
         {
             var lead = ranked.Count > 1
                 ? Math.Round(ranked[0].Combined - ranked[1].Combined, Decimals)

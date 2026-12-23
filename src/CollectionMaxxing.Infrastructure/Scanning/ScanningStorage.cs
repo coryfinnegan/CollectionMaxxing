@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace CollectionMaxxing.Infrastructure.Scanning;
@@ -22,6 +23,8 @@ public static class ScanningStorage
         services.AddScoped<ISessionLock, PostgresSessionLock>();
         services.AddScoped<IProductLookup, UpcProductLookup>();
         services.TryAddSingleton<ICoverVerifier, SiftCoverVerifier>();
+        services.AddHostedService(provider => new CoverComparisonStartupCheck(
+            CoverComparisonStartupCheck.LoadNativeLibrary, provider.GetRequiredService<ILogger<CoverComparisonStartupCheck>>()));
 
         // Uploaded photos live in the cover folder. Deleting uses IAccountFiles (registered by AddAccountPurge, over the same folder).
         services.TryAddSingleton<IPhotoStore>(provider => new FilePhotoStore(

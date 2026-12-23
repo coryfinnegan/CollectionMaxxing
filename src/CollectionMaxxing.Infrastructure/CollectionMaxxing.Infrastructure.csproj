@@ -19,7 +19,7 @@
     <!-- Cover verification (#438 stage 2): SIFT matching. Both runtimes so Windows dev and Linux containers/CI each load their native library. -->
     <PackageReference Include="OpenCvSharp4" />
     <PackageReference Include="OpenCvSharp4.runtime.win" />
-    <PackageReference Include="OpenCvSharp4.official.runtime.linux-x64" />
+    <PackageReference Include="OpenCvSharp4.official.runtime.linux-x64.slim" />
   </ItemGroup>
 
   <!-- Shelf reader (ADR-033): makes the upright JPEG still from a HEIC or JPEG photo. -->

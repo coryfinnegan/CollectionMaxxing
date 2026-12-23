@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Says which halves of the gate a change can affect: reads the changed paths (one per line, repository-relative, as
-# `git diff --name-only` prints them) on stdin and prints two lines, `backend=true|false` and `app=true|false`.
+# `git diff --name-only` prints them) on stdin and prints three lines, `backend=true|false`, `app=true|false` and
+# `image=true|false`.
 # `false` means no file in the change can break that half, so its checks may be skipped; `true` means run them.
 #
 # Both start `true` and only an unambiguous change lowers one:
@@ -10,6 +11,10 @@
 # Anything else (contracts/, docs/, .github/, .agents/, .claude/, scripts/, a file in the repository root, a change
 # that spans both halves) and no paths at all leave both `true`, so a path this script has not heard of can only cost
 # time, never skip a check.
+#
+# `image` is narrower: whether the API image could stop comparing covers (#957), so a pull request builds it and runs its
+# self-check only for the Dockerfile, the packages, the build and SDK settings, the project files and the cover comparison code. No paths, and a path
+# git had to quote, leave it `true`.
 #
 # Used by the `changes` job of .github/workflows/ci.yml; tested by deploy/tests/changed-areas.test.sh.
 #
@@ -21,6 +26,7 @@ app=true
 seen=0
 all_app=1
 all_server=1
+image=false
 
 while IFS= read -r path || [[ -n "$path" ]]; do
   path="${path%$'\r'}"
@@ -32,6 +38,13 @@ while IFS= read -r path || [[ -n "$path" ]]; do
     *) all_app=0 ;;
   esac
   case "$path" in
+    deploy/docker/* | Directory.Packages.props | Directory.Build.props | global.json | */packages.lock.json | src/*.csproj | \
+      src/CollectionMaxxing.Infrastructure/Scanning/*Cover* | src/CollectionMaxxing.Application/Scanning/Artwork/Cover* | \
+      src/CollectionMaxxing.Domain/Catalog/Matching/ScoringProfiles.cs | src/CollectionMaxxing.Api/Program.cs | \"*)
+      image=true
+      ;;
+  esac
+  case "$path" in
     src/* | tests/* | deploy/* | evals/*) ;;
     *) all_server=0 ;;
   esac
@@ -40,7 +53,10 @@ done
 if ((seen)); then
   ((all_app)) && backend=false
   ((all_server)) && app=false
+else
+  image=true
 fi
 
 echo "backend=$backend"
 echo "app=$app"
+echo "image=$image"

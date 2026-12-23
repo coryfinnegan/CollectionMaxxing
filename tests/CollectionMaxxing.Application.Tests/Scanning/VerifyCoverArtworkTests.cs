@@ -50,6 +50,14 @@ public class VerifyCoverArtworkTests(PostgresFixture db) : DatabaseTest(db)
         }
     }
 
+    private sealed class SizeAwareVerifier(byte tooSmall) : ICoverVerifier
+    {
+        public Task<CoverComparison> CompareAsync(ReadOnlyMemory<byte> capture, ReadOnlyMemory<byte> cover, CoverQuad? quad, CancellationToken ct) =>
+            Task.FromResult(cover.Span[0] == tooSmall
+                ? new CoverComparison(0, 0, 0, 1) { CoverTooSmall = true }
+                : new CoverComparison(150, 200, 150, 12));
+    }
+
     private sealed class StubCoverStore(Dictionary<string, byte[]> blobs) : ICoverStore
     {
         public Task<Stream?> OpenReadAsync(string blobPath, CancellationToken cancellationToken) =>
@@ -82,6 +90,17 @@ public class VerifyCoverArtworkTests(PostgresFixture db) : DatabaseTest(db)
         ]
         """;
 
+    /// <summary>An alternatives list naming the releases in the order given; the same one may appear more than once.</summary>
+    private static string Listed(Guid[] releases, (int Release, string? Cover)[] listed) =>
+        "[" + string.Join(',', listed.Select(entry =>
+            $$"""{"releaseId":"{{releases[entry.Release]}}","title":"Suddenly You","format":"other","year":2003,"score":0.78125,"creators":["Lisa Kleypas"],"coverUrl":{{Cover(entry.Cover)}},"alreadyOwnedCount":0}""")) + "]";
+
+    private static string OnlyTheFirst(string alternativesJson)
+    {
+        using var parsed = JsonDocument.Parse(alternativesJson);
+        return $"[{parsed.RootElement[0].GetRawText()}]";
+    }
+
     private static string Cover(string? url) => url is null ? "null" : $"\"{url}\"";
 
     private async Task<Seeded> SeedAsync(
@@ -90,7 +109,9 @@ public class VerifyCoverArtworkTests(PostgresFixture db) : DatabaseTest(db)
         CandidateResolution resolution = CandidateResolution.Ambiguous,
         CandidateDecision decision = CandidateDecision.Undecided,
         bool needsArt = true,
-        bool artCompared = false)
+        bool artCompared = false,
+        bool single = false,
+        (int Release, string? Cover)[]? listed = null)
     {
         var library = await TestData.CreateLibraryAsync(Db);
         var sessionId = Guid.CreateVersion7();
@@ -122,7 +143,11 @@ public class VerifyCoverArtworkTests(PostgresFixture db) : DatabaseTest(db)
             Resolution = resolution,
             Tier = ScanTier.T2,
             Score = 0.78125,
-            AlternativesJson = AlternativesJson(firstId, secondId, firstCover, secondCover),
+            AlternativesJson = listed is not null
+                ? Listed([firstId, secondId, Guid.CreateVersion7()], listed)
+                : single
+                ? OnlyTheFirst(AlternativesJson(firstId, secondId, firstCover, secondCover))
+                : AlternativesJson(firstId, secondId, firstCover, secondCover),
             TraceJson = $$"""{"steps":{{steps}},"ownedAt":[],"needsArt":{{(flag ? "true" : "false")}} }""",
             Decision = decision,
             CreatedAt = Now,
@@ -369,11 +394,22 @@ public class VerifyCoverArtworkTests(PostgresFixture db) : DatabaseTest(db)
                 CreatedAt = Now,
             });
             seed.Assets.Add(new Asset { Id = assetId, Kind = AssetKind.Cover, BlobPath = "ab/2001.png", ContentType = "image/png" });
+            var otherAssetId = Guid.CreateVersion7();
+            seed.Releases.Add(new Release
+            {
+                Id = seeded.FirstId,
+                WorkId = workId,
+                Format = ReleaseFormat.Paperback,
+                Source = ReleaseSource.User,
+                CoverAssetId = otherAssetId,
+                CreatedAt = Now,
+            });
+            seed.Assets.Add(new Asset { Id = otherAssetId, Kind = AssetKind.Cover, BlobPath = "ab/2003.png", ContentType = "image/png" });
             await seed.SaveChangesAsync();
         }
 
         var covers = new StubCovers(new Dictionary<string, byte[]>());
-        var store = new StubCoverStore(new Dictionary<string, byte[]> { ["ab/2001.png"] = [0x01] });
+        var store = new StubCoverStore(new Dictionary<string, byte[]> { ["ab/2001.png"] = [0x01], ["ab/2003.png"] = [0x03] });
         var verifier = new StubVerifier((_, cover) => cover[0] == 0x01 ? 150 : 4);
         var acting = seeded.Library.ActingAs(LibraryRole.Viewer);
         await using var context = Db.CreateContext(acting);
@@ -400,6 +436,177 @@ public class VerifyCoverArtworkTests(PostgresFixture db) : DatabaseTest(db)
 
         result.IsSuccess.ShouldBeFalse();
         result.Error!.Code.ShouldBe("scan.cover_no_covers");
+    }
+
+    [Fact]
+    public async Task A_comparison_library_that_cannot_load_answers_unavailable_and_records_no_miss()
+    {
+        var seeded = await SeedAsync();
+        var covers = new StubCovers(new Dictionary<string, byte[]>
+        {
+            ["https://covers.test/2003.jpg"] = [0x03],
+            ["https://covers.test/2001.jpg"] = [0x01],
+        });
+        var verifier = new StubVerifier((_, _) => throw new TypeInitializationException("OpenCvSharp", new DllNotFoundException("libfreetype.so.6")));
+        var acting = seeded.Library.ActingAs(LibraryRole.Viewer);
+        await using var context = Db.CreateContext(acting);
+
+        var result = await Handler(context, acting, covers, verifier).HandleAsync(
+            new VerifyCoverArtwork.Command(seeded.SessionId, seeded.CandidateId, JpegFixtures.Plain(), null), default);
+
+        result.Error!.Code.ShouldBe("scan.cover_unavailable");
+        using var trace = await TraceOfAsync(Db, acting, seeded.CandidateId);
+        trace.RootElement.TryGetProperty("coverScores", out _).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(null, "https://covers.test/2001.jpg", "no-cover")] // the first listed has no cover
+    [InlineData("https://covers.test/gone.jpg", "https://covers.test/2001.jpg", "fetch-failed")] // its download fails
+    [InlineData("https://covers.test/2001.jpg", null, "no-cover")] // the runner-up has no cover
+    public async Task A_strong_cover_is_scored_but_not_picked_while_another_alternative_went_uncompared(
+        string? firstCover, string? secondCover, string failure)
+    {
+        var seeded = await SeedAsync(firstCover, secondCover);
+        var covers = new StubCovers(new Dictionary<string, byte[]> { ["https://covers.test/2001.jpg"] = [0x01] });
+        var acting = seeded.Library.ActingAs(LibraryRole.Viewer);
+        await using var context = Db.CreateContext(acting);
+
+        var result = await Handler(context, acting, covers, new StubVerifier((_, _) => 150)).HandleAsync(
+            new VerifyCoverArtwork.Command(seeded.SessionId, seeded.CandidateId, JpegFixtures.Plain(), null), default);
+
+        result.IsSuccess.ShouldBeTrue();
+        result.Value.CoverPick.ShouldBeNull();
+        using var trace = await TraceOfAsync(Db, acting, seeded.CandidateId);
+        var scores = trace.RootElement.GetProperty("coverScores").EnumerateArray().ToList();
+        scores.Count.ShouldBe(2);
+        scores[0].GetProperty("inliers").GetInt32().ShouldBe(150);
+        scores[1].GetProperty("failure").GetString().ShouldBe(failure);
+        var last = await LastStepOfAsync(Db, acting, seeded.CandidateId);
+        last.GetProperty("outcome").GetString().ShouldBe("ranked");
+    }
+
+    [Fact]
+    public async Task A_single_alternative_with_a_strong_cover_is_picked()
+    {
+        var seeded = await SeedAsync(single: true);
+        var covers = new StubCovers(new Dictionary<string, byte[]> { ["https://covers.test/2003.jpg"] = [0x03] });
+        var acting = seeded.Library.ActingAs(LibraryRole.Viewer);
+        await using var context = Db.CreateContext(acting);
+
+        var result = await Handler(context, acting, covers, new StubVerifier((_, _) => 150)).HandleAsync(
+            new VerifyCoverArtwork.Command(seeded.SessionId, seeded.CandidateId, JpegFixtures.Plain(), null), default);
+
+        result.Value.CoverPick!.ReleaseId.ShouldBe(seeded.FirstId);
+    }
+
+    [Fact]
+    public async Task A_cover_too_small_to_compare_blocks_the_pick()
+    {
+        var seeded = await SeedAsync();
+        var covers = new StubCovers(new Dictionary<string, byte[]>
+        {
+            ["https://covers.test/2003.jpg"] = [0x03],
+            ["https://covers.test/2001.jpg"] = [0x01],
+        });
+        var acting = seeded.Library.ActingAs(LibraryRole.Viewer);
+        await using var context = Db.CreateContext(acting);
+
+        var result = await Handler(context, acting, covers, new SizeAwareVerifier(tooSmall: 0x03)).HandleAsync(
+            new VerifyCoverArtwork.Command(seeded.SessionId, seeded.CandidateId, JpegFixtures.Plain(), null), default);
+
+        result.Value.CoverPick.ShouldBeNull();
+        using var trace = await TraceOfAsync(Db, acting, seeded.CandidateId);
+        var scores = trace.RootElement.GetProperty("coverScores").EnumerateArray().ToList();
+        scores[1].GetProperty("failure").GetString().ShouldBe("cover-too-small");
+    }
+
+    [Fact]
+    public async Task Covers_that_are_all_too_small_read_as_having_none_to_compare()
+    {
+        var seeded = await SeedAsync(single: true);
+        var covers = new StubCovers(new Dictionary<string, byte[]> { ["https://covers.test/2003.jpg"] = [0x03] });
+        var acting = seeded.Library.ActingAs(LibraryRole.Viewer);
+        await using var context = Db.CreateContext(acting);
+
+        var result = await Handler(context, acting, covers, new SizeAwareVerifier(tooSmall: 0x03)).HandleAsync(
+            new VerifyCoverArtwork.Command(seeded.SessionId, seeded.CandidateId, JpegFixtures.Plain(), null), default);
+
+        result.Error!.Code.ShouldBe("scan.cover_no_covers");
+    }
+
+    private const string FirstUrl = "https://covers.test/2003.jpg";
+    private const string SecondUrl = "https://covers.test/2001.jpg";
+
+    private async Task<(Result<CandidateDto> Result, StubCovers Covers, Seeded Seeded, CurrentUser Acting)> VerifyListedAsync(
+        (int Release, string? Cover)[] listed, Func<byte[], int> inliers)
+    {
+        var seeded = await SeedAsync(listed: listed);
+        var covers = new StubCovers(new Dictionary<string, byte[]> { [FirstUrl] = [0x03], [SecondUrl] = [0x01] });
+        var acting = seeded.Library.ActingAs(LibraryRole.Viewer);
+        await using var context = Db.CreateContext(acting);
+        var result = await Handler(context, acting, covers, new StubVerifier((_, cover) => inliers(cover))).HandleAsync(
+            new VerifyCoverArtwork.Command(seeded.SessionId, seeded.CandidateId, JpegFixtures.Plain(), null), default);
+        return (result, covers, seeded, acting);
+    }
+
+    [Fact]
+    public async Task A_release_listed_twice_is_compared_once_and_counts_as_a_single_alternative()
+    {
+        var (result, covers, seeded, acting) = await VerifyListedAsync([(0, FirstUrl), (0, FirstUrl)], _ => 150);
+
+        result.IsSuccess.ShouldBeTrue();
+        result.Value.CoverPick!.ReleaseId.ShouldBe(seeded.FirstId);
+        result.Value.Alternatives!.Count.ShouldBe(2);
+        covers.Fetched.ShouldBe([FirstUrl]);
+        using var trace = await TraceOfAsync(Db, acting, seeded.CandidateId);
+        trace.RootElement.GetProperty("coverScores").GetArrayLength().ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task A_release_listed_twice_without_a_cover_has_none_to_compare()
+    {
+        var (result, _, _, _) = await VerifyListedAsync([(0, null), (0, null)], _ => 150);
+
+        result.Error!.Code.ShouldBe("scan.cover_no_covers");
+    }
+
+    [Fact]
+    public async Task The_cover_of_a_release_listed_twice_is_found_on_whichever_entry_names_it()
+    {
+        var (result, covers, seeded, _) = await VerifyListedAsync([(0, null), (0, FirstUrl)], _ => 150);
+
+        result.Value.CoverPick!.ReleaseId.ShouldBe(seeded.FirstId);
+        covers.Fetched.ShouldBe([FirstUrl]);
+    }
+
+    [Fact]
+    public async Task A_release_listed_twice_beside_another_edition_leaves_two_to_compare()
+    {
+        var (result, covers, seeded, _) = await VerifyListedAsync(
+            [(0, FirstUrl), (0, FirstUrl), (1, SecondUrl)], cover => cover[0] == 0x01 ? 150 : 4);
+
+        result.Value.CoverPick!.ReleaseId.ShouldBe(seeded.SecondId);
+        // Every entry stays, best cover first.
+        result.Value.Alternatives!.Select(a => a.ReleaseId).ShouldBe([seeded.SecondId, seeded.FirstId, seeded.FirstId]);
+        covers.Fetched.Order().ShouldBe([SecondUrl, FirstUrl]);
+    }
+
+    [Fact]
+    public async Task Two_compared_covers_of_three_alternatives_make_no_pick()
+    {
+        var (result, _, _, _) = await VerifyListedAsync(
+            [(0, FirstUrl), (2, null), (1, SecondUrl)], cover => cover[0] == 0x01 ? 150 : 4);
+
+        result.IsSuccess.ShouldBeTrue();
+        result.Value.CoverPick.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task One_cover_missing_and_the_other_unreachable_is_worth_trying_again()
+    {
+        var (result, _, _, _) = await VerifyListedAsync([(0, null), (1, "https://covers.test/gone.jpg")], _ => 150);
+
+        result.Error!.Code.ShouldBe("scan.cover_unavailable");
     }
 
     [Fact]

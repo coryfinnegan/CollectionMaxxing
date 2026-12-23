@@ -133,6 +133,15 @@ jobs:
           # that layer would keep an old download for as long as neither base image changes, so it is never cached.
           no-cache-filters: ${{ matrix.image == 'api' && 'libc' || '' }}
 
+      # Covers are compared by a native library the chiseled image must be able to load, and CI's test runners have system
+      # libraries it lacks (#957). So the pushed image compares two generated pictures itself. A failure stops the leg
+      # here: nothing is attested, :main does not move, and the deployer never sees the image.
+      - name: Covers can be compared in the image
+        if: matrix.image == 'api'
+        env:
+          IMAGE: ${{ steps.name.outputs.repo }}@${{ steps.build.outputs.digest }}
+        run: docker run --rm --network none "$IMAGE" --self-check-covers
+
       - name: Attest the build (this is what the deployer checks)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
