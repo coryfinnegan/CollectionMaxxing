@@ -20,7 +20,7 @@ import type { TrayStore } from '@/features/scan/tray/trayStore';
 import { haptics } from '@/lib/haptics';
 import { ApiError } from '@/lib/http';
 import { friendlyError } from '@/lib/problem';
-import { commitDraft, discardCandidates, loadIntoCards, patchCandidate, searchCandidate, skipCandidate, undoCommit } from './api';
+import { commitDraft, discardCandidates, loadIntoCards, patchCandidate, rowsNotAdded, searchCandidate, skipCandidate, undoCommit } from './api';
 import { canCommit, groupCandidates, groupOf, reviewable } from './grouping';
 import { emptyWalk, stillReadingLine, undoWalk, type Answer, type WalkState } from './walk';
 import { getWalkStore } from './walkStore';
@@ -378,6 +378,7 @@ export function useReview({
     setCommitError(null);
     // Only what was listed at the tap is added: a row can arrive during the awaits below, and nobody has seen it.
     const listed = new Set([...list, ...rescued].map((c) => c.id));
+    const counted = [...committable(list, draft), ...picked(list, draft), ...rescued]; // the rows the button's number is
     // What the phone still owes the server goes first. A keep or a discard queued offline would be refused once the commit
     // closes the session, and a discarded row that was accepted on a scanner card would still be added.
     await flushProvisionalOutbox({ libraryId, onStale: () => void loadIntoCards(sessionId).catch(() => {}) }).catch(() => 0);
@@ -429,11 +430,13 @@ export function useReview({
         // Nothing went in, so the scan is still open: it stays. A new key, or the server would repeat this answer.
         attempt.current = null;
         await loadIntoCards(sessionId).catch(() => {});
-        setCommitError('Nothing was added, and your picks are still checked.');
+        const still = new Set(committable(reviewable(Object.values(useCardsStore.getState().byId)), settled).map((c) => c.id));
+        setCommitError(chosen.every((c) => still.has(c.id)) ? 'Nothing was added, and your picks are still checked.' : 'Nothing was added.');
         return;
       }
-      // What the button promised: its rows, each as many times as it has copies.
-      const promised = chosen.reduce((n, c) => n + c.copies, 0) + Math.max(0, count - chosen.length);
+      // Fewer items than the button's rows ask for: a row is missing, or only copies of one. The session says which.
+      let leftOut = 0;
+      if (result.created < counted.reduce((n, c) => n + c.copies, 0)) await withinWait(rowsNotAdded(sessionId, counted).then((n) => (leftOut = n)));
       // The library list shows the new items by itself (#448): no pull-to-refresh.
       await invalidateLibraryItems(queryClient, libraryId);
       void syncLibrary(libraryId); // the offline "do I own this" copy learns the new items now, not at the next sync
@@ -445,7 +448,7 @@ export function useReview({
       setSkipped([]); // the session is closed: its skipped rows can no longer be put back
       store.getState().closeSession();
       setDraft(emptyDraft());
-      const message = addedLine(result.created, promised);
+      const message = addedLine(result.created, leftOut);
       celebrationKey.current += 1;
       setCelebration({ key: celebrationKey.current, message });
       setToast({

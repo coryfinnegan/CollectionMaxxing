@@ -90,7 +90,7 @@ export function EditionRow({
       <Pressable
         accessibilityRole={selectable ? 'radio' : 'button'}
         // The suggestion's reason is spoken too: the label replaces the row's own text.
-      accessibilityLabel={selectable ? (reason ? `Select ${name}, ${reason}` : `Select ${name}`) : name}
+        accessibilityLabel={selectable ? (reason ? `Select ${name}, ${reason}` : `Select ${name}`) : name}
         accessibilityState={selectable ? { selected, disabled } : disabled ? { disabled } : undefined}
         // React Native Web ignores accessibilityState: the web reads the granular prop instead.
         aria-checked={selectable && isWeb() ? selected : undefined}

@@ -27,7 +27,6 @@ import type { TrayStore } from '@/features/scan/tray/trayStore';
 import { localDateString } from '@/lib/dates';
 import { ApiError } from '@/lib/http';
 import { commitBody, committable, type Draft } from './plan';
-import { isSingleItemShot } from '@/features/scan/shotkind/shotKind';
 import { skippedCandidates } from './skipped';
 
 const keep = (candidate: CandidateDto) => useCardsStore.getState().merge([candidate], { announce: false });
@@ -172,9 +171,7 @@ export async function commitDraft(
   const chosen = committable(list, draft);
   const chosenIds = new Set(chosen.map((c) => c.id));
   for (const c of chosen) {
-    // A cover's rows are told every time: the server may have changed one since the phone last heard of it (it chooses the cover's
-    // card again after a decision). A shelf's rows never change that way, so they cost a request only when they need one.
-    if (c.decision !== 'accepted' || isSingleItemShot(c.shotKind ?? undefined)) await patchCandidate(sessionId, c.id, { decision: 'accepted' });
+    if (c.decision !== 'accepted') await patchCandidate(sessionId, c.id, { decision: 'accepted' });
   }
   // Something accepted earlier from a scanner card but unticked here must not be added.
   for (const c of list) {
@@ -186,6 +183,20 @@ export async function commitDraft(
   const response = await commitScanSession(sessionId, body, { headers: { 'Idempotency-Key': key } });
   if (response.status !== 200) throw new ApiError(response.status, {});
   return response.data;
+}
+
+/**
+ * How many of these rows the commit made no item for: the commit's answer counts items, so only the session can say which rows
+ * went in. 0 when it cannot be asked: nothing is said that might not be so.
+ */
+export async function rowsNotAdded(sessionId: string, rows: readonly CandidateDto[]): Promise<number> {
+  try {
+    const { candidates } = await loadSessionSnapshot(sessionId);
+    const added = new Set(candidates.filter((c) => c.createdItemId).map((c) => c.id));
+    return rows.filter((c) => !added.has(c.id)).length;
+  } catch {
+    return 0;
+  }
 }
 
 /**

@@ -56,13 +56,10 @@ export const addCount = (list: readonly CandidateDto[], draft: Draft): number =>
 
 export const addLabel = (count: number) => (count === 1 ? 'Add 1 item' : `Add ${count} items`);
 
-/** After Add. Fewer than the button promised is said outright: the rest did not go in. */
-export function addedLine(created: number, promised: number): string {
-  if (created < promised) {
-    const left = promised - created;
-    return `Added ${created} of ${promised} items. ${left} ${left === 1 ? 'was' : 'were'} left out.`;
-  }
-  return `Added ${created} ${created === 1 ? 'item' : 'items'}`;
+/** After Add. A title that was on the button and did not go in is said outright; fewer copies of one is not that. */
+export function addedLine(created: number, leftOut: number): string {
+  const added = `Added ${created} ${created === 1 ? 'item' : 'items'}`;
+  return leftOut === 0 ? added : `${added}. ${leftOut} ${leftOut === 1 ? 'title was' : 'titles were'} left out.`;
 }
 
 /** Above Add in the list while pick rows have no edition chosen: Add closes the scan without them. */

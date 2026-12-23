@@ -718,6 +718,44 @@ public class CoverDecisionTests(ApiFixture api) : LateShelfRowTestBase(api)
     }
 
     [Fact]
+    public async Task A_row_still_being_looked_up_at_the_rejection_is_one_the_person_has_to_tick()
+    {
+        Catalog.Answer(Meadow, Film(Meadow, "f-meadow"), held: true);
+        using var scan = await ReadCoverAsync("Zzz Unknown", [FilmRead(Harbor), FilmRead(Junk), FilmRead(Meadow)]);
+        await RejectAsync(scan, ReadAs(await RowsAsync(scan.SessionId), Junk).Id);
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(scan.SessionId);
+        var meadow = ReadAs(rows, Meadow);
+        meadow.Decision.ShouldBe(CandidateDecision.Undecided);
+        ReadAs(rows, Harbor).Decision.ShouldBe(CandidateDecision.Accepted);
+        Replaces(await SessionRowsAsync(scan), meadow.Id).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task A_row_the_server_makes_after_a_rejection_says_so()
+    {
+        Catalog.Answer(Harbor, HarborFilm);
+        Catalog.Answer(Lantern, LanternFilm);
+        Catalog.Answer(Meadow, Film(Meadow, "f-meadow"));
+        var library = await CreateLibraryAsync();
+        var editor = As(library, LibraryRole.Editor);
+        var sessionId = await StartSessionWithoutAutoCommitAsync(editor, library.Id);
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", FilmRead(Harbor), FilmRead(Lantern));
+        using var scan = new Scan(library, editor, sessionId, snap);
+        await RejectAsync(scan, ReadAs(await RowsAsync(sessionId), Harbor).Id);
+        Reader.Cover = _ => new([new ShelfReadItem(Meadow, string.Empty, ShelfItemKind.Film)], ShelfReadStatus.Ok);
+
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        var card = Server(await RowsAsync(sessionId));
+        card.Decision.ShouldBe(CandidateDecision.Undecided);
+        Replaces(await SessionRowsAsync(scan), card.Id).ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task The_event_stream_carries_the_flag()
     {
         using var scan = await ReadCoverAsync(Harbor, [FilmRead(Lantern)]);

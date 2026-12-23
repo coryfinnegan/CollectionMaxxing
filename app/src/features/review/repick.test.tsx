@@ -614,28 +614,24 @@ describe('a pick row the server preselected an edition on', () => {
   });
 });
 
-// The server may have changed a cover's row since the phone last heard of it (a discard sent later, a fetch that failed, another
-// phone). Add takes what the button promised.
-describe('Add on a cover whose rows the phone holds old copies of', () => {
+// The phone's copy of the scan can be behind: a lost answer, a fetch that failed, another phone. What Review says after Add is true.
+describe('Add when the phone and the server may differ', () => {
   const wide = () => windowSize.mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
   const kept = (title: string, n: number) => ({ ...sure(title, n), decision: 'accepted' as const });
   const junk = () => unfound('Junk', { shotKind: 'single_cover' });
-  const unaccept = (id: string) => Object.assign(onServer(id), { decision: 'undecided', changeSeq: ++session().seq });
   const committed = () => waitFor(() => expect(session().status).not.toBe('open'));
+  const elsewhere = (id: string, change: Partial<CandidateDto>) => Object.assign(onServer(id), { ...change, changeSeq: ++session().seq });
   const seedThree = () => {
-    const [bad, good, other] = [junk(), kept('Brazil', 2), barcode('Cube', 3)];
-    seed([bad, good, other]);
+    seed([junk(), kept('Brazil', 2), barcode('Cube', 3)]);
     wide();
-    return { good };
   };
+  const said = async (line: string) => expect((await screen.findAllByText(line)).length).toBeGreaterThan(0);
 
-  it('adds it when a discard queued offline reached the server only at Add', async () => {
-    const { good } = seedThree();
+  it('adds both rows after a discard queued offline', async () => {
+    seedThree();
     await open();
     server.use(http.patch(PATCH, () => HttpResponse.error(), { once: true }));
     await press('Discard all 1 not found item');
-    await screen.findByLabelText('Add 2 items');
-    onDecision(() => unaccept(good.id));
 
     await press('Add 2 items');
 
@@ -643,13 +639,10 @@ describe('Add on a cover whose rows the phone holds old copies of', () => {
     expect(reviewMock.made.get(SESSION)).toHaveLength(2);
   });
 
-  it('adds it when the fetch after a discard failed', async () => {
-    const { good } = seedThree();
+  it('adds both rows when the fetch after a discard failed', async () => {
+    seedThree();
     await open();
-    onDecision(() => {
-      unaccept(good.id);
-      server.use(http.get(SNAPSHOT, () => new HttpResponse(null, { status: 500 })));
-    });
+    onDecision(() => server.use(http.get(SNAPSHOT, () => new HttpResponse(null, { status: 500 }))));
     await press('Discard all 1 not found item');
 
     await press('Add 2 items');
@@ -658,14 +651,86 @@ describe('Add on a cover whose rows the phone holds old copies of', () => {
     expect(reviewMock.made.get(SESSION)).toHaveLength(2);
   });
 
-  const answerCommit = (created: number) =>
-    server.use(http.post('*/api/v1/scan-sessions/:id/commit', () => HttpResponse.json({ created, skipped: 2 - created, itemIds: [] }), { once: true }));
-
-  it('keeps the scan and says so when the server added nothing, and adds it on the next tap', async () => {
+  it('gets the first answer again when it was lost, for a cover row', async () => {
     seed([kept('Brazil', 2)]);
     wide();
     await open();
-    answerCommit(0);
+    reviewMock.loseNextCommitAnswer = true;
+    await press('Add 1 item');
+
+    await press('Add 1 item');
+
+    await said('Added 1 item');
+    expect(reviewMock.commits).toHaveLength(2);
+    expect(new Set(reviewMock.commits.map((c) => c.key)).size).toBe(1);
+    expect(reviewMock.made.get(SESSION)).toHaveLength(1);
+  });
+
+  it('leaves a rejection made on another phone standing, and says a row was left out', async () => {
+    const good = kept('Brazil', 2);
+    seed([good, barcode('Cube', 3)]);
+    wide();
+    await open();
+    elsewhere(good.id, { decision: 'rejected' });
+
+    await press('Add 2 items');
+
+    await said('Added 1 item. 1 title was left out.');
+    expect(onServer(good.id).decision).toBe('rejected');
+    expect(screen.getByTestId('commit-celebration').props.accessibilityLabel).toBe('Added 1 item. 1 title was left out. Dismiss.');
+  });
+
+  it('says nothing was left out when another phone lowered the copies', async () => {
+    const alien = { ...kept('Alien', 1), copies: 3 };
+    seed([alien]);
+    wide();
+    await open();
+    elsewhere(alien.id, { copies: 1 });
+
+    await press('Add 1 item');
+
+    await said('Added 1 item');
+    expect(screen.queryByText(/left out/)).toBeNull();
+  });
+
+  it('counts a row that left while Add was saving a pick', async () => {
+    const editions = [release(11, 'Heat', { year: 1995 }), release(12, 'Heat', { year: 1996 })];
+    const pickRow = candidate({ source: 'picture_text', shotKind: 'single_cover', resolution: 'ambiguous', release: editions[0], alternatives: editions as never });
+    const gone = kept('Brazil', 2);
+    seed([pickRow, gone]);
+    wide();
+    await open();
+    await press('Select Heat (1996), DVD');
+    onDecision(() => {
+      elsewhere(gone.id, { decision: 'rejected', skipReason: 'server_did_not_see' });
+      useCardsStore.getState().skip([{ ...onServer(gone.id) }]);
+    });
+
+    await press('Add 2 items');
+
+    await said('Added 1 item. 1 title was left out.');
+  });
+
+  /** The server's way with a key: the same key gets the first answer again, here "nothing" for the first one it sees. */
+  const nothingForTheFirstKey = (meanwhile: () => void = () => undefined) => {
+    let first: string | null = null;
+    server.use(
+      http.post('*/api/v1/scan-sessions/:id/commit', ({ request }) => {
+        const key = request.headers.get('Idempotency-Key');
+        if (first === null) {
+          first = key;
+          meanwhile();
+        }
+        return key === first ? HttpResponse.json({ created: 0, skipped: 1, itemIds: [] }) : undefined;
+      }),
+    );
+  };
+
+  it('keeps the scan when the server added nothing, and the next tap is a new request that adds it', async () => {
+    seed([kept('Brazil', 2)]);
+    wide();
+    await open();
+    nothingForTheFirstKey();
 
     await press('Add 1 item');
 
@@ -674,30 +739,21 @@ describe('Add on a cover whose rows the phone holds old copies of', () => {
     expect(getTrayStore(MOCK_LIBRARY_ID).getState().sessionId).toBe(SESSION);
     await press('Add 1 item');
     await committed();
-    expect(reviewMock.commits).toHaveLength(1);
     expect(reviewMock.made.get(SESSION)).toHaveLength(1);
   });
 
-  it('says how many were left out when the server added fewer than the button said', async () => {
-    seed([kept('Brazil', 2), barcode('Cube', 3)]);
+  it('shows the scan as it is now after nothing was added, and does not claim picks that are gone', async () => {
+    const good = kept('Brazil', 2);
+    seed([good]);
     wide();
     await open();
-    await press('2 items ready. Show them');
-    answerCommit(1);
-
-    await press('Add 2 items');
-
-    expect((await screen.findAllByText('Added 1 of 2 items. 1 was left out.')).length).toBeGreaterThan(0);
-  });
-
-  it('says nothing was left out when every copy of every row was added', async () => {
-    seed([{ ...kept('Brazil', 2), copies: 3 }]);
-    wide();
-    await open();
+    nothingForTheFirstKey(() => elsewhere(good.id, { decision: 'rejected' }));
 
     await press('Add 1 item');
 
-    expect((await screen.findAllByText('Added 3 items')).length).toBeGreaterThan(0);
+    expect(await screen.findByText('Nothing was added.')).toBeTruthy();
+    expect(screen.queryByLabelText('Add Brazil')).toBeNull();
+    expect(screen.queryByText(/still checked/)).toBeNull();
   });
 });
 
