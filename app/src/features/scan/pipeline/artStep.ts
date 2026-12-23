@@ -37,20 +37,25 @@ interface Alternative {
   artworkUrl: string;
 }
 
-/** The alternatives the server offered artwork for. The alternatives arrive as loose JSON, so every field is checked. */
+/**
+ * The artwork the server offered, for the first few releases. A release can be listed more than once. The alternatives arrive as loose JSON, so every field is checked. */
 export function artworkOf(candidate: Pick<CandidateDto, 'alternatives'>): Alternative[] {
   const raw = candidate.alternatives as unknown;
   if (!Array.isArray(raw)) return [];
   const out: Alternative[] = [];
-  for (const entry of raw.slice(0, MAX_COMPARED)) {
-    const e = (entry ?? {}) as Record<string, unknown>;
-    if (typeof e.releaseId === 'string' && typeof e.artworkUrl === 'string') out.push({ releaseId: e.releaseId, artworkUrl: e.artworkUrl });
+  const releases = new Set<string>();
+  for (const entry of raw) {
+    const { releaseId, artworkUrl } = (entry ?? {}) as Record<string, unknown>;
+    if (typeof releaseId !== 'string' || typeof artworkUrl !== 'string') continue;
+    if (!releases.has(releaseId) && releases.size === MAX_COMPARED) continue;
+    releases.add(releaseId);
+    if (!out.some((a) => a.releaseId === releaseId && a.artworkUrl === artworkUrl)) out.push({ releaseId, artworkUrl });
   }
   return out;
 }
 
 /**
- * The distances between the item and each alternative's artwork, or undefined when any step fails or there is nothing to
+ * One distance per release, its closest picture's, between the item and the artwork offered, or undefined when any step fails or there is nothing to
  * compare. All or nothing: a partial set would score some alternatives with the art term and others without.
  */
 export async function compareArtwork(deps: ArtDeps, candidate: CandidateDto, picture: ItemPicture): Promise<ArtDistance[] | undefined> {
@@ -59,7 +64,7 @@ export async function compareArtwork(deps: ArtDeps, candidate: CandidateDto, pic
   const downloaded: string[] = [];
   try {
     const mine = await deps.vision.featurePrint(picture.uri, picture.box);
-    const distances: ArtDistance[] = [];
+    const distances = new Map<string, number>(); // the server refuses a release named twice
     for (const alternative of alternatives) {
       const url = ownArtworkUrl(alternative.artworkUrl);
       if (!url) return undefined;
@@ -68,9 +73,9 @@ export async function compareArtwork(deps: ArtDeps, candidate: CandidateDto, pic
       const theirs = await deps.vision.featurePrint(uri);
       const distance = await deps.vision.featurePrintDistance(mine, theirs);
       if (!Number.isFinite(distance)) return undefined;
-      distances.push({ releaseId: alternative.releaseId, distance });
+      distances.set(alternative.releaseId, Math.min(distance, distances.get(alternative.releaseId) ?? distance));
     }
-    return distances;
+    return Array.from(distances, ([releaseId, distance]) => ({ releaseId, distance }));
   } catch {
     return undefined;
   } finally {
