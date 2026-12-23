@@ -12,6 +12,7 @@ public class CoverCardTests
         None,
         Pending,
         GaveUp,
+        UnsureA, // ambiguous, with A first
     }
 
     public enum Mark
@@ -34,9 +35,10 @@ public class CoverCardTests
             Answer.GaveUp => CoverLookup.GaveUp,
             _ => CoverLookup.Named,
         },
-        answer switch { Answer.A => KeyA, Answer.B => KeyB, _ => null },
+        answer switch { Answer.A or Answer.UnsureA => KeyA, Answer.B => KeyB, _ => null },
         Coded: coded,
-        Hand: mark switch { Mark.Accepted => CoverHand.Kept, Mark.Rejected => CoverHand.Rejected, _ => CoverHand.Untouched });
+        Hand: mark switch { Mark.Accepted => CoverHand.Kept, Mark.Rejected => CoverHand.Rejected, _ => CoverHand.Untouched },
+        Ambiguous: answer == Answer.UnsureA);
 
     private static IEnumerable<CoverRow> PhoneRows() =>
         from answer in Enum.GetValues<Answer>()
@@ -96,6 +98,14 @@ public class CoverCardTests
             var refusedOnly = refused && phoneOnly.Count == 0;
             Require(shown.Count > 0 || refusedOnly || rows.All(r => r.Hand == CoverHand.Rejected), "never no card");
 
+            // Nobody touched a row that holds the card and no code says otherwise: the server's release is the one card.
+            var coding = rows.Any(r => !r.Server && r.Coded && r.Release is not null && r.Hand == CoverHand.Untouched);
+            if (person.Count == 0 && !coding && !refused && server is { Hand: CoverHand.Untouched, Release: { } named })
+            {
+                Require(shown.Count == 1 && shown[0].Release == named, "the server's release is the card");
+                Require(server.Ambiguous || shown.All(r => !r.Ambiguous), "an unsure read does not replace a sure match");
+            }
+
             // The verdict is a function of the rows as they are: where they stand in the list breaks only a tie between two coded reads
             // (the earlier row was made first; no answer moves a row).
             var turned = Enumerable.Reverse(rows).ToList();
@@ -130,6 +140,42 @@ public class CoverCardTests
         var unfound = Row(false, Answer.None) with { Unfound = true };
         CoverCard.Pick([unfound, unfound, Row(true, Answer.None)]).Shown.ShouldBe([false, false, true]);
         CoverCard.Pick([unfound, unfound]).Shown.ShouldBe([true, true]);
+    }
+
+    [Fact]
+    public void An_unsure_read_of_the_servers_release_gives_way_to_its_sure_match_and_a_sure_one_takes_the_card()
+    {
+        CoverCard.Pick([Row(false, Answer.UnsureA), Row(true, Answer.A)]).Shown.ShouldBe([false, true]);
+        CoverCard.Pick([Row(false, Answer.A), Row(true, Answer.A)]).Shown.ShouldBe([true, false]);
+        CoverCard.Pick([Row(false, Answer.UnsureA), Row(true, Answer.UnsureA)]).Shown.ShouldBe([true, false]);
+    }
+
+    [Fact]
+    public void A_read_the_reading_set_aside_is_neither_the_card_nor_evidence()
+    {
+        var aside = Row(false, Answer.B, coded: true) with { Aside = true };
+        CoverCard.Pick([aside, Row(true, Answer.A)]).Shown.ShouldBe([false, true]);
+        CoverCard.Pick([Row(false, Answer.A) with { Aside = true }, Row(true, Answer.A)]).Shown.ShouldBe([false, true]);
+    }
+
+    [Fact]
+    public void A_server_row_with_no_title_to_search_from_does_not_stand_in_for_unfound_reads()
+    {
+        var unfound = Row(false, Answer.None) with { Unfound = true };
+        CoverCard.Pick([unfound, Row(true, Answer.None) with { Titled = false }]).Shown.ShouldBe([true, false]);
+    }
+
+    [Fact]
+    public void Of_two_reads_of_the_servers_release_the_confirmed_one_is_the_card()
+    {
+        var unconfirmed = Row(false, Answer.A) with { Unconfirmed = true };
+        CoverCard.Pick([unconfirmed, Row(false, Answer.A), Row(true, Answer.A)]).Shown.ShouldBe([false, true, false]);
+    }
+
+    [Fact]
+    public void Of_two_coded_reads_the_one_of_the_servers_release_is_the_card()
+    {
+        CoverCard.Pick([Row(false, Answer.B, coded: true), Row(false, Answer.A, coded: true), Row(true, Answer.A)]).Shown.ShouldBe([false, true, false]);
     }
 
     [Fact]

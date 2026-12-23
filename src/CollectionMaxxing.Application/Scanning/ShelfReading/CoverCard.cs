@@ -31,7 +31,8 @@ public enum CoverHand
 /// One picture row of a cover snap as <see cref="CoverCard.Pick"/> sees it. <paramref name="Release"/> is the release it shows first.
 /// <paramref name="Coded"/>: a printed product code or serial said which title it is. <paramref name="Aside"/>: the reading itself set it
 /// aside (a repeat, a lost place, a fragment), so without a server read it would not show. <paramref name="Unfound"/>: a read scored as a
-/// spine that found nothing. <paramref name="Titled"/>: it has a title the person could search from.
+/// spine that found nothing. <paramref name="Titled"/>: it has a title the person could search from. <paramref name="Ambiguous"/>: the lookup
+/// named several releases it could not choose between.
 /// </summary>
 public sealed record CoverRow(
     bool Server,
@@ -42,7 +43,8 @@ public sealed record CoverRow(
     bool Aside = false,
     bool Unconfirmed = false,
     bool Unfound = false,
-    bool Titled = true);
+    bool Titled = true,
+    bool Ambiguous = false);
 
 /// <summary>
 /// The one rule for which row or rows of a cover snap show as cards once the server has read it. It looks only at the rows as they are, so it
@@ -55,7 +57,7 @@ public static class CoverCard
 
     /// <summary>
     /// In order: the rows the person kept; else a phone row a printed code identified; else the server's release (a phone row of the same
-    /// release is the card in its place); else the phone's rows as they stand without the server, and the server's row only when nothing
+    /// release is the card in its place, unless it is ambiguous where the server's is sure); else the phone's rows as they stand without the server, and the server's row only when nothing
     /// of the phone's stands. A row the person rejected is never a card and no evidence, and a release they rejected is not offered again by
     /// the server. A spine read that found nothing gives way to the server's title, and a row that gave up to one that names a release.
     /// </summary>
@@ -85,7 +87,8 @@ public static class CoverCard
         }
         else if (named is not null && !refused)
         {
-            var same = phone.Where(i => rows[i].Release == named).OrderBy(i => rows[i].Unconfirmed).Select(i => (int?)i).FirstOrDefault();
+            var sure = !rows[server!.Value].Ambiguous;
+            var same = phone.Where(i => rows[i].Release == named && !(sure && rows[i].Ambiguous)).OrderBy(i => rows[i].Unconfirmed).ThenBy(i => rows[i].Ambiguous).Select(i => (int?)i).FirstOrDefault();
             shown[(same ?? server)!.Value] = true;
         }
         else

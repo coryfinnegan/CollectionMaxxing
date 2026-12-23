@@ -7,6 +7,7 @@ using CollectionMaxxing.Application.Scanning.Artwork;
 using CollectionMaxxing.Application.Scanning.Identify;
 using CollectionMaxxing.Application.Scanning.Learning;
 using CollectionMaxxing.Application.Scanning.Quota;
+using CollectionMaxxing.Application.Scanning.ShelfReading;
 using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Domain.Catalog.Matching;
 using CollectionMaxxing.Domain.Identifiers;
@@ -269,6 +270,8 @@ public sealed class CandidateResolver(
         {
             steps = [.. steps, new TraceStep("cover", "biased", 0)];
         }
+        // What a person decided about a cover row outlasts an answer that comes later.
+        steps = [.. CandidateJson.ReadTrace(candidate.TraceJson).Steps.Where(step => step.Provider == CoverSettle.PersonStep && !steps.Contains(step)), .. steps];
         candidate.TraceJson = CandidateJson.Serialize(new StoredTrace(
             steps, ownedAt, NeedsArt(candidate, resolution with { Verdict = verdict }), autoDecision, retryAfter,
             WishlistItemId: wishlistItemId, SoldItemId: soldItemId));

@@ -1,5 +1,6 @@
 using CollectionMaxxing.Application.Common;
 using CollectionMaxxing.Application.Scanning.Learning;
+using CollectionMaxxing.Application.Scanning.ShelfReading;
 using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Domain.Common;
 using CollectionMaxxing.Domain.Scanning;
@@ -10,7 +11,8 @@ namespace CollectionMaxxing.Application.Scanning;
 /// <summary>
 /// Use case: the person decides about one scanned item: accept it, reject it, pick one of the top three matches, or change
 /// how many copies. Nothing is added to the library until the session is committed. An exactly owned release is skipped
-/// unless the person accepts it themselves ("Add another copy").
+/// unless the person accepts it themselves ("Add another copy"). On a cover shot the server has read, the rule for which row is the card
+/// (<see cref="CoverCard"/>) runs again with the decision, in the same save.
 /// </summary>
 public static class DecideCandidate
 {
@@ -27,7 +29,8 @@ public static class DecideCandidate
         string? Platform = null,
         string? Edition = null);
 
-    public sealed class Handler(IAppDbContext db, ICurrentUser currentUser, CandidateResolver resolver, MatchFeedbackRecorder feedback)
+    public sealed class Handler(
+        IAppDbContext db, ICurrentUser currentUser, ISessionLock sessionLock, CandidateResolver resolver, MatchFeedbackRecorder feedback)
     {
         public async Task<Result<CandidateDto>> HandleAsync(Command command, CancellationToken cancellationToken)
         {
@@ -57,6 +60,9 @@ public static class DecideCandidate
                 return ScanningErrors.SessionNotFound;
             }
 
+            // A cover's rows are settled together, by one writer at a time.
+            var shot = await CoverSettle.ShotOfAsync(db, session.Id, command.CandidateId, cancellationToken);
+            await using var held = shot is null ? null : await sessionLock.AcquireAsync(session.Id, cancellationToken);
             var candidate = await db.ScanCandidates.FirstOrDefaultAsync(
                 c => c.SessionId == session.Id && c.Id == command.CandidateId, cancellationToken);
             if (candidate is null)
@@ -72,6 +78,12 @@ public static class DecideCandidate
             if (candidate.AutoCommittedItemIds is { Length: > 0 })
             {
                 return ScanningErrors.AutoCommitted;
+            }
+
+            var cover = await CoverSettle.ReadShotAsync(db, session.Id, shot, cancellationToken);
+            if (cover is not null)
+            {
+                CoverSettle.TakeForThePerson(candidate);
             }
 
             if (command.ReleaseId is { } releaseId)
@@ -124,6 +136,16 @@ public static class DecideCandidate
             {
                 candidate.EditedEdition = string.IsNullOrWhiteSpace(edition) ? null : edition.Trim();
                 candidate.UserEdited = true;
+            }
+
+            if (cover is not null)
+            {
+                if (command.Decision != CandidateDecision.Rejected)
+                {
+                    CoverSettle.MarkKept(candidate);
+                }
+
+                await CoverSettle.AfterPersonAsync(db, cover, cancellationToken);
             }
 
             await db.SaveChangesAsync(cancellationToken);
