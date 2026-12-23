@@ -135,3 +135,19 @@ Test-Case 'release: the :main promotion covers api, migrate and backup together'
         }
     }
 }
+
+Test-Case 'release: the built api image compares covers before it is attested, so a broken one is never released' {
+    # CI runs the tests on a runner that has system libraries the chiseled image lacks (#957), so only the image can tell.
+    $jobs = Get-ReleaseJobs
+    $text = $jobs['images'] -join "`n"
+    Assert-Match $text 'docker run --rm --network none "\$IMAGE" --self-check-covers' 'the image checks itself, with no network'
+    Assert-Match $text 'IMAGE:[^\n]*@\$\{\{\s*steps\.build\.outputs\.digest\s*\}\}' 'it runs the very bytes that were pushed'
+    $built = $text.IndexOf('docker/build-push-action')
+    $checked = $text.IndexOf('--self-check-covers')
+    $attested = $text.IndexOf('attest-build-provenance')
+    Assert-True ($built -ge 0 -and $checked -gt $built -and $attested -gt $checked) 'the order is build, check, attest'
+    $step = @($text -split '(?m)^      - ' | Where-Object { $_ -match '--self-check-covers' })
+    Assert-Equal 1 $step.Count 'one step runs the check'
+    Assert-Match $step[0] "if:\s*matrix\.image\s*==\s*'api'" 'only the api image has the switch'
+    Assert-False ($step[0] -match 'continue-on-error') 'a failed check fails the leg'
+}
