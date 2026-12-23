@@ -51,6 +51,16 @@ public static class M3Gate
     /// <summary>p50 per single item, in milliseconds.</summary>
     public const long SingleP50Ms = 2500;
 
+    /// <summary>What <c>speed.single_p50</c> times when it is measured on the server row: the two reads and nothing around them.</summary>
+    public const string ServerSingleTimeLeavesOut =
+        "the identify round trip and matching, shrinking, upload, the reader's queue, the model's cold load and the second matching";
+
+    /// <summary>
+    /// How long the app waits for the PC's read of a cover before it shows the phone's result: <c>COVER_WAIT_MS</c> in
+    /// <c>app/src/features/scan/pipeline/shelfUpgrade.ts</c>, which the app counts from the upload. Change the two together.
+    /// </summary>
+    public const long AppCoverWaitMs = 8000;
+
     /// <summary>The first card from a shelf, in milliseconds (p50 over shelf pictures).</summary>
     public const long ShelfFirstItemMs = 2000;
 
@@ -67,7 +77,8 @@ public static class M3Gate
     public const double MinAutoAddPrecisionPct = 99.0;
 
     /// <param name="partial">The run was cancelled part way: the verdict is <c>incomplete</c> whatever the measures say.</param>
-    public static GateTable Evaluate(IReadOnlyDictionary<string, EngineSummary> engines, bool partial = false)
+    /// <param name="information">Measures made from the photos themselves, shown after the bars. Each is <see cref="Info"/>, so none moves the verdict.</param>
+    public static GateTable Evaluate(IReadOnlyDictionary<string, EngineSummary> engines, bool partial = false, IReadOnlyList<GateMeasure>? information = null)
     {
         engines.TryGetValue(MeasuredEngine, out var shown);
         engines.TryGetValue(Engine, out var model);
@@ -106,9 +117,12 @@ public static class M3Gate
             Info));
 
         // Shelf speed is the combined row's: the phone's own items show first, and the server's arrive later. A single cover's is the measured
-        // row's: the app holds the phone's read back while the PC reads, so where the server row is measured the time is the PC's read (the kept
-        // reading's own) and then the phone's. Upload and catalogue matching are in neither.
-        measures.Add(Latency("speed.single_p50", SingleP50Ms, single?.LatencyP50Ms));
+        // row's. Where that is the server row it is reading time only, the PC's read (the kept reading's own) plus Vision's, and the bar says so:
+        // it is not how soon a cover shows.
+        var singleSpeed = Latency("speed.single_p50", SingleP50Ms, single?.LatencyP50Ms);
+        measures.Add(serverSingle
+            ? singleSpeed with { Bar = $"{singleSpeed.Bar} of reading time only (the PC's read plus Vision's); not how soon a cover shows: leaves out {ServerSingleTimeLeavesOut}" }
+            : singleSpeed);
         measures.Add(Latency("speed.shelf_first_item_p50", ShelfFirstItemMs, shown?.Shelf?.FirstItemP50Ms));
         measures.Add(Latency("speed.shelf_total_p50", ShelfTotalMs, shown?.Shelf?.LatencyP50Ms));
 
@@ -134,6 +148,7 @@ public static class M3Gate
         measures.Add(ModelTimeouts(model, phoneRead: shown is not null));
 
         measures.Add(Thermals(shown));
+        measures.AddRange(information ?? []);
 
         var verdict = partial ? Incomplete : measures.Any(m => m.Status == Fail) ? Fail : measures.Any(m => m.Status == NoData) ? Incomplete : Pass;
         return new GateTable(

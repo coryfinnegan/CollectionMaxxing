@@ -270,7 +270,8 @@ public sealed class EvalRunScoring(
             grounded, truthSet.Truths, baseline?.Metrics, BuildSha.Resolve(options.Value), skipped, truthSet.Listing.Count,
             scoring.CurrentValue.Thresholds, baseline?.ThresholdHash, run.RegroundedFrom,
             serverReadings is { IsConfigured: true } && run.Photos.Any(p => p.Engine == ServerEngines.Model) ? serverReadings.ReaderLabel : null,
-            run.Recording?.Stats.Describe());
+            run.Recording?.Stats.Describe(),
+            serverReaderSetUp: serverReadings is { IsConfigured: true });
 
         try
         {

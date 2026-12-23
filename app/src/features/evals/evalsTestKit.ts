@@ -131,7 +131,13 @@ export function makeKit(options: KitOptions = {}) {
       return { status: 'ok', etag: version, body: configFor(version) };
     },
   });
-  const settings = () => store.current();
+  /** The config version the engines saw each time they asked for their settings. */
+  const settingsRead: string[] = [];
+  const settings = () => {
+    const current = store.current();
+    settingsRead.push(current.version);
+    return current;
+  };
   const realSelector = new EngineSelector({ vision, settings, newId: testIds });
   /** How often the phone was told to stay awake and to let go, and whether it is being held awake right now. */
   const awake = { on: 0, off: 0, held: false };
@@ -224,6 +230,7 @@ export function makeKit(options: KitOptions = {}) {
     runner,
     vision,
     reads,
+    settingsRead,
     mostReadsAtOnce: () => mostAtOnce,
     store,
     ids,

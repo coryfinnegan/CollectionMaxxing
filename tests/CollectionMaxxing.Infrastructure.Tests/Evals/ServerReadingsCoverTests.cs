@@ -145,6 +145,60 @@ public sealed class ServerReadingsCoverTests : IDisposable
         reader.Covers.ShouldBe(1);
     }
 
+    /// <summary>The settings half of a kept reading's file name, for a picture read once with the settings below.</summary>
+    private async Task<string> KeptKey(string photoId, Action<ShelfReaderOptions>? change = null)
+    {
+        var folder = Path.Combine(_golden.Results, "reader-cache");
+        if (Directory.Exists(folder))
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        await Read(Readings(new Reader(), Settings(o =>
+        {
+            o.Prompt = "List the spines.";
+            o.CoverPrompt = "Name the cover.";
+            o.MaxTokens = 4000;
+            o.MaxLongEdge = 2048;
+            o.MaxRepeats = 3;
+            o.SecondLook = true;
+            o.SecondLookMaxTokens = 900;
+            o.BoxesTurn = false;
+            o.BoxesMaxTokens = 800;
+            o.BoxesTimeoutSeconds = 20;
+            o.CoverMaxTokens = 300;
+            o.CoverMaxLongEdge = 1024;
+            change?.Invoke(o);
+        })), photoId);
+        return Path.GetFileNameWithoutExtension(Directory.GetFiles(folder).Single()).Split('-')[1];
+    }
+
+    [Fact]
+    public async Task A_cover_reading_is_keyed_by_the_model()
+    {
+        _golden.AddSingle("c1", null);
+
+        (await KeptKey("c1", o => o.Model = "other-vl")).ShouldNotBe(await KeptKey("c1"));
+    }
+
+    /// <summary>The literal covers what no setting reaches: the cover schema and the cover reader version are in the key.</summary>
+    [Fact]
+    public async Task A_cover_reading_is_keyed_by_the_schema_and_the_cover_reader_version()
+    {
+        _golden.AddSingle("c1", null);
+
+        (await KeptKey("c1")).ShouldBe("7c642e7972c2675d2555f1861b67e670a3ceba77e0a31df7c5c0028ad75ca9ee");
+    }
+
+    /// <summary>The literal is the key main makes with these settings, so a shelf reading kept before covers had their own read is still found.</summary>
+    [Fact]
+    public async Task A_shelf_reading_with_the_boxes_turn_on_keeps_its_key()
+    {
+        _golden.AddShelf("s1", [new SyntheticGolden.ShelfItem("Quiet Harbor Atlas", "book", null, 2001)]);
+
+        (await KeptKey("s1", o => o.BoxesTurn = true)).ShouldBe("a3f26c7626c917c6c72fe91f49afe25ae62dc30127b21573e34571bf673e9718");
+    }
+
     [Theory]
     [InlineData(ShelfReadStatus.TimedOut)]
     [InlineData(ShelfReadStatus.Unavailable)]

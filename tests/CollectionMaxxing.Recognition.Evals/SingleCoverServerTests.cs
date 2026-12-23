@@ -174,7 +174,128 @@ public sealed class SingleCoverServerTests : IDisposable
         run.Summary.Gate.Engine.ShouldBe(ServerVision);
         Measure(run, "top1.book_spine").Actual.ShouldBe("100%");
         Measure(run, "speed.single_p50").Actual.ShouldBe("1900 ms", "the PC's read and then the phone's, never the phone's time alone");
-        run.ReportMarkdown.ShouldContain("the PC's read time plus the phone's");
+    }
+
+    [Fact]
+    public void A_server_measured_single_speed_says_it_is_reading_time_only_and_what_it_leaves_out()
+    {
+        var run = Evaluate(ARunFromTheNewApp());
+
+        var speed = Measure(run, "speed.single_p50");
+        speed.Bar.ShouldStartWith("<= 2500 ms of reading time only (the PC's read plus Vision's); not how soon a cover shows: ");
+        foreach (var leftOut in new[] { "identify round trip and matching", "shrinking", "upload", "the reader's queue", "the model's cold load", "the second matching" })
+        {
+            speed.Bar.ShouldContain(leftOut);
+            run.ReportMarkdown.ShouldContain(leftOut);
+        }
+
+        speed.Status.ShouldBe("pass", "the bar and the pass rule are unchanged");
+        Measure(Evaluate(ARunFromTheNewApp(withSecondServer: false)), "speed.single_p50").Bar.ShouldBe("<= 2500 ms");
+    }
+
+    [Theory]
+    [InlineData(8000, 0, "100%")]
+    [InlineData(8001, 1, "50%")]
+    public void Single_reads_over_the_apps_wait_are_counted_and_scored_as_the_phones_result(int readMs, int over, string top1)
+    {
+        M3Gate.AppCoverWaitMs.ShouldBe(8000);
+        var rows = ARunFromTheNewApp();
+        rows[1] = rows[1] with { LatencyMs = readMs };
+
+        var run = Evaluate(rows);
+
+        var slow = Measure(run, "single.slow_pc_reads");
+        slow.Status.ShouldBe("info");
+        slow.Actual.ShouldBe($"{over} of 2 reads over 8000 ms; top-1 {top1} with the phone's result for those");
+        slow.Bar.ShouldBe("information: server_vision's single accuracy is once the PC has answered; the app stops waiting after 8000 ms (COVER_WAIT_MS)");
+        run.ReportMarkdown.ShouldContain("once the PC has answered");
+        run.ReportMarkdown.ShouldContain("app/src/features/scan/pipeline/shelfUpgrade.ts");
+        Measure(run, "top1.book_spine").Actual.ShouldBe("100%", "the main accuracy is unchanged");
+    }
+
+    [Fact]
+    public void A_set_up_reader_with_a_photo_it_has_no_reading_for_is_named_with_the_count()
+    {
+        _golden.AddShelf("s1", [ShelfItem("Ashen Lantern Row", "book", null)]);
+        _golden.AddSingle("c2", new SyntheticGolden.SingleItem("Velvet Orchard Road", "paperback", "n_a", EvalKinds.BookSpine));
+        var run = RunOf([.. ARunFromTheNewApp(withSecondServer: false), Photo("s1", Vision, [Book("Ashen Lantern Row")])]);
+
+        var live = EvalReport.Evaluate(run, Truths(), null, "abc1234", [], serverReaderSetUp: true);
+
+        var missing = Measure(live, "server_rows.no_kept_reading");
+        missing.Actual.ShouldBe("single: 1 photo, shelf: 1 photo");
+        missing.Status.ShouldBe("info");
+        missing.Bar.ShouldBe("information: no PC reading is kept for these photos, so a set holding one is measured from the phone's row; a live run starts no PC read");
+        live.ReportMarkdown.ShouldContain("No PC reading is kept for 1 single photo and 1 shelf photo");
+        EvalReport.Evaluate(run, Truths(), null, "abc1234", []).Summary.Gate.Measures.ShouldNotContain(m => m.Name == "server_rows.no_kept_reading", "no reader, nothing owed");
+    }
+
+    private static EngineSummary Template() =>
+        new SingleCoverServerTests().Evaluate(ARunFromTheNewApp()).Summary.Engines[ServerVision];
+
+    private static GateTable Gate(Func<SliceMetrics, SliceMetrics> phone, Func<SliceMetrics, SliceMetrics> server)
+    {
+        var slice = Template().Single! with
+        {
+            PredictedItems = 200,
+            InventedTitles = 1,
+            AutoAdds = 100,
+            CorrectAutoAdds = 100,
+            ByKind = new Dictionary<string, KindMetrics>(StringComparer.Ordinal) { [EvalKinds.BookSpine] = Template().Single!.ByKind[EvalKinds.BookSpine] with { Items = 10, Top1Hits = 10, Top3Hits = 10 } },
+        };
+        return M3Gate.Evaluate(new Dictionary<string, EngineSummary>(StringComparer.Ordinal)
+        {
+            [Combined] = new(null, phone(slice), "fair", null),
+            [ServerVision] = new(null, server(slice), "fair", null),
+        });
+    }
+
+    private static string? Actual(GateTable gate, string name) => gate.Measures.Single(m => m.Name == name).Actual;
+
+    [Fact]
+    public void Single_top3_is_read_from_the_server_row()
+    {
+        var gate = Gate(p => p with { ByKind = new Dictionary<string, KindMetrics>(StringComparer.Ordinal) { [EvalKinds.BookSpine] = p.ByKind[EvalKinds.BookSpine] with { Top3Hits = 0 } } }, s => s);
+
+        Actual(gate, "top3.book_spine").ShouldBe("100%");
+    }
+
+    [Fact]
+    public void Single_predicted_items_are_read_from_the_server_row()
+    {
+        Actual(Gate(p => p with { PredictedItems = 4 }, s => s), "invented_titles").ShouldBe("0.5%");
+    }
+
+    [Fact]
+    public void Single_invented_titles_are_read_from_the_server_row()
+    {
+        Actual(Gate(p => p with { InventedTitles = 100 }, s => s), "invented_titles").ShouldBe("0.5%");
+    }
+
+    [Fact]
+    public void Single_automatic_adds_are_read_from_the_server_row()
+    {
+        Actual(Gate(p => p with { CorrectAutoAdds = 0 }, s => s), "auto_add_precision").ShouldBe("100%");
+        Actual(Gate(p => p with { AutoAdds = 400 }, s => s), "auto_add_precision").ShouldBe("100%");
+    }
+
+    [Fact]
+    public void Both_sets_covered_by_the_server_row_are_labelled_server_vision_alone()
+    {
+        _golden.AddShelf("s1", [ShelfItem("Ashen Lantern Row", "book", null)]);
+
+        var run = Evaluate([.. ARunFromTheNewApp(), Photo("s1", Vision, [Book("Ashen Lantern Row")]), Photo("s1", ServerModel, [Book("Ashen Lantern Row")])]);
+
+        run.Summary.Gate.Engine.ShouldBe("server_vision");
+    }
+
+    [Fact]
+    public void A_card_takes_the_place_of_the_phones_skipped_segments()
+    {
+        var row = ServerRow(Phone(Book("Copper Meadow Song")) with { SkippedSegments = 1 }, Server(Book("Quill Harbor Tides")));
+
+        row.SkippedSegments.ShouldBeNull();
+        ServerRow(Phone() with { SkippedSegments = 1 }, Server()).SkippedSegments.ShouldBe(1, "with no card the skipped read is still accounted for");
     }
 
     [Fact]

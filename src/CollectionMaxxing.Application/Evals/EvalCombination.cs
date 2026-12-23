@@ -182,17 +182,18 @@ public static class EvalCombination
     /// side is Vision's read, never the picture model's: the app no longer asks that model. A server release is the only item (a Vision item
     /// naming the same release stands in for it; the server's own is unconfirmed); a Vision item a printed code identified keeps the card
     /// against another release; with no server release Vision's items stand, and the server's item is the card only when there are none.
-    /// The person waits for the PC before anything shows, so the row's time, and its first item, is the server's read and then Vision's.
+    /// The app holds the phone's read back while the PC reads, so the row's time, and its first item, is the two reads added up. That is reading
+    /// time only, not how soon a cover shows (<see cref="M3Gate.ServerSingleTimeLeavesOut"/>).
     /// </summary>
     private static GroundedPhoto OneItem(GroundedPhoto server, GroundedPhoto vision)
     {
         var phone = VisionAlone(vision);
         if (server.Outcome != Ok)
         {
-            return phone; // no read to wait for: the phone shows its own
+            return phone; // no answer: the phone shows its own
         }
 
-        var waited = server.LatencyMs + vision.LatencyMs;
+        var readingMs = server.LatencyMs + vision.LatencyMs;
         var visionItems = vision.Outcome == Ok ? vision.Items : [];
         var items = visionItems;
         if (server.Items.Count > 0)
@@ -213,10 +214,11 @@ public static class EvalCombination
         return phone with
         {
             Items = items,
-            LatencyMs = waited,
-            FirstItemMs = items.Count > 0 ? waited : null,
+            LatencyMs = readingMs,
+            FirstItemMs = items.Count > 0 ? readingMs : null,
             Outcome = items.Count > 0 ? Ok : phone.Outcome,
             SkippedItems = null,
+            SkippedSegments = items.Count > 0 ? null : phone.SkippedSegments, // a card accounts for the picture's one item
         };
     }
 

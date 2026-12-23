@@ -327,6 +327,8 @@ describe('the eval runner', () => {
       await runToEnd(kit);
       await runToEnd(kit);
       expect(opened().map((o) => o.configVersion)).toEqual(['v1', 'v2']);
+      // The engine takes its settings from the same store, so it read the second run with the refreshed ones.
+      expect([...new Set(kit.settingsRead)]).toEqual(['v1', 'v2']);
     });
 
     it('deletes each downloaded photo right after it is read', async () => {
@@ -1636,6 +1638,38 @@ describe('the eval runner', () => {
   });
 
   describe('pausing', () => {
+    it('does not start the read when paused after the download', async () => {
+      let paused = false;
+      const kit: ReturnType<typeof makeKit> = makeKit({
+        singles: true,
+        photos: 1,
+        resize: async (photo) => {
+          if (!paused) {
+            paused = true;
+            kit.runner.pause();
+          }
+          return { uri: photo.uri, width: photo.width, height: photo.height };
+        },
+      });
+      const finished = kit.runner.start();
+      await waitFor(() => kit.runner.getState().phase === 'paused');
+      expect(kit.reads).toEqual([]);
+      kit.runner.resume();
+      await finished;
+      expect(kit.reads).toHaveLength(1);
+    });
+
+    it('counts a photo as done as soon as its reading is kept, before the PC has it', async () => {
+      const seen: number[] = [];
+      const kit: ReturnType<typeof makeKit> = makeKit({
+        photos: 1,
+        onSleep: () => void seen.push(kit.runner.getState().photosDone),
+      });
+      evalsMock.failSends = ['network'];
+      await kit.runner.start();
+      expect(seen[0]).toBe(1);
+    });
+
     it('pauses after the read under way and continues when resumed', async () => {
       let paused = false;
       const kit: ReturnType<typeof makeKit> = makeKit({

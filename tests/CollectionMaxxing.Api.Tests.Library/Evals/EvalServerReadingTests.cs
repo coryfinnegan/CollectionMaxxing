@@ -96,6 +96,22 @@ public class EvalServerReadingTests(ApiFixture api) : RegroundTest(api)
     }
 
     [Fact]
+    public async Task A_live_run_with_no_kept_reading_says_so_and_starts_no_PC_read()
+    {
+        StarFoxGolden("c1");
+        var reader = new CountingReader(StarFox);
+        UseReader(reader);
+        await RedeployAsync(change: SetUpReader);
+
+        await FirstRunAsync("c1");
+
+        var measures = TryLatestSummary()!.Value.GetProperty("gate").GetProperty("measures").EnumerateArray();
+        var missing = measures.Single(m => m.GetProperty("name").GetString() == "server_rows.no_kept_reading");
+        missing.GetProperty("actual").GetString().ShouldBe("single: 1 photo, shelf: 0 photos");
+        reader.Calls.ShouldBe(0);
+    }
+
+    [Fact]
     public async Task A_second_re_ground_of_the_same_photos_makes_no_reader_call()
     {
         StarFoxGolden("c1");
