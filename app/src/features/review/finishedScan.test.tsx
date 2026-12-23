@@ -18,6 +18,7 @@ import { makeKit, PHOTO, readItem, readingOf, resetKit } from '@/features/scan/p
 import { holdScan } from '@/features/scan/session/finished';
 import { createDiscardOutbox, flushDiscardOutbox, getDiscardOutbox, setDiscardOutbox } from '@/features/scan/session/discards';
 import { acceptCandidate, flushDeps } from '@/features/scan/session/sessionApi';
+import { shownLibraryId, useShownLibrary } from '@/features/scan/session/shownLibrary';
 import { createSessionCountersStore, setSessionCountersStore } from '@/features/scan/session/sessionCounters';
 import { setSessionContextStorage } from '@/features/scan/session/sessionContext';
 import { clearTrayData, getTrayStore, setTrayStorage, setTrayStore } from '@/features/scan/tray/storage';
@@ -967,5 +968,177 @@ describe('Undo refused because the items are not as they were', () => {
     expect(screen.queryByText(/Couldn't undo\./)).toBeNull();
     await act(async () => tray().closeSession());
     expect(tray().sessionId).toBe(SESSION);
+  });
+});
+
+describe('what guards a scan that is not to be let go of', () => {
+  const addedRows = () => [row('Alien', 1, { createdItemId: 'i1', copies: 2 }), row('Jaws', 2, { createdItemId: 'i2' })];
+
+  it.each([
+    ['a server error', () => new HttpResponse(null, { status: 500 })],
+    ['signed out', () => new HttpResponse(null, { status: 401 })],
+    ['no connection', () => HttpResponse.error()],
+  ])('keeps the scan when the question about it gets %s', async (_name, answer) => {
+    seed([row('Alien', 1)], 'committed');
+    server.use(http.get(SNAPSHOT, answer)); // every time: a 401 is asked again with a fresh token
+    tray().scan({ value: '999', symbology: 'ean-13' });
+
+    await flush();
+
+    expect(tray().sessionId).toBe(SESSION);
+    expect(tray().outbox).toHaveLength(1);
+  });
+
+  it('keeps the scan when the server answers with a status this app does not know', async () => {
+    seed([row('Alien', 1)], 'committed');
+    server.use(http.get(SNAPSHOT, () => HttpResponse.json({ id: SESSION, status: 'merging', candidates: [], channel: 'home' }), { once: true }));
+    tray().scan({ value: '999', symbology: 'ean-13' });
+
+    await flush();
+
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('leaves the scan that took the tray, and its rows, when a waiting one is let go of', async () => {
+    seed([row('Alien', 1)], 'committed');
+    startNext();
+    tray().setSessionId(null);
+    tray().comeBackLater(SESSION);
+    tray().setSessionId(NEXT);
+    sent('555');
+    const mine = row('Next', 7);
+    useCardsStore.getState().merge([mine]);
+
+    await act(async () => void (await patchCandidate(SESSION, session().candidates[0]!.id, { decision: 'accepted' }).catch(() => undefined)));
+
+    expect(tray().sessionId).toBe(NEXT);
+    expect(tray().comingBack).toEqual([]);
+    expect(tray().lines.map((l) => l.code)).toEqual(['555']);
+    expect(cards()).toEqual([mine.id]);
+  });
+
+  it("leaves another library's cards when this one's scan is let go of", async () => {
+    const other = 'bbbbbbbb-0000-4000-8000-000000000000';
+    mockAccount.libraries.push({ ...mockAccount.libraries[0]!, id: other, name: 'Other' });
+    try {
+      useLibraryStore.getState().setActiveLibraryId(other);
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+      await renderHook(() => useShownLibrary(), { wrapper });
+      await waitFor(() => expect(shownLibraryId()).toBe(other));
+      seed([row('Alien', 1)], 'committed');
+      const theirs = row('Theirs', 8);
+      useCardsStore.getState().merge([theirs]);
+      tray().scan({ value: '999', symbology: 'ean-13' });
+
+      await act(async () => void (await flushTray(getTrayStore(MOCK_LIBRARY_ID), flushDeps(MOCK_LIBRARY_ID, () => ({}), () => false))));
+
+      expect(tray().sessionId).not.toBe(SESSION);
+      expect(cards()).toEqual([theirs.id]);
+    } finally {
+      mockAccount.libraries = mockAccount.libraries.filter((l) => l.id !== other);
+    }
+  });
+
+  it('is left to whoever holds it by the scanner', async () => {
+    seed(addedRows(), 'committed');
+    const release = holdScan(SESSION);
+
+    const { result } = await mountScanner();
+    await pause(200);
+
+    expect(tray().sessionId).toBe(SESSION);
+    expect(result.current.notice).toBeNull();
+    release();
+  });
+
+  it.each(['scanner', 'Review'] as const)('is not taken from under the %s while it loads', async (who) => {
+    seed(addedRows(), 'committed');
+    const status = slowSnapshot();
+    const view = who === 'scanner' ? await mountScanner({ resendMs: 60_000 }) : (await open(), undefined);
+    await pause();
+    tray().scan({ value: '999', symbology: 'ean-13' });
+    await flush();
+
+    expect(tray().sessionId).toBe(SESSION);
+    await status.release();
+    if (view) await waitFor(() => expect(view.result.current.notice).toBe('Added 3 items'));
+    else expect(await screen.findByText('Added 3 items')).toBeTruthy();
+  });
+
+  it('sends what waited as soon as the scanner lets go', async () => {
+    seed(addedRows(), 'committed');
+    const status = slowSnapshot();
+    tray().scan({ value: '999', symbology: 'ean-13' });
+    await mountScanner({ resendMs: 60_000 });
+    await pause();
+
+    await status.release();
+
+    await waitFor(() => expect(tray().sessionId && codesOn(tray().sessionId!)).toEqual(['999']));
+    expect(tray().sessionId).not.toBe(SESSION);
+  });
+
+  it('is let go of once Review has loaded it open and the server finishes it later', async () => {
+    seed([row('Alien', 1)]);
+    await open();
+    await screen.findByLabelText('Add 1 item');
+    session().status = 'committed';
+    tray().scan({ value: '999', symbology: 'ean-13' });
+
+    await flush();
+
+    expect(tray().sessionId).not.toBe(SESSION);
+  });
+
+  it('that came back is let go of by Review without a word', async () => {
+    seed(addedRows(), 'committed');
+    tray().setSessionId(null);
+    tray().comeBackLater(SESSION);
+    tray().clear();
+
+    await open();
+
+    await waitFor(() => expect(tray().sessionId).toBeNull());
+    expect(screen.queryByText(/Added/)).toBeNull();
+  });
+
+  it('is kept after a server error on Add, which can have added it', async () => {
+    seed([row('Alien', 1)]);
+    server.use(
+      http.post(
+        COMMIT,
+        () => {
+          session().status = 'committed';
+          return new HttpResponse(null, { status: 500 });
+        },
+        { once: true },
+      ),
+    );
+    await open();
+    await press('Add 1 item');
+    await screen.findByText(/Nothing was added|still/);
+    tray().scan({ value: '999', symbology: 'ean-13' });
+
+    await flush();
+
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('puts no rows on the cards when they are no longer wanted by the time they arrive', async () => {
+    seed([row('Alien', 1)]);
+    const status = slowSnapshot();
+    let wanted = true;
+    let loading: Promise<unknown>;
+    await act(async () => {
+      loading = loadIntoCards(SESSION, () => wanted);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    wanted = false;
+
+    await status.release();
+    await act(async () => void (await loading!));
+
+    expect(cards()).toEqual([]);
   });
 });
