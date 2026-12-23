@@ -116,6 +116,21 @@ describe('tray store', () => {
     expect(store.getState().problem).toMatch(/no longer here/);
   });
 
+  it('keeps the next scan when a slow send finds the old session gone', async () => {
+    const { store } = make();
+    store.getState().scan(code('A'));
+    store.getState().setSessionId('old');
+    const d = deps({
+      sendBatch: async () => {
+        store.getState().setSessionId('next'); // the scan was added and the next one started while this was on its way
+        throw new Error('404');
+      },
+      classify: () => ({ offline: false, message: "That's no longer here. Refresh and try again.", resetSession: true }),
+    }).deps;
+    await flushTray(store, d);
+    expect(store.getState().sessionId).toBe('next');
+  });
+
   it('after a commit closes the session, the scans still waiting go to a new session under their own key', async () => {
     const { store, storage } = make();
     store.getState().setSessionId('session-1');

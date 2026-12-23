@@ -142,8 +142,8 @@ export function flushTray(store: StoreApi<TrayStore>, deps: FlushDeps): Promise<
   const run = (async () => {
     store.getState().plan();
     if (store.getState().outbox.length === 0) return;
+    let sessionId = store.getState().sessionId;
     try {
-      let sessionId = store.getState().sessionId;
       if (!sessionId) {
         sessionId = await deps.createSession();
         store.getState().setSessionId(sessionId);
@@ -158,7 +158,8 @@ export function flushTray(store: StoreApi<TrayStore>, deps: FlushDeps): Promise<
       const outcome = deps.classify(error);
       if (outcome.offline) store.getState().setOnline(false);
       else {
-        if (outcome.resetSession) store.getState().setSessionId(null);
+        // Only the session this send went to: the tray may have moved on to the next scan meanwhile (#962).
+        if (outcome.resetSession && store.getState().sessionId === sessionId) store.getState().setSessionId(null);
         store.getState().setOnline(true, outcome.message);
       }
     }
