@@ -13,6 +13,7 @@ import { flushDiscardOutbox, withoutDiscarded } from '@/features/scan/session/di
 import { snapshotGate, watchDecisions } from '@/features/scan/session/rowDecisions';
 import { isSingleItemShot } from '@/features/scan/shotkind/shotKind';
 import { loadSessionSnapshot, mergeSnapshotIntoCards } from '@/features/scan/session/sessionApi';
+import { useLibraryStore } from '@/state/library';
 import { loadSessionMemory, resolveReviewDefaults } from '@/features/scan/session/sessionContext';
 import { useLibraryRole } from '@/features/scan/session/useScanSession';
 import { getTrayStore } from '@/features/scan/tray/storage';
@@ -33,10 +34,13 @@ import { addCount, addedLine, commitBody, committable, emptyDraft, isChecked, pi
 export const UNDO_MS = 10_000;
 
 /** `sessionId` and `undoKey` are what Undo needs: the session the commit closed, and the key that makes a retried Undo the same request. */
-export type Toast = { message: string; sessionId: string; undoKey: string; canUndo: boolean; warning?: string | null };
+export type Toast = { message: string; sessionId: string; /** The added scan's own tray: Undo can be tapped after a library switch. */ tray: StoreApi<TrayStore>; undoKey: string; canUndo: boolean; warning?: string | null };
 
 /** Undo was refused: it is too late (the commit is a couple of minutes old) or an item was changed since. The items stay as they are. */
 const UNDO_REFUSED = "Couldn't undo. These items were added a while ago or have changed since, so they stay in your library.";
+
+/** Undone, but another scan took the tray before the server answered: the undone one waits its turn. */
+const UNDO_COMES_BACK = "Taken out of your library. This scan comes back after the one you're on.";
 
 /** A new scan has started since the commit, so reopening the old one would lose the new one. The items stay. */
 const UNDO_NEW_SCAN = "Couldn't undo because you've started a new scan. The items stay in your library.";
@@ -45,6 +49,12 @@ const UNDO_NEW_SCAN = "Couldn't undo because you've started a new scan. The item
 export const DECISION_WAIT_MS = 3_000;
 
 const isCoverRow = (c: CandidateDto) => isSingleItemShot(c.shotKind ?? undefined);
+
+/** Every row the cards store holds now, whatever it shows of it. */
+const cardIds = () => {
+  const { byId, skipped, holding } = useCardsStore.getState();
+  return [byId, skipped, holding].flatMap((rows) => Object.keys(rows));
+};
 
 /** Waits for `work`, but no longer than the person should. */
 const withinWait = (work: Promise<unknown>) =>
@@ -150,6 +160,11 @@ export function useReview({
     }
     let alive = true;
     setLoading(true);
+    setLoadError(null);
+    const letGo = (id: string) => {
+      useCardsStore.getState().endSession(id);
+      store.getState().dropSession(id);
+    };
     // Queued keeps and queued discards go first (a kill or a dead zone left them waiting), then the fresh snapshot.
     flushProvisionalOutbox({ libraryId, onStale: () => alive && void loadIntoCards(sessionId).catch(() => {}) })
       .catch(() => {})
@@ -157,18 +172,24 @@ export function useReview({
       .then(() => loadIntoCards(sessionId))
       .then((session) => {
         if (!alive) return;
+        // A scan that came back and is finished on the server is let go of, without a word.
+        if (session.status !== 'open' && store.getState().returned === sessionId) return letGo(sessionId);
         setInStore(session.channel === 'in_store');
         setSkipped(session.skipped);
         if (!pristine.current) return;
         const defaults = resolveReviewDefaults(session, loadSessionMemory(libraryId));
         setDraft((d) => ({ ...d, addTo: defaults.addTo, status: defaults.status }));
       })
-      .catch((e) => alive && setLoadError(`${friendlyError(e)} What you scanned is still saved.`))
+      .catch((e) => {
+        if (!alive) return;
+        if (e instanceof ApiError && e.status === 404 && store.getState().returned === sessionId) return letGo(sessionId);
+        setLoadError(`${friendlyError(e)} What you scanned is still saved.`);
+      })
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
     };
-  }, [sessionId, libraryId]);
+  }, [sessionId, libraryId, store]);
 
   // A decision or a search on a cover's row can make the server choose that cover's card again (#941); it never does for a shelf.
   // The decision answers with one row, and the scanner that follows the events is not under Review on every path, so the rest is
@@ -193,7 +214,10 @@ export function useReview({
             if (!alive || store.getState().sessionId !== scan) return;
             const rows = apply(snapshot.candidates);
             if (!rows) return;
-            mergeSnapshotIntoCards(rows.filter((c) => !own.has(c.id)));
+            mergeSnapshotIntoCards(
+              rows.filter((c) => !own.has(c.id)),
+              sessionId,
+            );
             const skippedNow = useCardsStore.getState().skipped;
             setServerGone((gone) => new Set([...gone, ...shown.filter((id) => !own.has(id) && skippedNow[id])]));
             const fresh = new Set(rows.map((c) => c.id));
@@ -376,6 +400,7 @@ export function useReview({
     inFlight.current = true;
     setCommitting(true);
     setCommitError(null);
+    const rowsOfThisScan = cardIds(); // at the tap: after a wait the tray and the cards can be another scan's
     // Only what was listed at the tap is added: a row can arrive during the awaits below, and nobody has seen it.
     const listed = new Set([...list, ...rescued].map((c) => c.id));
     const counted = [...committable(list, draft), ...picked(list, draft), ...rescued]; // the rows the button's number is
@@ -429,31 +454,46 @@ export function useReview({
       if (result.created === 0) {
         // Nothing went in, so the scan is still open: it stays. A new key, or the server would repeat this answer.
         attempt.current = null;
-        await loadIntoCards(sessionId).catch(() => {});
+        const reloaded = await loadIntoCards(sessionId).then(
+          () => true,
+          () => false,
+        );
         const still = new Set(committable(reviewable(Object.values(useCardsStore.getState().byId)), settled).map((c) => c.id));
-        setCommitError(chosen.every((c) => still.has(c.id)) ? 'Nothing was added, and your picks are still checked.' : 'Nothing was added.');
+        // Without the reload the phone cannot say what is still checked.
+        setCommitError(reloaded && chosen.every((c) => still.has(c.id)) ? 'Nothing was added, and your picks are still checked.' : 'Nothing was added.');
         return;
       }
+      attempt.current = null;
+      // The session is closed, and it is taken off the phone now, before any wait (#962): the person can start the next scan
+      // during one, and nothing after it may touch that. Its rows go (the ones not added would otherwise return, ticked, in the
+      // next Review and fail there), and so do the tray lines the server has in full. Scans still waiting on the phone stay and
+      // start the next session.
+      const held = store.getState().sessionId;
+      if (held === null || held === sessionId) {
+        // The cards are shared by the libraries: after a switch during Add they are the other library's, and only these rows go.
+        const shown = useLibraryStore.getState().activeLibraryId;
+        if (shown && shown !== libraryId) useCardsStore.getState().closeScan(sessionId, rowsOfThisScan);
+        else useCardsStore.getState().endSession(sessionId, rowsOfThisScan);
+        setSkipped([]); // its skipped rows can no longer be put back
+        store.getState().closeSession();
+        setDraft(emptyDraft());
+      } else {
+        useCardsStore.getState().closeScan(sessionId, rowsOfThisScan); // the tray has moved on to another scan already
+      }
+      walkStore.getState().forget(sessionId); // the scan is added: its walk is over
       // Fewer items than the button's rows ask for: a row is missing, or only copies of one. The session says which.
       let leftOut = 0;
       if (result.created < counted.reduce((n, c) => n + c.copies, 0)) await withinWait(rowsNotAdded(sessionId, counted).then((n) => (leftOut = n)));
       // The library list shows the new items by itself (#448): no pull-to-refresh.
       await invalidateLibraryItems(queryClient, libraryId);
       void syncLibrary(libraryId); // the offline "do I own this" copy learns the new items now, not at the next sync
-      attempt.current = null;
-      // The session is closed. Its rows go (the ones not added would otherwise return, ticked, in the next Review and fail
-      // there), and so do the tray lines the server has in full. Scans still waiting on the phone stay and start the next session.
-      useCardsStore.getState().endSession();
-      walkStore.getState().forget(sessionId); // the scan is added: its walk is over
-      setSkipped([]); // the session is closed: its skipped rows can no longer be put back
-      store.getState().closeSession();
-      setDraft(emptyDraft());
       const message = addedLine(result.created, leftOut);
       celebrationKey.current += 1;
       setCelebration({ key: celebrationKey.current, message });
       setToast({
         message,
         sessionId,
+        tray: store,
         undoKey: newIdempotencyKey(),
         canUndo: true,
       });
@@ -468,23 +508,36 @@ export function useReview({
 
   const undo = async () => {
     if (!toast?.canUndo || undoing.current) return;
-    // Scans that were waiting on the phone may already have started a new session. Reopening this one would strand them.
-    const current = store.getState().sessionId;
-    if (current && current !== toast.sessionId) {
+    // Scans that were waiting on the phone may already have started a new session. Reopening this one would strand them. A scan
+    // that came back to the tray is not a new one: this one can wait behind it.
+    const tray = toast.tray;
+    const { sessionId: current, returned } = tray.getState();
+    if (current && current !== toast.sessionId && current !== returned) {
       setToast({ ...toast, message: UNDO_NEW_SCAN, canUndo: false });
       return;
     }
     undoing.current = true;
     setCelebration(null); // undone is not a moment to celebrate
     try {
-      await undoCommit(toast.sessionId, toast.undoKey);
+      let restored = false;
+      // The commit closed the tray's session: Review has the session and its results back now. That happens the moment the
+      // server answers, before any wait, and never over a scan started meanwhile (#962).
+      await undoCommit(toast.sessionId, toast.undoKey, () => {
+        const held = tray.getState().sessionId;
+        restored = held === null || held === toast.sessionId;
+        if (restored) {
+          useCardsStore.getState().reopen(toast.sessionId);
+          tray.getState().setSessionId(toast.sessionId);
+          setDraft(emptyDraft());
+        } else {
+          tray.getState().comeBackLater(toast.sessionId);
+        }
+        return restored;
+      });
       // The taken-back items leave the library list by themselves (#448).
       await invalidateLibraryItems(queryClient, libraryId);
       void syncLibrary(libraryId); // the taken-back items leave the offline "do I own this" copy too
-      // The commit closed the tray's session: Review has the session and its results back now.
-      store.getState().setSessionId(toast.sessionId);
-      setDraft(emptyDraft());
-      setToast({ ...toast, message: 'Undone. What you scanned is back in Review.', canUndo: false });
+      setToast({ ...toast, message: restored ? 'Undone. What you scanned is back in Review.' : UNDO_COMES_BACK, canUndo: false });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         setToast({ ...toast, message: UNDO_REFUSED, canUndo: false });

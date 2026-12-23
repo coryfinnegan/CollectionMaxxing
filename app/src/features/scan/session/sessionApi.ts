@@ -94,7 +94,7 @@ export function flushDeps(
       );
       if (response.status !== 200) throw new ApiError(response.status, {});
       if (!isCurrent(sessionId)) return;
-      announce(useCardsStore.getState().merge(response.data.candidates), sessionId);
+      announce(useCardsStore.getState().merge(response.data.candidates, { sessionId }), sessionId);
     },
     classify(error) {
       if (!(error instanceof ApiError)) return { offline: true }; // fetch itself failed: no connection
@@ -113,14 +113,17 @@ export async function loadSession(sessionId: string, since?: number): Promise<Ca
  * Puts a loaded session into the cards: the snapshot confirms discarded and rejected candidates, it never brings one back.
  * A rejected candidate that already has a card (the server skipped it after it was drawn) loses the card.
  */
-export function mergeSnapshotIntoCards(candidates: readonly CandidateDto[]): void {
+export function mergeSnapshotIntoCards(candidates: readonly CandidateDto[], sessionId?: string): void {
   pruneDiscarded(candidates);
   const cards = useCardsStore.getState();
   const kept = withoutDiscarded(candidates);
-  cards.skip(kept.filter((c) => c.decision === 'rejected'));
+  cards.skip(
+    kept.filter((c) => c.decision === 'rejected'),
+    { sessionId },
+  );
   cards.merge(
     kept.filter((c) => c.decision !== 'rejected'),
-    { announce: false },
+    { announce: false, sessionId },
   );
 }
 
@@ -166,10 +169,10 @@ export function routeSessionMessage(sessionId: string, message: SseMessage, isCu
     if (candidate.id && isDiscarded(candidate.id)) return;
     if (candidate.decision === 'rejected') {
       // The server skipped a candidate that has a card: it leaves the cards for the skipped rows (the one rule, see cardsStore).
-      if (candidate.id) useCardsStore.getState().skip([candidate as CandidateDto]);
+      if (candidate.id) useCardsStore.getState().skip([candidate as CandidateDto], { sessionId });
       return;
     }
-    announce(useCardsStore.getState().merge([candidate]), sessionId);
+    announce(useCardsStore.getState().merge([candidate], { sessionId }), sessionId);
   } catch {
     // a malformed event is skipped; the next one or the next poll fills the gap
   }
@@ -203,7 +206,7 @@ export async function acceptCandidate(sessionId: string, candidate: CandidateDto
   const answered = recordDecision(candidate.id);
   const response = await decideCandidate(sessionId, candidate.id, { decision: 'accepted' }).finally(answered);
   if (response.status !== 200) throw new ApiError(response.status, {});
-  useCardsStore.getState().merge([response.data]);
+  useCardsStore.getState().merge([response.data], { sessionId });
 }
 
 /** Wishlist: there is no per-candidate wishlist in the scan API, so this creates the wishlist item right away. */

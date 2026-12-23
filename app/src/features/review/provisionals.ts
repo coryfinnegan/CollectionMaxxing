@@ -108,7 +108,7 @@ export async function keepAsUnverified(args: {
     try {
       const answered = recordDecision(candidate.id);
       const kept = await transport.keep(sessionId, candidate.id, cropAssetId).finally(answered);
-      useCardsStore.getState().merge([kept.candidate], { announce: false });
+      useCardsStore.getState().merge([kept.candidate], { announce: false, sessionId });
       return { ok: true };
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) return { ok: false, reason: 'stale' };
@@ -219,7 +219,7 @@ export async function flushProvisionalOutbox(args: { libraryId: string; onStale?
     try {
       const kept = await transport.keep(entry.sessionId, entry.candidateId, cropAssetId);
       queue.remove(entry.candidateId);
-      useCardsStore.getState().merge([kept.candidate], { announce: false });
+      useCardsStore.getState().merge([kept.candidate], { announce: false, sessionId: entry.sessionId });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         queue.remove(entry.candidateId);

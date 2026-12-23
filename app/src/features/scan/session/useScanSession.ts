@@ -171,7 +171,7 @@ export function useScanSession({
       try {
         const snapshot = await loadSessionSnapshot(sessionId);
         if (cancelled) return; // another library's scanner is open now: its cards are not this session's
-        mergeSnapshotIntoCards(snapshot.candidates);
+        mergeSnapshotIntoCards(snapshot.candidates, sessionId);
         seedFromSnapshot(sessionId, snapshot);
         cursor = resumeCursor(snapshot.candidates);
       } catch {

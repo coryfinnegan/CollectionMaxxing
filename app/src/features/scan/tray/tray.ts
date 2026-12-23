@@ -26,7 +26,17 @@ export type TrayState = {
   outbox: Batch[];
   /** The server's scan session, once one exists. Persisted so a killed app resumes the same session. */
   sessionId: string | null;
+  /** Scans taken out of the library while another was on the tray (#962): each takes it again, oldest first, when it is free. */
+  comingBack?: string[];
+  /** The one of those that took the tray last: the server may no longer have it. */
+  returned?: string;
 };
+
+/** A free tray takes the oldest scan that is waiting to come back. */
+export function takeNext(state: TrayState): TrayState {
+  const [next, ...rest] = state.comingBack ?? [];
+  return state.sessionId || !next ? state : { ...state, sessionId: next, returned: next, comingBack: rest };
+}
 
 export const emptyTray = (): TrayState => ({ lines: [], outbox: [], sessionId: null });
 
@@ -110,7 +120,7 @@ export function markBatchSent(state: TrayState, key: string): TrayState {
  */
 export function closeSession(state: TrayState): TrayState {
   const lines = state.lines.filter((l) => l.sentCopies < l.copies).map((l) => ({ ...l, copies: l.copies - l.sentCopies, sentCopies: 0 }));
-  return { lines, outbox: state.outbox, sessionId: null };
+  return takeNext({ ...state, lines, sessionId: null });
 }
 
 export type LineStatus = 'sent' | 'sending' | 'queued';

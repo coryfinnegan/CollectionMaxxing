@@ -10,10 +10,12 @@ import {
   planBatches,
   removeLine,
   scanCode,
+  takeNext,
   type Batch,
   type ScanResult,
   type TrayState,
 } from './tray';
+import { useCardsStore } from '../cards/cardsStore';
 
 /** The slice of MMKV the tray needs. */
 export interface KeyValueStore {
@@ -48,6 +50,12 @@ export type TrayStore = TrayState & {
   clear(): void;
   /** The session was committed: forgets what the server has in full and the session, keeps what is still waiting to be sent. */
   closeSession(): void;
+  /** This scan takes the tray again once the one on it is added or discarded. */
+  comeBackLater(id: string): void;
+  /** The server no longer has this scan: it is forgotten, and the next one waiting takes a tray it held. */
+  dropSession(id: string): void;
+  /** Sign-out, unpair and account deletion: nothing is left, waiting scans included. */
+  wipe(): void;
   /** Used by `flushTray`. */
   setSessionId(id: string | null): void;
   plan(): void;
@@ -75,11 +83,13 @@ function load(storage: KeyValueStore, storageKey: string): TrayState {
     const raw = storage.getString(storageKey);
     if (!raw) return emptyTray();
     const parsed = JSON.parse(raw) as Partial<TrayState>;
-    return {
+    return takeNext({
       lines: Array.isArray(parsed.lines) ? parsed.lines : [],
       outbox: Array.isArray(parsed.outbox) ? parsed.outbox : [],
       sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : null,
-    };
+      comingBack: Array.isArray(parsed.comingBack) ? parsed.comingBack.filter((id) => typeof id === 'string') : undefined,
+      returned: typeof parsed.returned === 'string' ? parsed.returned : undefined,
+    });
   } catch {
     return emptyTray(); // A damaged file must not stop the scanner opening.
   }
@@ -87,10 +97,10 @@ function load(storage: KeyValueStore, storageKey: string): TrayState {
 
 export function createTrayStore({ storage, storageKey = STORAGE_KEY, now = Date.now, newKey = randomKey, cooldownMs = DEFAULT_COOLDOWN_MS }: TrayDeps): StoreApi<TrayStore> {
   const store = createStore<TrayStore>()((set, get) => {
-    const update = (next: TrayState) => set({ lines: next.lines, outbox: next.outbox, sessionId: next.sessionId });
+    const update = ({ lines, outbox, sessionId, comingBack, returned }: TrayState) => set({ lines, outbox, sessionId, comingBack, returned });
     const snapshot = (): TrayState => {
-      const { lines, outbox, sessionId } = get();
-      return { lines, outbox, sessionId };
+      const { lines, outbox, sessionId, comingBack, returned } = get();
+      return { lines, outbox, sessionId, comingBack, returned };
     };
     return {
       ...load(storage, storageKey),
@@ -103,18 +113,27 @@ export function createTrayStore({ storage, storageKey = STORAGE_KEY, now = Date.
       },
       plusOne: (code) => update(addCopy(snapshot(), code)),
       remove: (code) => update(removeLine(snapshot(), code)),
-      clear: () => update(emptyTray()),
+      clear: () => update(takeNext({ ...emptyTray(), comingBack: get().comingBack })),
       closeSession: () => update(closeSession(snapshot())),
+      comeBackLater: (id) => update({ ...snapshot(), comingBack: [...(get().comingBack ?? []).filter((other) => other !== id), id] }),
+      dropSession(id) {
+        const state = snapshot();
+        const comingBack = state.comingBack?.filter((other) => other !== id);
+        update(takeNext({ ...state, comingBack, sessionId: state.sessionId === id ? null : state.sessionId }));
+      },
+      wipe: () => update({ ...emptyTray(), comingBack: undefined, returned: undefined }),
       setSessionId: (id) => update({ ...snapshot(), sessionId: id }),
       plan: () => update(planBatches(snapshot(), newKey)),
       confirm: (key) => update(markBatchSent(snapshot(), key)),
       setOnline: (online, problem = null) => set({ online, problem }),
     };
   });
-  store.subscribe((state) => {
-    const { lines, outbox, sessionId } = state;
+  store.subscribe((state, before) => {
+    // A scan on the tray is open, whatever this phone closed before: its answers are taken again.
+    if (state.sessionId && state.sessionId !== before.sessionId) useCardsStore.getState().reopen(state.sessionId);
+    const { lines, outbox, sessionId, comingBack, returned } = state;
     try {
-      storage.set(storageKey, JSON.stringify({ lines, outbox, sessionId }));
+      storage.set(storageKey, JSON.stringify({ lines, outbox, sessionId, comingBack, returned }));
     } catch {
       // Storage full or unavailable: the tray still works for this run.
     }
@@ -142,10 +161,12 @@ export function flushTray(store: StoreApi<TrayStore>, deps: FlushDeps): Promise<
   const run = (async () => {
     store.getState().plan();
     if (store.getState().outbox.length === 0) return;
+    let sessionId = store.getState().sessionId;
     try {
-      let sessionId = store.getState().sessionId;
       if (!sessionId) {
-        sessionId = await deps.createSession();
+        const made = await deps.createSession();
+        // A scan can have taken the tray meanwhile (Undo, or one coming back): it is not replaced, the codes go into it.
+        sessionId = store.getState().sessionId ?? made;
         store.getState().setSessionId(sessionId);
       }
       while (store.getState().outbox.length > 0) {
@@ -158,7 +179,8 @@ export function flushTray(store: StoreApi<TrayStore>, deps: FlushDeps): Promise<
       const outcome = deps.classify(error);
       if (outcome.offline) store.getState().setOnline(false);
       else {
-        if (outcome.resetSession) store.getState().setSessionId(null);
+        // Only the session this send went to: the tray may have moved on to the next scan meanwhile (#962).
+        if (outcome.resetSession && sessionId) store.getState().dropSession(sessionId);
         store.getState().setOnline(true, outcome.message);
       }
     }
