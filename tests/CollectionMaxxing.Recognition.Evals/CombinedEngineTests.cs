@@ -389,16 +389,16 @@ public sealed class CombinedEngineTests : IDisposable
         var scored = Score(truths, vision);
 
         scored.ShelfOf(Vision).UnreconciledPhotos.ShouldBe(1);
-        scored.Misses.Single(m => m.Kind == "unreconciled").Read.ShouldBe("1 of 1 captured segments unaccounted for");
+        scored.ShelfOf(Combined).UnreconciledPhotos.ShouldBe(1); // with no model row the combined row is Vision's, gap and all
+        scored.Misses.Where(m => m.Kind == "unreconciled").Select(m => m.Read).Distinct().ShouldBe(["1 of 1 captured segments unaccounted for"]);
     }
 
     [Fact]
-    public void A_photo_without_both_rows_gets_no_combined_row()
+    public void A_shelf_photo_without_a_Vision_row_gets_no_combined_row()
     {
         var truths = ArrangeShelf("Star Fox 64");
 
         Score(truths, ModelRead(T1(Matched("Star Fox 64")))).Engines.Keys.ShouldBe([Apple]);
-        Score(truths, VisionRead(GuessedByVision("Star Fox 64"))).Engines.Keys.ShouldBe([Vision]);
     }
 
     [Fact]

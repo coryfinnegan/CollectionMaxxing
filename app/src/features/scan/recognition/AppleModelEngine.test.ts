@@ -29,14 +29,6 @@ describe('AppleModelEngine with lean items', () => {
     expect(dune.box).not.toEqual(emma.box);
   });
 
-  it('passes the shape it was asked for on to the native read, and sends nothing (the full item) when none was asked for', async () => {
-    const vision = new RecordingVision({ [STILL.uri]: { text: lines, read: okRead([modelItem('Dune', 'Dune', 0)]) } });
-    const engine = new AppleModelEngine(deps(vision));
-    await engine.read(STILL, () => {}, { shotKind: 'shelf_segment', modelSchema: 'spine' });
-    await engine.read(STILL, () => {}, { shotKind: 'shelf_segment' });
-    expect(vision.readCalls.map((c) => c.options.schema)).toEqual(['spine', undefined]);
-  });
-
   it('a cover keeps its visibleText line box, edition and completeness', async () => {
     const cover = modelItem('Dune', 'Dune Frank Herbert', 0, { creator: 'Frank Herbert', editionMarks: "Collector's Edition", completeness: 'boxed' });
     const vision = new RecordingVision({ [STILL.uri]: { text: lines, read: okRead([cover]) } });
@@ -75,13 +67,12 @@ describe('AppleModelEngine adding matched lines to a cover title', () => {
 });
 
 describe('AppleModelEngine stopping a looping read', () => {
-  it('sends the repeat-stop tuning on a cover read and on a shelf read, spine or full', async () => {
+  it('sends the repeat-stop tuning on a cover read and on a shelf read', async () => {
     const vision = new RecordingVision({ [STILL.uri]: { text: lines, read: okRead([modelItem('Dune', 'Dune', 0)]) } });
     const engine = new AppleModelEngine(deps(vision));
     await engine.read(STILL, () => {}, { shotKind: 'single_cover' });
     await engine.read(STILL, () => {}, { shotKind: 'shelf_segment' });
-    await engine.read(STILL, () => {}, { shotKind: 'shelf_segment', modelSchema: 'spine' });
-    expect(vision.readCalls.map((c) => c.options.repeatStop)).toEqual([4, 4, 4]);
+    expect(vision.readCalls.map((c) => c.options.repeatStop)).toEqual([4, 4]);
   });
 
   it('sends a changed tuning value', async () => {
@@ -117,7 +108,7 @@ describe('AppleModelEngine running out of time', () => {
   it('a timed-out single cover read through the selector still carries timedOut', async () => {
     const vision = new RecordingVision({ [STILL.uri]: { text: lines, read: failedRead('timeout', dune) } });
     const selector = new EngineSelector({ vision, settings: () => DEFAULT_RECOGNITION_SETTINGS, newId: testIds });
-    const reading = await selector.read(STILL, () => {}, { shotKind: 'single_cover', combine: false });
+    const reading = await selector.read(STILL, () => {}, { shotKind: 'single_cover' });
     expect(reading.engine).toBe('apple_model');
     expect(reading.items.map((i) => i.title)).toEqual(['Dune']);
     expect(reading.timedOut).toBe(true);

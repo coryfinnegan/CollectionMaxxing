@@ -1,5 +1,5 @@
-// Every picture file the scanner makes outside the snap store: the camera's capture, the scaled snap, a crop of one item, the
-// two halves of a wide shot, a downloaded thumbnail. Each is registered when it is made and deleted as soon as it has done its
+// Every picture file the scanner makes outside the snap store: the camera's capture, the scaled snap, a crop of one item,
+// a downloaded thumbnail. Each is registered when it is made and deleted as soon as it has done its
 // job; whatever is still registered when the person discards, signs out or unpairs is deleted then (docs/02 "Privacy").
 // The register is saved, so a file left by a killed app is still found and removed by the next clear.
 import { MemoryKeyValueStore, type KeyValueStore } from './tray/trayStore';

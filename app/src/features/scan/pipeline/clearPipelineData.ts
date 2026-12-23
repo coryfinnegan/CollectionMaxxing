@@ -14,7 +14,7 @@ export async function clearPipelineData(libraryId?: string): Promise<void> {
     stopShelfUploads(getPipelineStore()); // sign-out or unpair: a read in flight is aborted, nothing waits
     getPipelineStore().getState().clear();
     await getSnapStore().clear();
-    await discardAllPictures(); // the capture, scaled snaps, halves, crops and downloads that are still anywhere outside the store
+    await discardAllPictures(); // the capture, scaled snaps, crops and downloads that are still anywhere outside the store
     return;
   }
   const doomed = getPipelineStore()

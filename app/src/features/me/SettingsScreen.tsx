@@ -27,6 +27,13 @@ const APPLE_INTELLIGENCE_LABEL: Record<RecognitionState['appleIntelligence'], st
   unknown: 'Checking…',
 };
 
+/** One line on how a single cover is read on this iPhone. */
+function coverNote({ engine, appleIntelligence }: RecognitionState): string {
+  if (engine === 'apple_model') return 'Apple Intelligence is on. Covers are read on this iPhone, and nothing goes to an AI service.';
+  if (appleIntelligence === 'on') return "This iPhone's model can't read pictures, so covers are read from the printed text.";
+  return "Apple Intelligence isn't available, so covers are read from the printed text. Turn it on in iOS Settings for better matches.";
+}
+
 export function RecognitionSection() {
   const [state, setState] = useState<RecognitionState | null>(null);
   useEffect(() => {
@@ -44,21 +51,13 @@ export function RecognitionSection() {
       <Text variant="heading">Recognition</Text>
       {state === null ? (
         <LoadingState label="Checking…" />
-      ) : state.engine === 'apple_model' ? (
-        <>
-          <Text>Engine: Apple on-device model</Text>
-          <Text>{`Apple Intelligence: ${APPLE_INTELLIGENCE_LABEL[state.appleIntelligence]}`}</Text>
-          <Text tone="muted">Apple Intelligence is on. Covers are read on this iPhone, and nothing goes to an AI service.</Text>
-        </>
       ) : (
         <>
-          <Text>Engine: Vision text fallback</Text>
+          <Text>Shelves: printed text</Text>
+          <Text tone="muted">This iPhone reads the print on each spine. If your library&apos;s server can read shelves, the photo goes there too.</Text>
+          <Text>{state.engine === 'apple_model' ? 'Covers: Apple on-device model' : 'Covers: printed text'}</Text>
           <Text>{`Apple Intelligence: ${APPLE_INTELLIGENCE_LABEL[state.appleIntelligence]}`}</Text>
-          {state.appleIntelligence === 'on' ? (
-            <Text tone="muted">This iPhone&apos;s model can&apos;t read pictures, so scans read the printed text.</Text>
-          ) : (
-            <Text tone="muted">Apple Intelligence isn&apos;t available, so scans read the text on the cover instead. Turn it on in iOS Settings for better matches.</Text>
-          )}
+          <Text tone="muted">{coverNote(state)}</Text>
         </>
       )}
       <EvalsRow />

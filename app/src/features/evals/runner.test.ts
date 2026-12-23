@@ -9,8 +9,6 @@ import type { Resizer } from '@/features/scan/autosnap/snapPhoto';
 import { failedRead, makeKit, scaledUriOf, uriOf, type KitOptions } from './evalsTestKit';
 import type { RecognizeTextOptions, TextLine } from '@/native/cm-vision';
 import { line, modelItem, okRead, type Scene } from '@/features/scan/recognition/fakes';
-import { EngineSelector } from '@/features/scan/recognition/EngineSelector';
-import type { ReadItem } from '@/features/scan/recognition/types';
 import { PC_NOT_DOWNLOADING, SCORING_POLL_MS, sendWaitMs } from './runner';
 
 interface Result {
@@ -31,7 +29,6 @@ interface Result {
     productCode?: string;
     productCodes?: string[];
     lines?: string[];
-    unconfirmed?: boolean;
   }[];
   unreadableCount: number;
   latencyMs: number;
@@ -77,13 +74,20 @@ async function runToEnd(kit: ReturnType<typeof makeKit>, options?: Parameters<Re
 
 describe('the eval runner', () => {
   describe('reading and sending, a photo at a time', () => {
-    it('reads each photo with the Apple model and the Vision engine, in order, and sends it to the PC with every declared field', async () => {
+    it('reads a single with the Apple model and the Vision engine and a shelf with Vision alone, in order, and sends every declared field', async () => {
       const kit = makeKit({ photos: 4 });
       await kit.runner.start();
 
+      // photo-001 and photo-002 are shelves (#933): the model is never asked to read one
       expect(sentIds()).toEqual(kit.ids);
-      expect(results()).toHaveLength(8);
-      expect(results().map((r) => `${r.photoId}:${r.engine}`)).toEqual(kit.ids.flatMap((id) => [`${id}:apple_model`, `${id}:vision_pipeline`]));
+      expect(results().map((r) => `${r.photoId}:${r.engine}`)).toEqual([
+        'photo-001:vision_pipeline',
+        'photo-002:vision_pipeline',
+        'photo-003:apple_model',
+        'photo-003:vision_pipeline',
+        'photo-004:apple_model',
+        'photo-004:vision_pipeline',
+      ]);
       for (const r of results()) {
         expect(r.outcome).toBe('ok');
         expect(r.items.length).toBeGreaterThan(0);
@@ -100,7 +104,7 @@ describe('the eval runner', () => {
     it('does not read with fm_text: the run\'s engine list is the Apple model and the Vision engine', async () => {
       const kit = makeKit({ photos: 2 });
       await kit.runner.start();
-      expect([...new Set(results().map((r) => r.engine))]).toEqual(['apple_model', 'vision_pipeline']);
+      expect([...new Set(results().map((r) => r.engine))]).toEqual(['vision_pipeline', 'apple_model']);
       expect(results().some((r) => r.engine === 'fm_text')).toBe(false);
     });
 
@@ -128,6 +132,7 @@ describe('the eval runner', () => {
       let last = '';
       const kit = makeKit({
         photos: 4,
+        singles: true,
         onRead: (uri) => {
           if (uri !== last) {
             last = uri;
@@ -152,7 +157,7 @@ describe('the eval runner', () => {
     });
 
     it('records why the model fell back, and does not count the fallback reading as the model\'s', async () => {
-      const kit = makeKit({ photos: 2, scenes: { 'photo-001': { read: failedRead('declined') }, 'photo-002': { read: failedRead('contextExceeded') } } });
+      const kit = makeKit({ photos: 2, singles: true, scenes: { 'photo-001': { read: failedRead('declined') }, 'photo-002': { read: failedRead('contextExceeded') } } });
       await kit.runner.start();
       const [first, middle, second] = results();
       expect(first).toMatchObject({ engine: 'apple_model', outcome: 'refused', fellBackFrom: 'declined', items: [] });
@@ -162,7 +167,7 @@ describe('the eval runner', () => {
     });
 
     it('sends a model timeout as outcome timeout with fellBackFrom timeout, not as an error or an outage', async () => {
-      const kit = makeKit({ photos: 1, scenes: { 'photo-001': { read: failedRead('timeout') } } });
+      const kit = makeKit({ photos: 1, singles: true, scenes: { 'photo-001': { read: failedRead('timeout') } } });
       await kit.runner.start();
       const [model, vision] = results();
       expect(model).toMatchObject({ engine: 'apple_model', outcome: 'timeout', fellBackFrom: 'timeout', items: [] });
@@ -172,7 +177,7 @@ describe('the eval runner', () => {
 
     it('a model row that ran out of time with items goes out ok, with its items and timedOut', async () => {
       const dune = [modelItem('Dune', 'Dune', 0)];
-      const kit = makeKit({ photos: 1, scenes: { 'photo-001': { read: failedRead('timeout', dune) } } });
+      const kit = makeKit({ photos: 1, singles: true, scenes: { 'photo-001': { read: failedRead('timeout', dune) } } });
       await kit.runner.start();
       const [model, vision] = results();
       expect(model).toMatchObject({ engine: 'apple_model', outcome: 'ok', timedOut: true });
@@ -187,9 +192,8 @@ describe('the eval runner', () => {
       for (const row of results()) expect(row).not.toHaveProperty('timedOut');
     });
 
-    it('sends the model\'s own reading as its row, not the scanner\'s model-plus-Vision combination', async () => {
-      // Vision finds a third spine the model missed. The scanner would add it to the model's items; the eval keeps the two engines apart
-      // and the PC builds the combination, so the model's row must hold the model's items only.
+    it('never asks the model to read a shelf, and sends Vision\'s reading as its only row', async () => {
+      // Vision finds a third spine the model would have missed; neither is the model asked about the shelf.
       const third = { text: [
         { text: 'Title of photo-001', confidence: 0.9, box: { x: 0.1, y: 0.1, width: 0.05, height: 0.6 } },
         { text: 'Other of photo-001', confidence: 0.9, box: { x: 0.4, y: 0.1, width: 0.05, height: 0.6 } },
@@ -201,10 +205,9 @@ describe('the eval runner', () => {
       ] };
       const kit = makeKit({ photos: 1, scenes: { 'photo-001': third } });
       await kit.runner.start();
-      const rows = results();
-      expect(rows.find((r) => r.engine === 'apple_model')?.items.map((i) => i.title)).toEqual(['Title of photo-001', 'Other of photo-001']);
-      expect(rows.find((r) => r.engine === 'vision_pipeline')?.items.map((i) => i.title)).toEqual(['Title of photo-001', 'Other of photo-001', 'Third of photo-001']);
-      for (const item of rows.find((r) => r.engine === 'apple_model')?.items ?? []) expect(item.resolvedBy).toBe('model');
+      expect(kit.vision.readCalls).toEqual([]);
+      expect(results().map((r) => r.engine)).toEqual(['vision_pipeline']);
+      expect(results()[0].items.map((i) => i.title)).toEqual(['Title of photo-001', 'Other of photo-001', 'Third of photo-001']);
     });
 
     it('tells every engine what kind of shot a photo is, so a single reads like the scanner reads a cover and a shelf like a shelf', async () => {
@@ -212,8 +215,8 @@ describe('the eval runner', () => {
       const kit = makeKit({ photos: 4 });
       await kit.runner.start();
       const asked = (calls: { options: { maxItems?: number } }[]) => calls.map((c) => c.options.maxItems);
-      // A cover is one item to both model tiers (the kit's config allows 17 on a shelf).
-      expect(asked(kit.vision.readCalls)).toEqual([17, 17, 1, 1]);
+      // A cover is one item to the model, which reads no shelf.
+      expect(asked(kit.vision.readCalls)).toEqual([1, 1]);
       expect(kit.vision.extractCalls).toEqual([]);
       // A cover is the whole frame to the Vision engine; a shelf is still split per spine (the kit's two lines are two spines).
       const vision = results().filter((r) => r.engine === 'vision_pipeline');
@@ -223,71 +226,6 @@ describe('the eval runner', () => {
         ['photo-003', 1],
         ['photo-004', 1],
       ]);
-    });
-
-    describe('the item schema the model reads a shelf with', () => {
-      // n upright spines side by side: Vision splits one piece per spine.
-      const spines = (n: number) => Array.from({ length: n }, (_, i) => line(`Spine ${i}`, 0.02 + i * 0.07, 0.1, 0.05, 0.6));
-      const schemasOf = (kit: ReturnType<typeof makeKit>) => kit.vision.readCalls.map((c) => (c.options as { schema?: string }).schema);
-
-      it('is the spine schema on a shelf Vision split into ten pieces with no covers, as the scanner reads it', async () => {
-        const kit = makeKit({ photos: 1, scenes: { 'photo-001': { text: spines(10) } } });
-        await kit.runner.start();
-        expect(schemasOf(kit)).toEqual(['spine']);
-      });
-
-      it('is the full schema on a shelf Vision split into nine pieces', async () => {
-        const kit = makeKit({ photos: 1, scenes: { 'photo-001': { text: spines(9) } } });
-        await kit.runner.start();
-        expect(schemasOf(kit)).toEqual([undefined]);
-      });
-
-      it('is the full schema when Vision failed to read the shelf', async () => {
-        const kit = makeKit({
-          photos: 1,
-          scenes: { 'photo-001': { text: spines(10) } },
-          pipeline: (real) => ({
-            ...real,
-            read: async () => {
-              throw new Error('vision broke');
-            },
-          }),
-        });
-        await kit.runner.start();
-        expect(results().find((r) => r.engine === 'vision_pipeline')?.outcome).toBe('error');
-        expect(schemasOf(kit)).toEqual([undefined]);
-      });
-
-      it('is not sent for a single cover, which never reads with the spine schema', async () => {
-        const kit = makeKit({ photos: 2, scenes: { 'photo-002': { text: spines(12) } } });
-        await kit.runner.start();
-        // photo-001 is the shelf and photo-002 the single
-        expect(schemasOf(kit)).toEqual([undefined, undefined]);
-      });
-
-      it('sends the rows in the usual order, and the model row is not timed with the Vision read', async () => {
-        let now = 0;
-        const kit = makeKit({
-          photos: 1,
-          scenes: { 'photo-001': { text: spines(10) } },
-          now: () => now,
-          onRead: () => {
-            now += 100; // the model's read moves the clock
-          },
-          pipeline: (real) => ({
-            ...real,
-            read: async (...args) => {
-              now += 5000; // the Vision row's own read is slow
-              return real.read(...args);
-            },
-          }),
-        });
-        await kit.runner.start();
-        const rows = results();
-        expect(rows.map((r) => r.engine)).toEqual(['apple_model', 'vision_pipeline']);
-        expect(rows[0].latencyMs).toBe(100);
-        expect(rows[1].latencyMs).toBe(5000);
-      });
     });
 
     it('corrects a single cover in every engine\'s row the way the scanner does, and a shelf in none', async () => {
@@ -304,7 +242,7 @@ describe('the eval runner', () => {
           results().filter((r) => r.photoId === photoId).map((r) => [r.engine, (r.items as { kind?: string }[]).map((i) => i.kind)]),
         );
       expect(kinds('photo-002')).toEqual({ apple_model: ['film'], vision_pipeline: ['film'] });
-      expect(kinds('photo-001')).toEqual({ apple_model: ['book'], vision_pipeline: ['other'] });
+      expect(kinds('photo-001')).toEqual({ vision_pipeline: ['other'] });
     });
 
     describe('what the shelf printed', () => {
@@ -323,10 +261,9 @@ describe('the eval runner', () => {
 
         await kit.runner.start();
 
-        // The Vision tier reads the shelf's text, so the print is its row's. The model is read alone here, which the scanner never does
-        // on a shelf: it has no print reading of its own, and the PC's combined row takes Vision's items where both read a spine.
+        // The Vision tier reads the shelf's text, so the print is its row's, and a shelf has no other row.
         expect(printOf('photo-001', 'vision_pipeline')).toBe('film');
-        expect(printOf('photo-001', 'apple_model')).toBeUndefined();
+        expect(results().filter((r) => r.photoId === 'photo-001').map((r) => r.engine)).toEqual(['vision_pipeline']);
       });
 
       it('leaves it out of a shelf whose print says nothing of its kind', async () => {
@@ -447,17 +384,17 @@ describe('the eval runner', () => {
       jest.spyOn(kit.vision, 'deviceStatus').mockResolvedValue({ thermalState: 'serious', osVersion: '26.0' });
       await kit.runner.start();
       expect(kit.runner.getState().keepCool).toBe(true);
-      expect(results()).toHaveLength(4);
+      expect(results()).toHaveLength(3); // the shelf has one row, the single two
       expect(results().every((r) => r.thermalState === 'serious')).toBe(true);
     });
 
     it('gives the engines the prompt and limits from the config store, and a newer version to the next run', async () => {
-      const kit = makeKit({ photos: 1, versions: ['v1', 'v2'] });
+      const kit = makeKit({ photos: 1, singles: true, versions: ['v1', 'v2'] });
       await runToEnd(kit);
       const first = kit.vision.readCalls[0].options;
       expect(first.prompt).toBe(promptOf(kit.configFor('v1')));
       expect(first.timeoutMs).toBe(1234);
-      expect(first.maxItems).toBe(17);
+      expect(first.maxItems).toBe(1);
       expect(opened()[0].configVersion).toBe('v1');
 
       await runToEnd(kit);
@@ -480,7 +417,7 @@ describe('the eval runner', () => {
     });
 
     it('deletes the photo even when reading it throws, and continues with the next one', async () => {
-      const kit = makeKit({ photos: 2, selectorThrows: true });
+      const kit = makeKit({ photos: 2, singles: true, selectorThrows: true });
       await kit.runner.start();
       expect(kit.deleted).toEqual(['photo-001', 'photo-002'].map(uriOf));
       expect(trackedPictures()).toEqual([]);
@@ -507,7 +444,7 @@ describe('the eval runner', () => {
 
       it("reads a golden photo bigger than the scanner's still at the scanner's size, and deletes both files after it", async () => {
         const asked: Asked[] = [];
-        const kit = makeKit({ photos: 1, size: { width: 5712, height: 4284 }, resize: scaling(asked) });
+        const kit = makeKit({ photos: 1, singles: true, size: { width: 5712, height: 4284 }, resize: scaling(asked) });
         await kit.runner.start();
 
         expect(asked).toEqual([{ uri: uriOf('photo-001'), width: 5712, height: 4284, orientation: 1, target: { width: 2576, height: 1932 } }]);
@@ -519,7 +456,7 @@ describe('the eval runner', () => {
 
       it('reads a photo at or under 2576 px as it is', async () => {
         const asked: Asked[] = [];
-        const kit = makeKit({ photos: 1, size: { width: 2048, height: 1536 }, resize: scaling(asked) });
+        const kit = makeKit({ photos: 1, singles: true, size: { width: 2048, height: 1536 }, resize: scaling(asked) });
         await kit.runner.start();
 
         expect(asked).toEqual([{ uri: uriOf('photo-001'), width: 2048, height: 1536, orientation: 1, target: null }]);
@@ -567,6 +504,7 @@ describe('the eval runner', () => {
 
     it('claims T1 for high-confidence reads and keeps the rest as guesses for a human', async () => {
       const kit = makeKit({
+        singles: true,
         photos: 2,
         scenes: {
           'photo-001': {
@@ -598,43 +536,6 @@ describe('the eval runner', () => {
           expect(item).not.toHaveProperty('tier');
         }
       }
-    });
-
-    describe('a read only the picture model made', () => {
-      const readOf = (title: string, extra: Partial<ReadItem> = {}): ReadItem => ({
-        localId: `id-${title}`,
-        text: title,
-        title,
-        kind: 'book',
-        order: 0,
-        confidence: 'high',
-        ...extra,
-      });
-
-      it('is sent with its mark, and a read without the mark is sent without it', async () => {
-        const items = [readOf('Ubik', { unconfirmed: true }), readOf('Dune', { order: 1 })];
-        const spy = jest.spyOn(EngineSelector.prototype, 'read').mockImplementation(async (_still, onItem) => {
-          items.forEach(onItem);
-          return { items, unreadableCount: 0, engine: 'apple_model', timings: { totalMs: 1, visionMs: 0, modelMs: 1 } };
-        });
-        try {
-          const kit = makeKit({ photos: 1 });
-          await kit.runner.start();
-          const model = results().find((r) => r.engine === 'apple_model');
-          expect(model?.items.map((i) => [i.title, i.unconfirmed])).toEqual([['Ubik', true], ['Dune', undefined]]);
-          expect(model?.items[1]).not.toHaveProperty('unconfirmed');
-        } finally {
-          spy.mockRestore();
-        }
-      });
-
-      it('is not marked in an ordinary run: the model row is read alone and no engine row has a read nothing confirmed', async () => {
-        const kit = makeKit({ photos: 4 });
-        await kit.runner.start();
-        for (const row of results()) {
-          for (const item of row.items) expect(item).not.toHaveProperty('unconfirmed');
-        }
-      });
     });
 
     it('stamps one segment id on each read and reconciles capturedCount with it', async () => {
@@ -747,7 +648,7 @@ describe('the eval runner', () => {
         expect(probesOf(id)!.map((p) => p.name.split(' ')[0])).toEqual(NAMES);
         expect(probesOf(id, 'apple_model')).toBeUndefined();
       }
-      expect(results().map((r) => r.engine)).toEqual(['apple_model', 'vision_pipeline', 'apple_model', 'vision_pipeline']);
+      expect(results().map((r) => r.engine)).toEqual(['vision_pipeline', 'apple_model', 'vision_pipeline']);
     });
 
     it('reads the control in the four orientations, raw, in one native call, with no reader setting', async () => {
@@ -861,14 +762,13 @@ describe('the eval runner', () => {
 
       expect(results().some((r) => 'ocrProbes' in r)).toBe(false);
       expect(results().map((r) => [r.engine, r.outcome])).toEqual([
-        ['apple_model', 'ok'],
         ['vision_pipeline', 'ok'],
       ]);
-      expect(results()[1].items.map((i) => i.title)).toEqual(['Title of photo-001', 'Other of photo-001']);
+      expect(results()[0].items.map((i) => i.title)).toEqual(['Title of photo-001', 'Other of photo-001']);
     });
 
     it('sends no probes at all, and still the rows, when the OS cannot describe a request and every read fails', async () => {
-      const kit = probeKit({
+      const kit = probeKit({ singles: true,
         text: (_uri, options) => {
           if (shapeOf(options) !== 'scanner') throw new Error('the reader broke');
           return undefined;
@@ -930,7 +830,7 @@ describe('the eval runner', () => {
     });
 
     it('No row\'s timing includes the probe', async () => {
-      const kit = probeKit({ photos: 2 });
+      const kit = probeKit({ singles: true, photos: 2 });
       await kit.runner.start();
 
       const rows = results();
@@ -961,14 +861,11 @@ describe('the eval runner', () => {
       expect(trackedPictures()).toEqual([]);
     });
 
-    it('sends both rows of a shelf photo with their timings', async () => {
+    it('sends the one row of a shelf photo, Vision\'s, with its timing', async () => {
       const kit = makeKit({ photos: 1 });
       await kit.runner.start();
 
-      expect(results().map((r) => [r.engine, r.outcome])).toEqual([
-        ['apple_model', 'ok'],
-        ['vision_pipeline', 'ok'],
-      ]);
+      expect(results().map((r) => [r.engine, r.outcome])).toEqual([['vision_pipeline', 'ok']]);
       expect(results().every((r) => typeof r.latencyMs === 'number')).toBe(true);
     });
   });
@@ -1092,7 +989,7 @@ describe('the eval runner', () => {
   describe('when the PC does not take a photo', () => {
     it('keeps the readings, waits a little longer each time, and sends them before reading the next photo', async () => {
       const downloadedAtSend: number[] = [];
-      const kit: ReturnType<typeof makeKit> = makeKit({ photos: 2, onSend: () => void downloadedAtSend.push(kit.downloaded.length) });
+      const kit: ReturnType<typeof makeKit> = makeKit({ singles: true, photos: 2, onSend: () => void downloadedAtSend.push(kit.downloaded.length) });
       evalsMock.failSends = ['network', 'network', 500];
 
       await kit.runner.start();
@@ -1450,7 +1347,7 @@ describe('the eval runner', () => {
     };
 
     it('pauses when the app goes to the background, re-reads the photo that was being read when it comes back, and records no error', async () => {
-      const kit: ReturnType<typeof makeKit> = makeKit({ photos: 2, onRead: leaveDuringFirstRead(() => kit, true) });
+      const kit: ReturnType<typeof makeKit> = makeKit({ singles: true, photos: 2, onRead: leaveDuringFirstRead(() => kit, true) });
 
       const finished = kit.runner.start();
       await waitFor(() => kit.runner.getState().phase === 'paused');
@@ -1465,7 +1362,7 @@ describe('the eval runner', () => {
     });
 
     it('records nothing for a read that finished fine but spanned the background, because its timing is not the engine\'s', async () => {
-      const kit: ReturnType<typeof makeKit> = makeKit({ photos: 1, onRead: leaveDuringFirstRead(() => kit, false) });
+      const kit: ReturnType<typeof makeKit> = makeKit({ singles: true, photos: 1, onRead: leaveDuringFirstRead(() => kit, false) });
 
       const finished = kit.runner.start();
       await waitFor(() => kit.runner.getState().phase === 'paused');
@@ -1478,7 +1375,7 @@ describe('the eval runner', () => {
     });
 
     it('does not pick up while the app is still in the background', async () => {
-      const kit: ReturnType<typeof makeKit> = makeKit({ photos: 2, onRead: leaveDuringFirstRead(() => kit) });
+      const kit: ReturnType<typeof makeKit> = makeKit({ singles: true, photos: 2, onRead: leaveDuringFirstRead(() => kit) });
 
       const finished = kit.runner.start();
       await waitFor(() => kit.runner.getState().phase === 'paused');
@@ -1562,7 +1459,7 @@ describe('the eval runner', () => {
 
     it('holds it while each photo is read', async () => {
       const heldAtRead: boolean[] = [];
-      const kit: ReturnType<typeof makeKit> = makeKit({ photos: 2, onRead: () => void heldAtRead.push(kit.awake.held) });
+      const kit: ReturnType<typeof makeKit> = makeKit({ singles: true, photos: 2, onRead: () => void heldAtRead.push(kit.awake.held) });
       await kit.runner.start();
       expect(heldAtRead).toEqual([true, true]);
     });
@@ -1591,6 +1488,7 @@ describe('the eval runner', () => {
     it('does not hold it while the app is in the background', async () => {
       let left = false;
       const kit: ReturnType<typeof makeKit> = makeKit({
+        singles: true,
         photos: 1,
         onRead: () => {
           if (!left) {
@@ -1700,6 +1598,7 @@ describe('the eval runner', () => {
     it('scores what the PC has: the readings of the photos read so far are already there, and the run is flagged partial', async () => {
       let stopped = false;
       const kit: ReturnType<typeof makeKit> = makeKit({
+        singles: true,
         photos: 4,
         text: () => {
           if (!stopped && kit.downloaded.length === 2) {
@@ -1717,21 +1616,22 @@ describe('the eval runner', () => {
       expect(kit.runner.getState()).toMatchObject({ phase: 'scoring', partial: true });
     });
 
-    it('keeps a shelf photo whose model read, the last step, was stopped: both rows, and no probes', async () => {
+    it('keeps a shelf photo stopped during its one read: its row, and no probes', async () => {
       let stopped = false;
       const kit: ReturnType<typeof makeKit> = makeKit({
         photos: 1,
-        onRead: () => {
+        text: () => {
           if (!stopped) {
             stopped = true;
             kit.runner.stop();
           }
+          return undefined;
         },
       });
       await kit.runner.start();
 
       expect(sentIds()).toEqual(['photo-001']);
-      expect(results().map((r) => r.engine)).toEqual(['apple_model', 'vision_pipeline']);
+      expect(results().map((r) => r.engine)).toEqual(['vision_pipeline']);
       expect(results().some((r) => 'ocrProbes' in r)).toBe(false);
       expect(evalsMock.finishes).toEqual([{ partial: true }]);
     });
@@ -1739,6 +1639,7 @@ describe('the eval runner', () => {
     it('remembers that the owner stopped it, and that a run that was not stopped was not', async () => {
       let stopped = false;
       const kit: ReturnType<typeof makeKit> = makeKit({
+        singles: true,
         photos: 3,
         onRead: () => {
           if (!stopped && kit.downloaded.length === 2) {
@@ -1758,6 +1659,7 @@ describe('the eval runner', () => {
     it('stops while paused', async () => {
       let paused = false;
       const kit: ReturnType<typeof makeKit> = makeKit({
+        singles: true,
         photos: 3,
         text: () => {
           if (!paused && kit.downloaded.length === 2) {
@@ -1779,6 +1681,7 @@ describe('the eval runner', () => {
 
     it('leaves nothing behind on the PC when nothing was read', async () => {
       const kit: ReturnType<typeof makeKit> = makeKit({
+        singles: true,
         photos: 2,
         text: () => {
           if (kit.runner.getState().phase === 'running') kit.runner.stop();
@@ -1818,6 +1721,7 @@ describe('the eval runner', () => {
     it('pauses between steps and continues when resumed', async () => {
       let paused = false;
       const kit: ReturnType<typeof makeKit> = makeKit({
+        singles: true,
         photos: 3,
         text: () => {
           if (!paused && kit.downloaded.length === 2) {
@@ -1904,6 +1808,7 @@ describe('the eval runner', () => {
 
     it('pulls a box a hair outside the picture into it, and leaves out a box with no area', async () => {
       const kit = makeKit({
+        singles: true,
         photos: 2,
         scenes: {
           'photo-001': {
@@ -1932,7 +1837,7 @@ describe('the eval runner', () => {
     };
 
     it('sends a single cover\'s product code from both engines, as a game', async () => {
-      const kit = makeKit({ photos: 2, scenes: { 'photo-002': cartridge } });
+      const kit = makeKit({ singles: true, photos: 2, scenes: { 'photo-002': cartridge } });
       await kit.runner.start();
       for (const engine of ['apple_model', 'vision_pipeline']) {
         const [, single] = rows(engine);
@@ -1942,7 +1847,7 @@ describe('the eval runner', () => {
 
     it('records a single cover\'s alternative codes from both engines, and no single code', async () => {
       const twoCodes: Partial<Scene> = { ...cartridge, text: [line('SUPER MARIO WORLD', 0.2, 0.2, 0.5, 0.1), line('SNS-8C-USA', 0.1, 0.85, 0.3, 0.04), line('SNS-BC-USA', 0.1, 0.9, 0.3, 0.04)] };
-      const kit = makeKit({ photos: 2, scenes: { 'photo-002': twoCodes } });
+      const kit = makeKit({ singles: true, photos: 2, scenes: { 'photo-002': twoCodes } });
       await kit.runner.start();
       for (const engine of ['apple_model', 'vision_pipeline']) {
         const [, single] = rows(engine);

@@ -130,7 +130,7 @@ export function createPipelineStore({ storage }: { storage: KeyValueStore }): St
             : [...s.items, item],
         })),
       finishRead: (snapId, { items, unreadableCount, engine, fellBackFrom, printKind }) => {
-        // The final reading supersedes what streamed (after a fallback or a merge of halves); crops already made are kept.
+        // The final reading supersedes what streamed (after a fallback); crops already made are kept.
         edit(snapId, (s) => ({
           ...s,
           phase: 'read',

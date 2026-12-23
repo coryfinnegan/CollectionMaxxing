@@ -12,7 +12,6 @@ const books = [modelItem('Dune', 'Dune', 0)];
 const scene: Scene = { read: okRead(books), extract: okRead(books), text: [line('Dune', 0.1, 0.1, 0.1, 0.5)] };
 
 const SINGLE_COVER: ReadOptions = { shotKind: 'single_cover' };
-const SHELF: ReadOptions = { shotKind: 'shelf_segment', combine: false };
 type Build = (vision: RecordingVision, settings: RecognitionSettings, tuning?: SingleShotTuning) => RecognitionEngine;
 const tiers: [string, Build, 'readCalls' | 'extractCalls'][] = [
   ['the picture model', (vision, settings, singleShotTuning) => new AppleModelEngine({ vision, settings: () => settings, newId: testIds, singleShotTuning }), 'readCalls'],
@@ -85,16 +84,6 @@ describe('the model budget of a single cover', () => {
       expect(reading?.items.length).toBeGreaterThan(0);
       expect(vision.readCalls).toHaveLength(1);
       expect(vision.extractCalls).toHaveLength(0);
-    });
-
-    it('lets a shelf shot take the whole server budget', async () => {
-      const { selector: s } = selector();
-      let reading: Awaited<ReturnType<typeof s.read>> | undefined;
-      void s.read(STILL, () => {}, SHELF).then((r) => (reading = r));
-      await jest.advanceTimersByTimeAsync(S.engine.modelTimeoutMs - 1);
-      expect(reading).toBeUndefined();
-      await jest.advanceTimersByTimeAsync(1);
-      expect(reading?.fellBackFrom).toBe('timeout');
     });
   });
 });

@@ -154,7 +154,7 @@ public static class EvalReport
         else
         {
             text.Append("The gate measures what the app shows, the combined row (`").Append(summary.Gate.Engine)
-                .AppendLine("`): on a shelf Vision's items plus the model's unconfirmed additions, on a single cover the model's read with the cover checks. The model-only and Vision-only sections below are for diagnosis.").AppendLine();
+                .AppendLine("`): on a shelf Vision's items plus the model's unconfirmed additions (where the run holds the model's shelf reads; the phone may read a shelf with Vision alone), on a single cover the model's read with the cover checks. The model-only and Vision-only sections below are for diagnosis.").AppendLine();
         }
 
         text.AppendLine(GateRowNote).AppendLine();
@@ -198,7 +198,7 @@ public static class EvalReport
             text.AppendLine().Append("## ").AppendLine(engine).AppendLine();
             if (engine == EvalCombination.Engine)
             {
-                text.AppendLine("The row the M3 gate measures, built from the rows above: the Vision text items first, then the Apple model's items Vision did not read (the scanner shows Vision's first). Shelf latency is Vision's plus the model's, a failed model's wait included (when it fails, Vision's items stand), since Vision reads and then the model does, and the first item is Vision's; single pictures are the model's own.").AppendLine();
+                text.AppendLine("The row the M3 gate measures, built from the rows above. A shelf is Vision's read, as the scanner shows it. A run from before may also hold the model's shelf reads: there it is the Vision text items first, then the Apple model's items Vision did not read, shelf latency is Vision's plus the model's (a failed model's wait included, and then Vision's items stand), and the first item is Vision's. Single pictures are the model's own.").AppendLine();
             }
 
             if (ServerEngines.Is(engine))
