@@ -10,6 +10,16 @@ import { MOCK_LIBRARY_ID, newMockId } from './data';
 const problem = (status: number, title: string) =>
   HttpResponse.json({ title, status }, { status, headers: { 'Content-Type': 'application/problem+json' } });
 
+/** The server's own words for a refusal (ProblemResults.ToProblem): a 409 names its reason in `code` and `type`. */
+export const conflict = (code: string, detail: string) =>
+  HttpResponse.json(
+    { type: `urn:collectionmaxxing:problem:${code}`, title: 'Conflict', status: 409, detail, code },
+    { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+  );
+
+/** What the real API answers to a write on a scan that was added or discarded (ScanningErrors.SessionClosed). */
+export const sessionClosed = () => conflict('scan.session_closed', 'This scan session is already finished. Start a new one to scan more.');
+
 type Known = {
   release: ReleaseDto;
   /** The copies in the library (owned, lent or missing). */
@@ -279,6 +289,7 @@ export const handlers = [
     const session = scanMock.sessions.get(String(params.id));
     if (!session) return problem(404, 'Not found');
     if (scanMock.role === 'viewer') return problem(403, 'Forbidden');
+    if (session.status === 'committed') return conflict('scan.already_committed', 'This scan session was already added to the library.');
     session.status = 'abandoned';
     return new HttpResponse(null, { status: 204 });
   }),
@@ -319,6 +330,7 @@ export const handlers = [
       // A bound capture (Review's "Scan barcode"): the row upgrades in place, through the same answers as a fresh scan.
       const bound = session.candidates.find((c) => c.id === boundId);
       if (!bound) return problem(404, 'Not found');
+      if (session.status !== 'open') return sessionClosed();
       const value = codes[0]?.value?.trim();
       if (codes.length !== 1 || !value) return problem(400, 'A bound batch carries one code.');
       bound.rawCode = value;
@@ -338,6 +350,7 @@ export const handlers = [
     if (codes.length > 50) return problem(422, 'At most 50 codes per request.');
     const replay = key ? session.answers.get(key) : undefined;
     if (replay) return HttpResponse.json({ candidates: replay });
+    if (session.status !== 'open') return sessionClosed(); // after the replay, like the server
 
     const answer: CandidateDto[] = [];
     for (const code of codes) {
@@ -366,6 +379,7 @@ export const handlers = [
     const session = scanMock.sessions.get(String(params.id));
     const candidate = session?.candidates.find((c) => c.id === params.cid);
     if (!session || !candidate) return problem(404, 'Not found');
+    if (session.status !== 'open') return sessionClosed();
     const body = (await request.json()) as { decision?: CandidateDto['decision'] | null; copies?: number | null };
     if (body.decision) candidate.decision = body.decision;
     if (body.copies) candidate.copies = body.copies;

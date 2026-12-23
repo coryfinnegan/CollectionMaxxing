@@ -59,6 +59,18 @@ function adoptLegacy(backend: KeyValueStore, libraryId: string) {
   }
 }
 
+/** The tray that holds this scan, or has it waiting to come back, and whose library it is. */
+export function findTray(sessionId: string): { tray: StoreApi<TrayStore>; libraryId?: string } | undefined {
+  const holds = (tray: StoreApi<TrayStore>) => {
+    const { sessionId: current, comingBack } = tray.getState();
+    return current === sessionId || !!comingBack?.includes(sessionId);
+  };
+  if (override) return holds(override) ? { tray: override } : undefined;
+  const backend = (storage ??= openStorage());
+  const libraryId = [...new Set([...readLibraries(backend), ...stores.keys()])].find((id) => holds(getTrayStore(id)));
+  return libraryId ? { tray: getTrayStore(libraryId), libraryId } : undefined;
+}
+
 /** Sign-out, unpair and account deletion: forget every library's tray. */
 export function clearTrayData() {
   override?.getState().wipe();

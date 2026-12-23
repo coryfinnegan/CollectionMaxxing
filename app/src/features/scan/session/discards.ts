@@ -7,6 +7,7 @@ import { ApiError } from '@/lib/http';
 import { useCardsStore } from '../cards/cardsStore';
 import { getPipelineStore, type PicSnap } from '../pipeline/pipelineStore';
 import { MemoryKeyValueStore, type KeyValueStore, type TrayStore } from '../tray/trayStore';
+import { letGoOnClosed } from './finished';
 import { recordDecision } from './rowDecisions';
 
 /** One reject the server has not confirmed yet. The id is the candidate: discarding twice queues once. */
@@ -91,7 +92,7 @@ export function pruneDiscarded(candidates: readonly Pick<CandidateDto, 'id' | 'd
 
 const defaultReject = async (sessionId: string, candidateId: string): Promise<void> => {
   const answered = recordDecision(candidateId);
-  const response = await decideCandidate(sessionId, candidateId, { decision: 'rejected' }).finally(answered);
+  const response = await decideCandidate(sessionId, candidateId, { decision: 'rejected' }).finally(answered).catch(letGoOnClosed(sessionId));
   if (response.status !== 200) throw new ApiError(response.status, {});
 };
 

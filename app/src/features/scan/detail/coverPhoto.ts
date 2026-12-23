@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import { uploadCandidatePhoto } from '@/api/generated/scanning/scanning';
 import { useCardsStore } from '../cards/cardsStore';
+import { letGoIfFinished } from '../session/finished';
 import { ApiError } from '@/lib/http';
 import { friendlyError } from '@/lib/problem';
 
@@ -53,6 +54,7 @@ export async function uploadCover(args: { canEdit: boolean; sessionId: string | 
     useCoverStore.getState().mark(candidateId, cropUri);
     return { ok: true };
   } catch (e) {
+    await letGoIfFinished(e, sessionId);
     const message = e instanceof ApiError && e.status === 413 ? TOO_BIG : friendlyError(e, "That didn't work. Your photo is still on your phone. Try again.");
     return { ok: false, reason: 'failed', message };
   } finally {

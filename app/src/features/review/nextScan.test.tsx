@@ -15,7 +15,7 @@ import { createSessionCountersStore, setSessionCountersStore } from '@/features/
 import { setSessionContextStorage } from '@/features/scan/session/sessionContext';
 import { clearTrayData, getTrayStore, setTrayStorage, setTrayStore } from '@/features/scan/tray/storage';
 import { createTrayStore, MemoryKeyValueStore } from '@/features/scan/tray/trayStore';
-import { MOCK_LIBRARY_ID } from '@/mocks/data';
+import { MOCK_LIBRARY_ID, mockAccount } from '@/mocks/data';
 import { resetItems } from '@/mocks/items';
 import { scanMock } from '@/mocks/scan';
 import { reviewMock } from '@/mocks/scan-review';
@@ -624,8 +624,13 @@ describe('a remembered scan and other libraries', () => {
   beforeEach(() => {
     setTrayStore(undefined);
     setTrayStorage(new MemoryKeyValueStore());
+    // Both are the person's own: a saved library that is not is one the app does not show (#964).
+    mockAccount.libraries.push({ ...mockAccount.libraries[0]!, id: OTHER, name: 'Other' });
   });
-  afterEach(() => setTrayStorage(undefined));
+  afterEach(() => {
+    setTrayStorage(undefined);
+    mockAccount.libraries = mockAccount.libraries.filter((l) => l.id !== OTHER);
+  });
 
   it('stays with its own library, and goes at sign-out', () => {
     trayOf(MOCK_LIBRARY_ID).setSessionId(NEXT);

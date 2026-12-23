@@ -23,6 +23,7 @@ import { dropCandidateLocally, dropPictureItemLocally, flushDiscardOutbox, getDi
 import { loadSessionSnapshot, mergeSnapshotIntoCards } from '@/features/scan/session/sessionApi';
 import { seedFromSnapshot } from '@/features/scan/session/sessionCounters';
 import { deciding, recordDecision } from '@/features/scan/session/rowDecisions';
+import { isSessionClosed, letGoIfFinished, letGoOnClosed } from '@/features/scan/session/finished';
 import type { TrayStore } from '@/features/scan/tray/trayStore';
 import { localDateString } from '@/lib/dates';
 import { ApiError } from '@/lib/http';
@@ -34,7 +35,9 @@ const keep = (sessionId: string, candidate: CandidateDto) => useCardsStore.getSt
 export async function patchCandidate(sessionId: string, candidateId: string, body: DecideCandidateRequest): Promise<CandidateDto> {
   const decided = deciding(sessionId);
   const answered = recordDecision(candidateId);
-  const response = await decideCandidate(sessionId, candidateId, body).finally(answered);
+  const response = await decideCandidate(sessionId, candidateId, body)
+    .finally(answered)
+    .catch(letGoOnClosed(sessionId));
   if (response.status !== 200) throw new ApiError(response.status, {});
   keep(sessionId, response.data);
   await decided([response.data]);
@@ -49,7 +52,9 @@ export async function searchCandidate(
 ): Promise<CandidateDto> {
   const decided = deciding(sessionId);
   const answered = recordDecision(candidateId);
-  const response = await searchForCandidate(sessionId, candidateId, { text, contextWorkIds }).finally(answered);
+  const response = await searchForCandidate(sessionId, candidateId, { text, contextWorkIds })
+    .finally(answered)
+    .catch(letGoOnClosed(sessionId));
   if (response.status !== 200) throw new ApiError(response.status, {});
   keep(sessionId, response.data);
   await decided([response.data]);
@@ -131,7 +136,10 @@ export async function submitBoundBarcode(
     sessionId,
     { codes: [{ value: code.value, symbology: code.symbology }], candidateId },
     { headers: { 'Idempotency-Key': key } },
-  );
+  ).catch(async (error: unknown) => {
+    await letGoIfFinished(error, sessionId);
+    throw error;
+  });
   if (response.status !== 200) throw new ApiError(response.status, {});
   const [upgraded] = response.data.candidates;
   if (!upgraded) throw new ApiError(response.status, {});
@@ -159,6 +167,15 @@ export async function loadIntoCards(sessionId: string): Promise<SessionReviewCon
 }
 
 /**
+ * A decision sent on the way to the commit. A finished scan refuses it, and the commit goes on all the same: this is how a retry
+ * after a lost answer looks, and only the commit, with the same key, can get the first answer back.
+ */
+export const decideForCommit = (sessionId: string, candidateId: string, body: DecideCandidateRequest): Promise<unknown> =>
+  patchCandidate(sessionId, candidateId, body).catch((error: unknown) => {
+    if (!isSessionClosed(error)) throw error;
+  });
+
+/**
  * Adds what is checked. The server only adds *accepted* candidates, so the decisions are made to match the
  * checkboxes first; then one commit (one transaction, one Idempotency-Key per attempt) that carries Add to, Status,
  * condition and the per-line overrides. Throws if the commit failed: nothing was added then.
@@ -172,11 +189,11 @@ export async function commitDraft(
   const chosen = committable(list, draft);
   const chosenIds = new Set(chosen.map((c) => c.id));
   for (const c of chosen) {
-    if (c.decision !== 'accepted') await patchCandidate(sessionId, c.id, { decision: 'accepted' });
+    if (c.decision !== 'accepted') await decideForCommit(sessionId, c.id, { decision: 'accepted' });
   }
   // Something accepted earlier from a scanner card but unticked here must not be added.
   for (const c of list) {
-    if (!chosenIds.has(c.id) && c.decision === 'accepted') await patchCandidate(sessionId, c.id, { decision: 'undecided' });
+    if (!chosenIds.has(c.id) && c.decision === 'accepted') await decideForCommit(sessionId, c.id, { decision: 'undecided' });
   }
 
   // The day on the phone dates the new items. It stays out of commitBody: a retry after midnight is the same commit.

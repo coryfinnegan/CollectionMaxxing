@@ -13,7 +13,8 @@ import { flushDiscardOutbox, withoutDiscarded } from '@/features/scan/session/di
 import { snapshotGate, watchDecisions } from '@/features/scan/session/rowDecisions';
 import { isSingleItemShot } from '@/features/scan/shotkind/shotKind';
 import { loadSessionSnapshot, mergeSnapshotIntoCards } from '@/features/scan/session/sessionApi';
-import { useLibraryStore } from '@/state/library';
+import { cardIds, holdScan } from '@/features/scan/session/finished';
+import { shownLibraryId, useShownLibrary } from '@/features/scan/session/shownLibrary';
 import { loadSessionMemory, resolveReviewDefaults } from '@/features/scan/session/sessionContext';
 import { useLibraryRole } from '@/features/scan/session/useScanSession';
 import { getTrayStore } from '@/features/scan/tray/storage';
@@ -21,7 +22,7 @@ import type { TrayStore } from '@/features/scan/tray/trayStore';
 import { haptics } from '@/lib/haptics';
 import { ApiError } from '@/lib/http';
 import { friendlyError } from '@/lib/problem';
-import { commitDraft, discardCandidates, loadIntoCards, patchCandidate, rowsNotAdded, searchCandidate, skipCandidate, undoCommit } from './api';
+import { commitDraft, decideForCommit, discardCandidates, loadIntoCards, patchCandidate, rowsNotAdded, searchCandidate, skipCandidate, undoCommit } from './api';
 import { canCommit, groupCandidates, groupOf, reviewable } from './grouping';
 import { emptyWalk, stillReadingLine, undoWalk, type Answer, type WalkState } from './walk';
 import { getWalkStore } from './walkStore';
@@ -50,12 +51,6 @@ export const DECISION_WAIT_MS = 3_000;
 
 const isCoverRow = (c: CandidateDto) => isSingleItemShot(c.shotKind ?? undefined);
 
-/** Every row the cards store holds now, whatever it shows of it. */
-const cardIds = () => {
-  const { byId, skipped, holding } = useCardsStore.getState();
-  return [byId, skipped, holding].flatMap((rows) => Object.keys(rows));
-};
-
 /** Waits for `work`, but no longer than the person should. */
 const withinWait = (work: Promise<unknown>) =>
   new Promise<void>((resolve) => {
@@ -78,6 +73,7 @@ export function useReview({
   undoMs?: number;
 }) {
   const { role, canAdd } = useLibraryRole(libraryId);
+  useShownLibrary();
   const queryClient = useQueryClient();
   const byId = useCardsStore((s) => s.byId);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
@@ -100,6 +96,15 @@ export function useReview({
   const undoing = useRef(false);
   const attempt = useRef<{ signature: string; key: string } | null>(null);
   const celebrationKey = useRef(0);
+  /** The scan of an Add whose outcome is not known: it stays on the phone, so the same Add can be sent again (#964). */
+  const unanswered = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      unanswered.current?.();
+      unanswered.current = null;
+    },
+    [sessionId],
+  );
 
   const dismissCelebration = useCallback(() => setCelebration(null), []);
 
@@ -400,6 +405,10 @@ export function useReview({
     inFlight.current = true;
     setCommitting(true);
     setCommitError(null);
+    // The scan stays on the phone while Add is on its way: a code or a photo refused meanwhile waits for the answer.
+    unanswered.current?.();
+    unanswered.current = null;
+    const release = holdScan(sessionId);
     const rowsOfThisScan = cardIds(); // at the tap: after a wait the tray and the cards can be another scan's
     // Only what was listed at the tap is added: a row can arrive during the awaits below, and nobody has seen it.
     const listed = new Set([...list, ...rescued].map((c) => c.id));
@@ -415,12 +424,13 @@ export function useReview({
     for (const c of rescued) {
       try {
         const pick = draft.picks[c.id];
-        await patchCandidate(sessionId, c.id, pick ? { releaseId: pick } : { decision: 'accepted' });
+        await decideForCommit(sessionId, c.id, pick ? { releaseId: pick } : { decision: 'accepted' });
         flushed.push(c.id);
       } catch (error) {
         setCommitError(`${friendlyError(error)} Nothing was added, and your picks are still checked.`);
         inFlight.current = false;
         setCommitting(false);
+        release();
         return;
       }
     }
@@ -430,7 +440,7 @@ export function useReview({
       setRowBusy((b) => ({ ...b, [c.id]: true }));
       setRowErrors(({ [c.id]: _cleared, ...rest }) => rest);
       try {
-        await patchCandidate(sessionId, c.id, { releaseId: option.id });
+        await decideForCommit(sessionId, c.id, { releaseId: option.id });
         flushed.push(c.id);
         setChecked(c.id, true); // the tap chose this edition: it stays in the commit even when owned
       } catch (error) {
@@ -439,6 +449,7 @@ export function useReview({
         setRowBusy((b) => ({ ...b, [c.id]: false }));
         inFlight.current = false;
         setCommitting(false);
+        release();
         return;
       }
       setRowBusy((b) => ({ ...b, [c.id]: false }));
@@ -471,7 +482,7 @@ export function useReview({
       const held = store.getState().sessionId;
       if (held === null || held === sessionId) {
         // The cards are shared by the libraries: after a switch during Add they are the other library's, and only these rows go.
-        const shown = useLibraryStore.getState().activeLibraryId;
+        const shown = shownLibraryId();
         if (shown && shown !== libraryId) useCardsStore.getState().closeScan(sessionId, rowsOfThisScan);
         else useCardsStore.getState().endSession(sessionId, rowsOfThisScan);
         setSkipped([]); // its skipped rows can no longer be put back
@@ -499,8 +510,11 @@ export function useReview({
       });
       void haptics.succeed();
     } catch (error) {
+      // No answer, or a server that fell over: it may have added them. Sending the same Add again finds out.
+      if (!(error instanceof ApiError) || error.status >= 500) unanswered.current = holdScan(sessionId);
       setCommitError(`${friendlyError(error)} Nothing was added, and your picks are still checked.`);
     } finally {
+      release();
       inFlight.current = false;
       setCommitting(false);
     }

@@ -147,6 +147,8 @@ export type FlushDeps = {
   sendBatch(sessionId: string, batch: Batch): Promise<void>;
   /** Maps a failure to `offline` (retry later, show QUEUED) or a message to show. */
   classify(error: unknown): { offline: true } | { offline: false; message: string; resetSession?: boolean };
+  /** Lets go of the scan when the send failed because the server has finished it. True when it did (#964). */
+  letGo?(store: StoreApi<TrayStore>, sessionId: string, error: unknown): Promise<boolean>;
 };
 
 const inFlight = new WeakMap<object, Promise<void>>();
@@ -159,29 +161,38 @@ export function flushTray(store: StoreApi<TrayStore>, deps: FlushDeps): Promise<
   const running = inFlight.get(store);
   if (running) return running;
   const run = (async () => {
-    store.getState().plan();
-    if (store.getState().outbox.length === 0) return;
-    let sessionId = store.getState().sessionId;
-    try {
-      if (!sessionId) {
-        const made = await deps.createSession();
-        // A scan can have taken the tray meanwhile (Undo, or one coming back): it is not replaced, the codes go into it.
-        sessionId = store.getState().sessionId ?? made;
-        store.getState().setSessionId(sessionId);
-      }
-      while (store.getState().outbox.length > 0) {
-        const batch = store.getState().outbox[0]!;
-        await deps.sendBatch(sessionId, batch);
-        store.getState().confirm(batch.key);
-      }
-      store.getState().setOnline(true);
-    } catch (error) {
-      const outcome = deps.classify(error);
-      if (outcome.offline) store.getState().setOnline(false);
-      else {
-        // Only the session this send went to: the tray may have moved on to the next scan meanwhile (#962).
-        if (outcome.resetSession && sessionId) store.getState().dropSession(sessionId);
-        store.getState().setOnline(true, outcome.message);
+    // A second round only after a finished scan was let go of: what was waiting goes to a new one at once.
+    for (let round = 0; round < 2; round++) {
+      store.getState().plan();
+      if (store.getState().outbox.length === 0) return;
+      let sessionId = store.getState().sessionId;
+      try {
+        if (!sessionId) {
+          const made = await deps.createSession();
+          // A scan can have taken the tray meanwhile (Undo, or one coming back): it is not replaced, the codes go into it.
+          sessionId = store.getState().sessionId ?? made;
+          store.getState().setSessionId(sessionId);
+        }
+        while (store.getState().outbox.length > 0) {
+          const batch = store.getState().outbox[0]!;
+          await deps.sendBatch(sessionId, batch);
+          store.getState().confirm(batch.key);
+        }
+        store.getState().setOnline(true);
+        return;
+      } catch (error) {
+        if (sessionId && (await deps.letGo?.(store, sessionId, error))) {
+          store.getState().setOnline(true);
+          continue;
+        }
+        const outcome = deps.classify(error);
+        if (outcome.offline) store.getState().setOnline(false);
+        else {
+          // Only the session this send went to: the tray may have moved on to the next scan meanwhile (#962).
+          if (outcome.resetSession && sessionId) store.getState().dropSession(sessionId);
+          store.getState().setOnline(true, outcome.message);
+        }
+        return;
       }
     }
   })().finally(() => inFlight.delete(store));

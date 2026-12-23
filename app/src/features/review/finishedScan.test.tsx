@@ -1,0 +1,274 @@
+// The server says a scan is finished (added or discarded) and the phone did not know: it was closed before Add's answer came (#964).
+// The phone lets go of that scan and carries on with a new one. A scan that is really open is never let go of, nothing is sent or
+// added twice, and a retried Add still gets its first answer.
+import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react-native';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { HttpResponse, http } from 'msw';
+import { createElement, type ReactNode } from 'react';
+import { useWindowDimensions } from 'react-native';
+import type { CandidateDto } from '@/api/generated/models';
+import { useCardsStore } from '@/features/scan/cards/cardsStore';
+import { useCloseScanner } from '@/features/scan/close/useCloseScanner';
+import { uploadCover, setCropReader } from '@/features/scan/detail/coverPhoto';
+import { createPipelineStore, setPipelineStore } from '@/features/scan/pipeline/pipelineStore';
+import { createDiscardOutbox, flushDiscardOutbox, getDiscardOutbox, setDiscardOutbox } from '@/features/scan/session/discards';
+import { acceptCandidate, flushDeps } from '@/features/scan/session/sessionApi';
+import { createSessionCountersStore, setSessionCountersStore } from '@/features/scan/session/sessionCounters';
+import { setSessionContextStorage } from '@/features/scan/session/sessionContext';
+import { getTrayStore, setTrayStore } from '@/features/scan/tray/storage';
+import { createTrayStore, flushTray, MemoryKeyValueStore } from '@/features/scan/tray/trayStore';
+import { MOCK_LIBRARY_ID } from '@/mocks/data';
+import { resetItems } from '@/mocks/items';
+import { conflict, scanMock } from '@/mocks/scan';
+import { reviewMock } from '@/mocks/scan-review';
+import { server } from '@/mocks/server';
+import { renderWithProviders } from '@/test/render';
+import { patchCandidate } from './api';
+import { createProvisionalOutbox, setProvisionalOutbox } from './provisionals';
+import { ReviewList } from './ReviewList';
+import { candidate, release } from './testData';
+import { useReview } from './useReview';
+import { createWalkStore, setWalkStore } from './walkStore';
+
+jest.mock('react-native/Libraries/Utilities/useWindowDimensions', () => ({
+  __esModule: true,
+  default: jest.fn(),
+}));
+
+const SESSION = 'a0000000-0000-4000-8000-000000000001';
+const COMMIT = '*/api/v1/scan-sessions/:id/commit';
+const BARCODES = '*/api/v1/scan-sessions/:id/barcodes';
+
+const session = () => scanMock.sessions.get(SESSION)!;
+const seed = (rows: CandidateDto[], status: 'open' | 'committed' | 'abandoned' = 'open') =>
+  scanMock.sessions.set(SESSION, { id: SESSION, libraryId: MOCK_LIBRARY_ID, seq: 100, candidates: rows, answers: new Map(), status, provisionals: [] });
+const row = (title: string, n: number, extra: Partial<CandidateDto> = {}) => candidate({ release: release(n, title, { format: 'paperback' }), ...extra });
+
+const tray = () => getTrayStore(MOCK_LIBRARY_ID).getState();
+const flush = () => act(async () => void (await flushTray(getTrayStore(MOCK_LIBRARY_ID), flushDeps(MOCK_LIBRARY_ID))));
+/** A code the phone sent and the server confirmed, before. */
+const sent = (code: string) => {
+  tray().scan({ value: code, symbology: 'ean-13' });
+  tray().plan();
+  for (const batch of [...tray().outbox]) tray().confirm(batch.key);
+};
+const codesOn = (id: string) => scanMock.sessions.get(id)!.candidates.map((c) => c.rawCode);
+const sendsOf = (code: string) => scanMock.barcodeRequests.filter((r) => r.codes.includes(code));
+const cards = () => Object.keys(useCardsStore.getState().byId);
+
+const gate = () => {
+  let open: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (open = resolve));
+  return {
+    held,
+    release: () =>
+      act(async () => {
+        open();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }),
+  };
+};
+const open = () => renderWithProviders(<ReviewList libraryId={MOCK_LIBRARY_ID} sessionId={SESSION} onOpenResult={jest.fn()} />);
+const useReviewOf = (sessionId: string) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+  return renderHook(() => useReview({ libraryId: MOCK_LIBRARY_ID, sessionId }), { wrapper });
+};
+const press = async (label: string) => {
+  const target = await screen.findByLabelText(label);
+  await act(async () => void fireEvent.press(target));
+};
+
+beforeEach(() => {
+  (useWindowDimensions as unknown as jest.Mock).mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
+  scanMock.reset();
+  reviewMock.reset();
+  resetItems();
+  useCardsStore.getState().reset();
+  setSessionContextStorage(new MemoryKeyValueStore());
+  setProvisionalOutbox(createProvisionalOutbox({ storage: new MemoryKeyValueStore() }));
+  setDiscardOutbox(createDiscardOutbox({ storage: new MemoryKeyValueStore() }));
+  setTrayStore(createTrayStore({ storage: new MemoryKeyValueStore() }));
+  setPipelineStore(createPipelineStore({ storage: new MemoryKeyValueStore() }));
+  setSessionCountersStore(createSessionCountersStore({ storage: new MemoryKeyValueStore() }));
+  setWalkStore(createWalkStore({ storage: new MemoryKeyValueStore() }));
+  tray().setSessionId(SESSION);
+});
+afterEach(() => {
+  jest.restoreAllMocks();
+  setCropReader();
+  setSessionContextStorage(undefined);
+  setProvisionalOutbox(undefined);
+  setDiscardOutbox(undefined);
+  setTrayStore(undefined);
+  setPipelineStore(undefined);
+  setSessionCountersStore(undefined);
+  setWalkStore(undefined);
+});
+
+describe('a code for a scan the server has finished', () => {
+  it.each(['committed', 'abandoned'] as const)('goes to a new scan, once, when the old one was %s', async (status) => {
+    const alien = row('Alien', 1);
+    seed([alien], status);
+    sent('111');
+    useCardsStore.getState().merge([alien]);
+    tray().scan({ value: '999', symbology: 'ean-13' });
+
+    await flush();
+
+    const next = tray().sessionId!;
+    expect(next).not.toBe(SESSION);
+    expect(codesOn(next)).toEqual(['999']);
+    expect(sendsOf('999').map((r) => r.sessionId)).toEqual([SESSION, next]);
+    expect(sendsOf('111')).toEqual([]);
+    expect(tray().lines.map((l) => [l.code, l.copies, l.sentCopies])).toEqual([['999', 1, 1]]);
+    expect(tray().problem).toBeNull();
+    expect(cards()).not.toContain(alien.id);
+  });
+
+  it('is kept for its scan when the server says that one is open', async () => {
+    seed([row('Alien', 1)]);
+    server.use(http.post(BARCODES, () => conflict('scan.session_closed', 'Finished.')));
+    sent('111');
+    tray().scan({ value: '999', symbology: 'ean-13' });
+
+    await flush();
+
+    expect(tray().sessionId).toBe(SESSION);
+    expect(tray().lines.map((l) => l.code)).toEqual(['111', '999']);
+    expect(tray().outbox).toHaveLength(1);
+  });
+
+  it('keeps its scan on any other 409', async () => {
+    seed([row('Alien', 1)], 'committed');
+    server.use(http.post(BARCODES, () => conflict('idempotency.key_reused', 'That key was used.')));
+    tray().scan({ value: '999', symbology: 'ean-13' });
+
+    await flush();
+
+    expect(tray().sessionId).toBe(SESSION);
+  });
+});
+
+describe('a decision, a photo or Discard on a finished scan', () => {
+  it.each([
+    ['a decision in Review', (c: CandidateDto) => patchCandidate(SESSION, c.id, { decision: 'rejected' })],
+    ['an Add on a card', (c: CandidateDto) => acceptCandidate(SESSION, c)],
+  ])('%s lets go of it', async (_name, decide) => {
+    const alien = row('Alien', 1);
+    seed([alien], 'committed');
+    useCardsStore.getState().merge([alien]);
+
+    await act(async () => void (await decide(alien).catch(() => undefined)));
+
+    expect(tray().sessionId).toBeNull();
+    expect(cards()).toEqual([]);
+  });
+
+  it('a queued discard lets go of it', async () => {
+    const alien = row('Alien', 1);
+    seed([alien], 'committed');
+    getDiscardOutbox().enqueue({ libraryId: MOCK_LIBRARY_ID, sessionId: SESSION, candidateId: alien.id });
+
+    await act(async () => void (await flushDiscardOutbox({ libraryId: MOCK_LIBRARY_ID })));
+
+    expect(tray().sessionId).toBeNull();
+  });
+
+  it('"Use my photo" lets go of it', async () => {
+    const alien = row('Alien', 1);
+    seed([alien], 'committed');
+    setCropReader(async () => new Blob(['x'], { type: 'image/jpeg' }));
+
+    await act(async () => void (await uploadCover({ canEdit: true, sessionId: SESSION, candidateId: alien.id, cropUri: 'file:///c.jpg' })));
+
+    expect(tray().sessionId).toBeNull();
+  });
+
+  it.each(['committed', 'abandoned'] as const)('Discard on a scan that was %s is done, not refused', async (status) => {
+    seed([row('Alien', 1)], status);
+    sent('111');
+    const left = jest.fn();
+    const { result } = await renderHook(() => useCloseScanner({ store: getTrayStore(MOCK_LIBRARY_ID), libraryId: MOCK_LIBRARY_ID, onLeave: left, onReview: jest.fn() }));
+
+    await act(async () => result.current.request());
+    await act(async () => result.current.choose('discard'));
+
+    await waitFor(() => expect(left).toHaveBeenCalled());
+    expect(tray().sessionId).toBeNull();
+    expect(tray().lines).toEqual([]);
+  });
+});
+
+describe('Add whose answer was lost', () => {
+  const lose = () => (reviewMock.loseNextCommitAnswer = true);
+
+  it('is replayed with the same key although a code was waiting', async () => {
+    seed([row('Alien', 1)]);
+    lose();
+    await open();
+    await press('Add 1 item');
+    await screen.findByText(/Nothing was added/);
+    tray().scan({ value: '999', symbology: 'ean-13' });
+    await flush();
+    expect(tray().sessionId).toBe(SESSION);
+
+    await press('Add 1 item');
+
+    await screen.findByText('Added 1 item');
+    expect(reviewMock.commits[1]!.key).toBe(reviewMock.commits[0]!.key);
+    expect(reviewMock.made.get(SESSION)).toHaveLength(1);
+    await flush();
+    expect(codesOn(tray().sessionId!)).toEqual(['999']);
+  });
+
+  it('is replayed although a staged pick is sent again first', async () => {
+    const pick = candidate({
+      resolution: 'ambiguous',
+      decision: 'undecided',
+      release: null,
+      alternatives: [release(2, 'Dune A', { format: 'paperback' }), release(3, 'Dune B', { format: 'hardcover' })] as never,
+    });
+    seed([row('Alien', 1), pick]);
+    lose();
+    const { result } = await useReviewOf(SESSION);
+    await waitFor(() => expect(result.current.count).toBe(1));
+    await act(async () => result.current.select(pick, (pick.alternatives as unknown as ReturnType<typeof release>[])[1]!));
+    await act(async () => void (await result.current.commit()));
+    expect(result.current.commitError).toContain('Nothing was added');
+
+    await act(async () => void (await result.current.commit()));
+
+    expect(result.current.toast?.message).toBe('Added 2 items');
+    expect(new Set(reviewMock.commits.map((c) => c.key)).size).toBe(1);
+    expect(reviewMock.made.get(SESSION)).toHaveLength(2);
+  });
+
+  it('keeps the scan while Add is still on its way', async () => {
+    seed([row('Alien', 1)]);
+    const answer = gate();
+    server.use(
+      http.post(
+        COMMIT,
+        async () => {
+          session().status = 'committed';
+          await answer.held;
+          return HttpResponse.json({ created: 1, skipped: 0, itemIds: ['x'] });
+        },
+        { once: true },
+      ),
+    );
+    await open();
+    await press('Add 1 item');
+    tray().scan({ value: '999', symbology: 'ean-13' });
+    await flush();
+    expect(tray().sessionId).toBe(SESSION);
+
+    await answer.release();
+
+    await screen.findByText('Added 1 item');
+    await flush();
+    expect(codesOn(tray().sessionId!)).toEqual(['999']);
+    expect(sendsOf('999')).toHaveLength(2);
+  });
+});

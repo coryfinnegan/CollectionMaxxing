@@ -21,6 +21,7 @@ import { useAutoCommitUndoStore } from './autoCommitUndo';
 import { enterScanner, flushDeps, followSession, isScannerOpen, loadSessionSnapshot, mergeSnapshotIntoCards, resumeCursor } from './sessionApi';
 import { flushDiscardOutbox, getDiscardOutbox } from './discards';
 import { seedFromSnapshot } from './sessionCounters';
+import { useShownLibrary } from './shownLibrary';
 import type { StoreApi } from 'zustand/vanilla';
 
 export type SessionTuning = { retryMs?: number; pollMs?: number; resendMs?: number; flashMs?: number; noticeMs?: number };
@@ -70,6 +71,7 @@ export function useScanSession({
   // An answer for a library's session that lands after the person switched to another library (or discarded the scan) is not
   // drawn into the cards the other library shows.
   useEffect(() => enterScanner(store), [store]);
+  useShownLibrary();
   const deps = useMemo(
     () =>
       flushDeps(

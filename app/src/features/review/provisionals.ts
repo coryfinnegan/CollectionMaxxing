@@ -11,6 +11,7 @@ import { MemoryKeyValueStore, type KeyValueStore } from '@/features/scan/tray/tr
 import { ApiError } from '@/lib/http';
 import { friendlyError } from '@/lib/problem';
 import { recordDecision } from '@/features/scan/session/rowDecisions';
+import { letGoIfFinished } from '@/features/scan/session/finished';
 
 /** The server takes crops up to 1 MB; check here so a too-big file is never sent. */
 export const MAX_CROP_BYTES = 1024 * 1024;
@@ -111,6 +112,7 @@ export async function keepAsUnverified(args: {
       useCardsStore.getState().merge([kept.candidate], { announce: false, sessionId });
       return { ok: true };
     } catch (error) {
+      await letGoIfFinished(error, sessionId);
       if (error instanceof ApiError && error.status === 409) return { ok: false, reason: 'stale' };
       if (!isTryAgainLater(error)) throw error;
       getProvisionalOutbox().enqueue({ libraryId, sessionId, candidateId: candidate.id, cropUri });

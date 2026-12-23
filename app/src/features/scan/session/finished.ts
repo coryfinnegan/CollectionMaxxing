@@ -1,0 +1,91 @@
+// A scan the server has finished (added or discarded) that the phone still holds, because the answer that would have said so never
+// arrived (#964). The server refuses everything sent to it (409 `scan.session_closed`), so the phone lets go of it and carries on
+// with a new scan. A scan the server calls open is never let go of.
+import type { StoreApi } from 'zustand/vanilla';
+import { getScanSession } from '@/api/generated/scanning/scanning';
+import { ApiError } from '@/lib/http';
+import { useCardsStore } from '../cards/cardsStore';
+import { findTray } from '../tray/storage';
+import type { TrayStore } from '../tray/trayStore';
+import { shownLibraryId } from './shownLibrary';
+
+const CLOSED = 'scan.session_closed';
+
+/** A tray that has the scan, and whose it is. */
+type Held = { tray: StoreApi<TrayStore>; libraryId?: string };
+
+export const isSessionClosed = (error: unknown): boolean =>
+  error instanceof ApiError && error.status === 409 && (error.problem.code === CLOSED || (error.problem.type?.endsWith(CLOSED) ?? false));
+
+const held = new Map<string, number>();
+
+/**
+ * Keeps a scan on the phone while someone is finding out what became of it: an Add on its way, or one whose answer was lost and can
+ * still be sent again, or a screen loading it. Returns what lets it go again (once).
+ */
+export function holdScan(sessionId: string): () => void {
+  held.set(sessionId, (held.get(sessionId) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const left = (held.get(sessionId) ?? 1) - 1;
+    if (left > 0) held.set(sessionId, left);
+    else held.delete(sessionId);
+  };
+}
+
+/** Every row the cards store holds now, whatever it shows of it. */
+export const cardIds = () => {
+  const { byId, skipped, holding } = useCardsStore.getState();
+  return [byId, skipped, holding].flatMap((rows) => Object.keys(rows));
+};
+
+/**
+ * The finished scan leaves the phone as it does after Add: its cards, and the lines the server has in full. What the server never
+ * took stays and starts the next scan. When the tray has moved on already, only the memory of this scan goes.
+ */
+export function letGoOfScan(tray: StoreApi<TrayStore>, sessionId: string, libraryId: string | undefined): void {
+  const state = tray.getState();
+  if (state.sessionId !== sessionId) {
+    useCardsStore.getState().closeScan(sessionId, []);
+    state.dropSession(sessionId);
+    return;
+  }
+  // The cards are shared by the libraries: with another one shown they are its rows, and stay.
+  const shown = shownLibraryId();
+  if (libraryId && shown && shown !== libraryId) useCardsStore.getState().closeScan(sessionId, []);
+  else useCardsStore.getState().endSession(sessionId, cardIds());
+  state.closeSession();
+}
+
+/** Whether the server itself calls this scan finished (or has none). Not known counts as no. */
+async function isOver(sessionId: string): Promise<boolean> {
+  try {
+    const response = await getScanSession(sessionId, { since: 2_147_483_647 }); // the status is all that is wanted: no rows
+    return response.status === 200 && response.data.status !== 'open';
+  } catch (error) {
+    return error instanceof ApiError && error.status === 404;
+  }
+}
+
+/**
+ * For a request the server refused: when it was refused because the scan is finished, lets go of it. True when it did.
+ * The server is asked once more first, so a late refusal cannot take away a scan that Undo has opened again meanwhile.
+ */
+export async function letGoIfFinished(error: unknown, sessionId: string, at?: Held): Promise<boolean> {
+  if (!isSessionClosed(error) || held.has(sessionId) || !(at ?? findTray(sessionId))) return false;
+  if (!(await isOver(sessionId))) return false;
+  const found = at ?? findTray(sessionId); // it can have moved meanwhile
+  if (!found || held.has(sessionId)) return false;
+  letGoOfScan(found.tray, sessionId, found.libraryId);
+  return true;
+}
+
+/** For a request that rethrows: `request.catch(letGoOnClosed(sessionId))`. */
+export const letGoOnClosed =
+  (sessionId: string) =>
+  async (error: unknown): Promise<never> => {
+    await letGoIfFinished(error, sessionId);
+    throw error;
+  };
