@@ -3,12 +3,15 @@ using System.Text;
 using System.Text.Json;
 using CollectionMaxxing.Application.Catalog.Providers;
 using CollectionMaxxing.Application.Evals;
+using CollectionMaxxing.Application.Scanning;
 using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Infrastructure.Providers.Igdb;
 using CollectionMaxxing.TestSupport;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Shouldly;
 using WireMock;
+using WireMock.Matchers;
 using WireMock.RequestBuilders;
 using WireMock.ResponseBuilders;
 using WireMock.Types;
@@ -205,6 +208,107 @@ public class IgdbExactTitleTests(PostgresFixture db) : DatabaseTest(db)
 
         results.Select(r => r.ExternalId).ShouldBe(["1", "2", "3"]);
         report.Failed.ShouldBeFalse();
+        host.Requests("/v4/games").ShouldBe(2); // the optional query is sent once, never retried
+    }
+
+    [Fact]
+    public async Task Running_out_of_time_during_the_exact_name_query_leaves_the_first_page_standing()
+    {
+        using var host = ProviderHost.Create(Db);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        CancelDuring(host, budget, IsExactQuery);
+
+        var results = await host.Get<IgdbProvider>().SearchAsync(LionKing, budget.Token);
+
+        results.Select(r => r.ExternalId).ShouldBe(["1", "2", "3"]);
+    }
+
+    [Fact]
+    public async Task Running_out_of_time_during_the_title_search_is_still_a_cancellation()
+    {
+        using var host = ProviderHost.Create(Db);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        CancelDuring(host, budget, body => !IsExactQuery(body));
+
+        await Should.ThrowAsync<OperationCanceledException>(() => host.Get<IgdbProvider>().SearchAsync(LionKing, budget.Token));
+    }
+
+    // Cancels the caller's token while IGDB is still working on the query <paramref name="during"/> picks.
+    private static void CancelDuring(ProviderHost host, CancellationTokenSource budget, Func<string, bool> during)
+    {
+        host.StubIgdbToken();
+        host.Server.Given(Request.Create().WithPath("/v4/games").UsingPost()).RespondWith(Response.Create().WithCallback(request =>
+        {
+            if (during(request.Body!))
+            {
+                budget.Cancel();
+            }
+
+            var message = new ResponseMessage
+            {
+                StatusCode = 200,
+                BodyData = new BodyData { BodyAsString = Games(Variants), DetectedBodyType = BodyType.String },
+            };
+            message.AddHeader("Content-Type", "application/json");
+            return message;
+        }));
+    }
+
+    [Fact]
+    public async Task A_read_whose_time_runs_out_on_the_exact_name_query_keeps_what_the_title_search_found()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var host = ProviderHost.Create(Db);
+        host.StubIgdbToken();
+        var page = Games([.. Enumerable.Range(1, 10).Select(n => ((long)n, $"The Lion King: Part {n}", Genesis))]);
+        host.Server.Given(Request.Create().WithPath("/v4/games").UsingPost()).AtPriority(2)
+            .RespondWith(Response.Create().WithHeader("Content-Type", "application/json").WithBody(page));
+        host.Server.Given(Request.Create().WithPath("/v4/games").UsingPost().WithBody(new WildcardMatcher("fields *"))).AtPriority(1)
+            .RespondWith(Response.Create().WithHeader("Content-Type", "application/json")
+                .WithBody(Games((99, "The Lion King", Genesis))).WithDelay(TimeSpan.FromSeconds(3)));
+        var provider = host.Get<IgdbProvider>();
+        await provider.SearchAsync(new CatalogQuery { Title = "Aladdin" }, ct); // the token and the database are warm before the clock runs
+        // Asking the providers touches neither database.
+        var resolver = new TextSearchResolver(null!, null!, [provider], new ScanningOptions(), NullLogger<TextSearchResolver>.Instance);
+
+        var answers = await resolver.AskProvidersAsync(
+            new CatalogQuery { Title = "The Lion King", Kind = WorkKind.Game }, TimeSpan.FromSeconds(2), ct);
+
+        answers.Found.Count.ShouldBe(10);
+        answers.AnyFailed.ShouldBeFalse();
+        Bodies(host).Count(IsExactQuery).ShouldBeLessThanOrEqualTo(1);
+    }
+
+    [Fact]
+    public async Task Two_titles_never_share_an_exact_answer()
+    {
+        using var host = ProviderHost.Create(Db);
+        host.StubIgdbToken();
+        host.Server.Given(Request.Create().WithPath("/v4/games").UsingPost()).AtPriority(3)
+            .RespondWith(Response.Create().WithHeader("Content-Type", "application/json").WithBody(Games(Variants)));
+        foreach (var (id, name) in new[] { (9L, "The Lion King"), (19L, "Aladdin") })
+        {
+            host.Server.Given(Request.Create().WithPath("/v4/games").UsingPost().WithBody(new WildcardMatcher($"fields *\"{name}\"*"))).AtPriority(1)
+                .RespondWith(Response.Create().WithHeader("Content-Type", "application/json").WithBody(Games((id, name, Genesis))));
+        }
+
+        var lionKing = await SearchAsync(host, LionKing);
+        var aladdin = await SearchAsync(host, LionKing with { Title = "Aladdin" });
+
+        lionKing[0].ExternalId.ShouldBe("9");
+        aladdin[0].ExternalId.ShouldBe("19");
+    }
+
+    [Fact]
+    public async Task A_page_is_full_by_what_igdb_returned_even_when_an_entry_cannot_be_used()
+    {
+        using var host = ProviderHost.Create(Db);
+        var page = """[{"id":1,"name":"The Lion King Legend"},{"id":2,"name":"The Lion King II"},{"id":3}]""";
+        Stub(host, page, Games((9, "The Lion King", Genesis)));
+
+        var results = await SearchAsync(host, LionKing);
+
+        results[0].ExternalId.ShouldBe("9");
     }
 
     [Theory]
