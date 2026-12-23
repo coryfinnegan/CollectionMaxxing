@@ -80,6 +80,9 @@ public sealed record CoverComparison(int Inliers, int CaptureKeypoints, int Cove
 {
     /// <summary>The cover is narrower than <see cref="CoverVerification.MinCoverWidth"/>, so nothing was compared.</summary>
     public bool CoverTooSmall { get; init; }
+
+    /// <summary>The width of the cover as it was compared, after any scale-down; 0 when nothing says.</summary>
+    public int CoverWidth { get; init; }
 }
 
 /// <summary>
@@ -149,7 +152,8 @@ public static class CoverVerification
     /// console, say) then both read as strong: only a gap in what was actually matched tells them apart. The gap has to
     /// be this wide because a wider picture yields more inliers: the same art with another banner reached 2.63 times
     /// the right cover's when the right one was 300 px wide and the wrong one 800 (1.04 at equal widths), while a right
-    /// edition against another one is usually far beyond it.
+    /// edition against another one is usually far beyond it. A picked cover wider than the other needs that much more
+    /// again, in proportion: on a clean photo width alone has carried a wrong cover past this.
     /// </summary>
     public const double MinInlierLead = 2.75;
 
@@ -196,7 +200,8 @@ public static class CoverVerification
     /// <paramref name="alternatives"/> went uncompared: that one could be the right edition.
     /// </summary>
     public static (IReadOnlyList<RankedCover> Ranked, Guid? Preselected) Rank(
-        IReadOnlyList<(Guid ReleaseId, double TextScore, int Inliers)> compared, int alternatives, CoverVerifyOptions options)
+        IReadOnlyList<(Guid ReleaseId, double TextScore, int Inliers)> compared, int alternatives, CoverVerifyOptions options,
+        IReadOnlyDictionary<Guid, int>? widths = null)
     {
         ArgumentNullException.ThrowIfNull(compared);
         ArgumentNullException.ThrowIfNull(options);
@@ -212,7 +217,8 @@ public static class CoverVerification
 
         Guid? preselected = null;
         if (ranked.Count > 0 && ranked.Count == alternatives && ranked[0].Visual >= 1.0
-            && ranked.Skip(1).All(other => ranked[0].Inliers >= MinInlierLead * other.Inliers))
+            && ranked.Skip(1).All(other =>
+                ranked[0].Inliers >= MinInlierLead * WidthAdvantage(widths, ranked[0].ReleaseId, other.ReleaseId) * other.Inliers))
         {
             var lead = ranked.Count > 1
                 ? Math.Round(ranked[0].Combined - ranked[1].Combined, Decimals)
@@ -225,4 +231,10 @@ public static class CoverVerification
 
         return (ranked, preselected);
     }
+
+    /// <summary>How many times wider the top cover was compared than the other one; 1 when it was not wider, or nothing says.</summary>
+    private static double WidthAdvantage(IReadOnlyDictionary<Guid, int>? widths, Guid top, Guid other) =>
+        widths is not null && widths.TryGetValue(top, out var wide) && widths.TryGetValue(other, out var narrow) && narrow > 0
+            ? Math.Max(1.0, (double)wide / narrow)
+            : 1.0;
 }

@@ -911,4 +911,131 @@ public class VerifyCoverArtworkTests(PostgresFixture db) : DatabaseTest(db)
         run.Covers.Fetched.ShouldBeEmpty();
         run.Verifier.Widths.ShouldBe([400]);
     }
+
+    private const string OtherUrl = "https://covers.test/other.jpg";
+
+    /// <summary>Scores each cover by its mark byte, one count after another for the same cover, the last one repeating.</summary>
+    private sealed class ScriptedVerifier(Dictionary<byte, int[]> counts) : ICoverVerifier
+    {
+        private readonly Dictionary<byte, int> _calls = [];
+
+        public int CallsFor(byte mark) => _calls.GetValueOrDefault(mark);
+
+        public Task<CoverComparison> CompareAsync(ReadOnlyMemory<byte> capture, ReadOnlyMemory<byte> cover, CoverQuad? quad, CancellationToken ct)
+        {
+            var mark = cover.Span[^1];
+            lock (_calls)
+            {
+                var call = _calls.GetValueOrDefault(mark);
+                _calls[mark] = call + 1;
+                return Task.FromResult(new CoverComparison(counts[mark][Math.Min(call, counts[mark].Length - 1)], 200, 150, 12));
+            }
+        }
+    }
+
+    private async Task<(CandidateDto Dto, ScriptedVerifier Verifier, Seeded Seeded, CurrentUser Acting)> VerifyScriptedAsync(int[] first, int[] second)
+    {
+        var seeded = await SeedAsync();
+        var covers = new StubCovers(new() { [FirstUrl] = PictureHeaders.Jpeg(600, 900, 1), [SecondUrl] = PictureHeaders.Jpeg(600, 900, 2) });
+        var verifier = new ScriptedVerifier(new() { [1] = first, [2] = second });
+        var acting = seeded.Library.ActingAs(LibraryRole.Viewer);
+        await using var context = Db.CreateContext(acting);
+        var result = await Handler(context, acting, covers, verifier).HandleAsync(
+            new VerifyCoverArtwork.Command(seeded.SessionId, seeded.CandidateId, JpegFixtures.Plain(), null), default);
+        return (result.Value, verifier, seeded, acting);
+    }
+
+    // SIFT has been seen to answer 0 once and 121 on the same pair the next time.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(40)]
+    public async Task A_cover_that_read_as_no_match_is_compared_again_before_another_is_picked(int firstCount)
+    {
+        var run = await VerifyScriptedAsync([300], [firstCount, 121]);
+
+        run.Verifier.CallsFor(2).ShouldBe(2);
+        run.Verifier.CallsFor(1).ShouldBe(1);
+        run.Dto.CoverPick.ShouldBeNull();
+        using var trace = await TraceOfAsync(Db, run.Acting, run.Seeded.CandidateId);
+        trace.RootElement.GetProperty("coverScores").EnumerateArray().Select(s => s.GetProperty("inliers").GetInt32()).ShouldBe([300, 121]);
+    }
+
+    [Fact]
+    public async Task A_cover_that_reads_as_no_match_twice_keeps_the_higher_count_and_the_pick_stands()
+    {
+        var run = await VerifyScriptedAsync([300], [12, 3, 500]);
+
+        run.Verifier.CallsFor(2).ShouldBe(2);
+        run.Dto.CoverPick.ShouldNotBeNull();
+        using var trace = await TraceOfAsync(Db, run.Acting, run.Seeded.CandidateId);
+        trace.RootElement.GetProperty("coverScores").EnumerateArray().Select(s => s.GetProperty("inliers").GetInt32()).ShouldBe([300, 12]);
+    }
+
+    [Theory]
+    [InlineData(300, 41)] // the other matched something
+    [InlineData(99, 0)] // nothing is about to be picked
+    public async Task Nothing_is_compared_twice_otherwise(int first, int second)
+    {
+        var run = await VerifyScriptedAsync([first], [second]);
+
+        run.Verifier.CallsFor(1).ShouldBe(1);
+        run.Verifier.CallsFor(2).ShouldBe(1);
+    }
+
+    /// <summary>A narrow stored file that is enlarged from its source, beside a second alternative at <paramref name="other"/>.</summary>
+    private async Task<CandidateDto> VerifyEnlargedBesideAsync(string other, byte[] otherPicture)
+    {
+        var seeded = await SeedHeldAsync(sourceUrl: Igdb, stored: true, second: true);
+        await using (var seed = Db.CreateContext())
+        {
+            var candidate = await seed.ScanCandidates.IgnoreQueryFilters().SingleAsync(c => c.Id == seeded.CandidateId);
+            candidate.AlternativesJson = AlternativesJson(seeded.FirstId, seeded.SecondId, null, other);
+            await seed.SaveChangesAsync();
+        }
+
+        return await VerifyAheadAsync(
+            seeded,
+            new() { [IgdbLarger] = PictureHeaders.Jpeg(528, 704, 7), [other] = otherPicture },
+            new() { ["ab/held.jpg"] = PictureHeaders.Jpeg(264, 352) });
+    }
+
+    [Fact]
+    public async Task An_enlarged_stored_cover_is_still_the_picture_of_its_source_address()
+    {
+        var dto = await VerifyEnlargedBesideAsync(
+            "https://images.igdb.com/igdb/image/upload/t_cover_small/co1.jpg", PictureHeaders.Jpeg(600, 900, 8));
+
+        dto.CoverPick.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task An_enlarged_stored_cover_and_the_same_picture_elsewhere_are_never_picked_between()
+    {
+        var dto = await VerifyEnlargedBesideAsync(OtherUrl, PictureHeaders.Jpeg(528, 704, 7));
+
+        dto.CoverPick.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task An_enlarged_stored_cover_can_be_picked_over_another_picture()
+    {
+        var dto = await VerifyEnlargedBesideAsync(OtherUrl, PictureHeaders.Jpeg(528, 704, 9));
+
+        dto.CoverPick.ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task A_larger_picture_and_the_same_bytes_at_another_address_are_never_picked_between()
+    {
+        var seeded = await SeedAsync(firstCover: Igdb, secondCover: OtherUrl);
+
+        var dto = await VerifyAheadAsync(seeded, new()
+        {
+            [Igdb] = PictureHeaders.Jpeg(264, 352),
+            [IgdbLarger] = PictureHeaders.Jpeg(528, 704, 7),
+            [OtherUrl] = PictureHeaders.Jpeg(528, 704, 7),
+        });
+
+        dto.CoverPick.ShouldBeNull();
+    }
 }

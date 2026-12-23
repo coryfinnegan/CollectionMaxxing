@@ -132,6 +132,30 @@ public class CoverVerificationTests
         preselected.ShouldBeNull();
     }
 
+    private static Guid? PickOfTwo(int top, int topWidth, int other, int otherWidth, out Guid first)
+    {
+        first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        var widths = new Dictionary<Guid, int> { [first] = topWidth, [second] = otherWidth };
+        return CoverVerification.Rank([(first, 0.85, top), (second, 0.65, other)], alternatives: 2, Options, widths).Preselected;
+    }
+
+    // A wider picture brings more inliers by itself, so the wider the picked one is beside another, the further ahead it must be.
+    [Theory]
+    [InlineData(275, 300, 800, true)] // narrower than the other: the plain lead is enough
+    [InlineData(275, 528, 528, true)]
+    [InlineData(274, 528, 528, false)]
+    [InlineData(550, 600, 300, true)] // twice as wide: twice the lead
+    [InlineData(549, 600, 300, false)]
+    [InlineData(606, 662, 300, false)] // 6.07 times the other's 100 is what 662 beside 300 takes
+    [InlineData(607, 662, 300, true)]
+    public void The_lead_asked_for_grows_with_the_picked_covers_width(int top, int topWidth, int otherWidth, bool picked)
+    {
+        var pick = PickOfTwo(top, topWidth, 100, otherWidth, out var first);
+
+        pick.ShouldBe(picked ? first : null);
+    }
+
     [Fact]
     public void A_full_picture_quad_is_usable()
     {

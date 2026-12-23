@@ -95,8 +95,13 @@ public static class VerifyCoverArtwork
             }
 
             var options = scoring.CurrentValue.CoverVerify;
-            var (ranked, preselected) = CoverVerification.Rank(
-                compared.Select(c => (c.Alternative.ReleaseId, c.Alternative.Score, c.Comparison!.Inliers)).ToList(), releases.Count, options);
+            var (ranked, preselected) = Rank(compared, releases.Count, options);
+            if (preselected is { } leader
+                && await CompareDoubtedAgainAsync(command.Quad, cleaned.Value.Bytes, compared, leader, options, cancellationToken))
+            {
+                (ranked, preselected) = Rank(compared, releases.Count, options);
+            }
+
             if (preselected is { } top && SharesPicture(top, compared))
             {
                 preselected = null;
@@ -175,11 +180,45 @@ public static class VerifyCoverArtwork
                 .Select(same => (same.FirstOrDefault(a => IsAbsoluteHttp(a.CoverUrl)) ?? same.First()) with { Score = same.Max(a => a.Score) })
                 .ToList();
 
+        private static (IReadOnlyList<CoverVerification.RankedCover> Ranked, Guid? Preselected) Rank(
+            IReadOnlyList<Attempt> compared, int alternatives, CoverVerifyOptions options) =>
+            CoverVerification.Rank(
+                compared.Select(c => (c.Alternative.ReleaseId, c.Alternative.Score, c.Comparison!.Inliers)).ToList(),
+                alternatives,
+                options,
+                compared.ToDictionary(c => c.Alternative.ReleaseId, c => c.Comparison!.CoverWidth));
+
+        /// <summary>
+        /// SIFT can miss a cover once: the same pair has answered 0 and then 121. So before <paramref name="leader"/>
+        /// is picked, each other cover that read as no match is compared once more, side by side, and keeps the higher
+        /// count. True when a count went up.
+        /// </summary>
+        private async Task<bool> CompareDoubtedAgainAsync(
+            CoverQuad? quad, byte[] capture, List<Attempt> compared, Guid leader, CoverVerifyOptions options, CancellationToken cancellationToken)
+        {
+            var doubted = compared
+                .Where(a => a.Alternative.ReleaseId != leader && a.Comparison!.Inliers <= options.WeakInliers)
+                .ToList();
+            var again = await Task.WhenAll(doubted.Select(a => CompareOneAsync(quad, capture, a.Alternative, a.Cover!, a.Marks, cancellationToken)));
+            var raised = false;
+            foreach (var (first, second) in doubted.Zip(again))
+            {
+                if (second.Comparison is { } comparison && comparison.Inliers > first.Comparison!.Inliers)
+                {
+                    compared[compared.IndexOf(first)] = second;
+                    raised = true;
+                }
+            }
+
+            return raised;
+        }
+
         /// <summary>
         /// One release's comparison. <paramref name="Marks"/> name the pictures it was read from: their addresses
         /// without the size, and their bytes.
         /// </summary>
-        private sealed record Attempt(StoredAlternative Alternative, CoverComparison? Comparison, string? Failure, IReadOnlyList<string> Marks);
+        private sealed record Attempt(
+            StoredAlternative Alternative, CoverComparison? Comparison, string? Failure, IReadOnlyList<string> Marks, byte[]? Cover = null);
 
         /// <summary>A cover as read for comparing, or why there is none, and what names the pictures behind it.</summary>
         private sealed record CoverRead(byte[]? Bytes, string? Failure, IReadOnlyList<string> Marks);
@@ -252,17 +291,22 @@ public static class VerifyCoverArtwork
             CoverQuad? quad, byte[] capture, StoredAlternative alternative, CoverSource source, CancellationToken cancellationToken)
         {
             var (bytes, failure, marks) = await CoverBytesAsync(source, cancellationToken);
-            if (bytes is null)
-            {
-                return new Attempt(alternative, null, failure!, marks);
-            }
+            return bytes is null
+                ? new Attempt(alternative, null, failure!, marks)
+                : await CompareOneAsync(quad, capture, alternative, bytes, marks, cancellationToken);
+        }
 
+        /// <summary>One comparison of a cover already read; a failure is recorded, not thrown.</summary>
+        private async Task<Attempt> CompareOneAsync(
+            CoverQuad? quad, byte[] capture, StoredAlternative alternative, byte[] bytes, IReadOnlyList<string> marks,
+            CancellationToken cancellationToken)
+        {
             try
             {
                 var comparison = await verifier.CompareAsync(capture, bytes, quad, cancellationToken);
                 return comparison.CoverTooSmall
                     ? new Attempt(alternative, null, CoverVerification.CoverTooSmall, marks)
-                    : new Attempt(alternative, comparison, null, marks);
+                    : new Attempt(alternative, comparison, null, marks, bytes);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

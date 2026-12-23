@@ -49,7 +49,7 @@ public sealed class SiftCoverVerifier(IOptionsMonitor<ScoringOptions> scoring) :
         sift.DetectAndCompute(target, noMask, out var coverKeys, coverDescriptors, false);
         if (captureDescriptors.Empty() || coverDescriptors.Empty())
         {
-            return new CoverComparison(0, captureKeys.Length, coverKeys.Length, Elapsed(started));
+            return new CoverComparison(0, captureKeys.Length, coverKeys.Length, Elapsed(started)) { CoverWidth = target.Cols };
         }
 
         using var matcher = new FlannBasedMatcher(new KDTreeIndexParams(5), new SearchParams(50, 0, true));
@@ -60,7 +60,7 @@ public sealed class SiftCoverVerifier(IOptionsMonitor<ScoringOptions> scoring) :
             .ToList();
         if (good.Count < MinHomographyPoints)
         {
-            return new CoverComparison(0, captureKeys.Length, coverKeys.Length, Elapsed(started));
+            return new CoverComparison(0, captureKeys.Length, coverKeys.Length, Elapsed(started)) { CoverWidth = target.Cols };
         }
 
         var from = good.Select(m => captureKeys[m.QueryIdx].Pt).Select(AsPoint).ToList();
@@ -68,7 +68,7 @@ public sealed class SiftCoverVerifier(IOptionsMonitor<ScoringOptions> scoring) :
         using var inliers = new Mat();
         using var homography = Cv2.FindHomography(from, to, HomographyMethods.Ransac, options.RansacReprojThreshold, inliers, 2000, 0.995);
         var count = homography.Empty() || inliers.Empty() ? 0 : Cv2.CountNonZero(inliers);
-        return new CoverComparison(count, captureKeys.Length, coverKeys.Length, Elapsed(started));
+        return new CoverComparison(count, captureKeys.Length, coverKeys.Length, Elapsed(started)) { CoverWidth = target.Cols };
     }
 
     /// <summary>A homography needs four point pairs; fewer good matches cannot verify anything.</summary>
