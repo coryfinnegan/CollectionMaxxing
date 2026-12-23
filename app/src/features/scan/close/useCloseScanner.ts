@@ -60,9 +60,15 @@ export function useCloseScanner({ store, libraryId, onLeave, onReview }: Deps) {
     } finally {
       release?.();
     }
-    tray?.getState().clear();
-    useCardsStore.getState().reset();
-    await clearPipelineData(libraryId).catch(() => undefined); // no still, crop or box of this library outlives a discarded scan
+    const now = tray?.getState().sessionId;
+    if (sessionId && now && now !== sessionId) {
+      // Another scan took the tray while the server answered: it, its cards and its pictures stay.
+      tray?.getState().dropSession(sessionId);
+    } else {
+      tray?.getState().clear();
+      useCardsStore.getState().reset();
+      await clearPipelineData(libraryId).catch(() => undefined); // no still, crop or box of this library outlives a discarded scan
+    }
     dispatch({ type: 'discarded' });
   }
 

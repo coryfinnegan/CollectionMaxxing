@@ -12,6 +12,10 @@ import { useScanSession } from '@/features/scan/session/useScanSession';
 import { useCloseScanner } from '@/features/scan/close/useCloseScanner';
 import { uploadCover, setCropReader } from '@/features/scan/detail/coverPhoto';
 import { createPipelineStore, setPipelineStore } from '@/features/scan/pipeline/pipelineStore';
+import { restPipelineApi } from '@/features/scan/pipeline/pipelineApi';
+import { SnapPipeline, type PipelineDeps } from '@/features/scan/pipeline/SnapPipeline';
+import { makeKit, PHOTO, readItem, readingOf, resetKit } from '@/features/scan/pipeline/testKit';
+import { holdScan } from '@/features/scan/session/finished';
 import { createDiscardOutbox, flushDiscardOutbox, getDiscardOutbox, setDiscardOutbox } from '@/features/scan/session/discards';
 import { acceptCandidate, flushDeps } from '@/features/scan/session/sessionApi';
 import { createSessionCountersStore, setSessionCountersStore } from '@/features/scan/session/sessionCounters';
@@ -20,6 +24,7 @@ import { getTrayStore, setTrayStore } from '@/features/scan/tray/storage';
 import { createTrayStore, flushTray, MemoryKeyValueStore } from '@/features/scan/tray/trayStore';
 import { MOCK_LIBRARY_ID } from '@/mocks/data';
 import { resetItems } from '@/mocks/items';
+import { identifyMock } from '@/mocks/identify';
 import { conflict, scanMock } from '@/mocks/scan';
 import { reviewMock } from '@/mocks/scan-review';
 import { server } from '@/mocks/server';
@@ -83,6 +88,7 @@ const press = async (label: string) => {
 beforeEach(() => {
   (useWindowDimensions as unknown as jest.Mock).mockReturnValue({ width: 750, height: 1334, scale: 2, fontScale: 1 });
   scanMock.reset();
+  identifyMock.reset();
   reviewMock.reset();
   resetItems();
   useCardsStore.getState().reset();
@@ -96,6 +102,7 @@ beforeEach(() => {
   tray().setSessionId(SESSION);
 });
 afterEach(() => {
+  resetKit();
   jest.restoreAllMocks();
   setCropReader();
   setSessionContextStorage(undefined);
@@ -338,5 +345,122 @@ describe('a scan that was added, found when the app starts', () => {
     await waitFor(() => expect(result.current.cards).toHaveLength(1));
     expect(tray().sessionId).toBe(SESSION);
     expect(result.current.notice).toBeNull();
+  });
+});
+
+describe('a photo, and a tray that has moved on', () => {
+  const OTHER_SCAN = 'a0000000-0000-4000-8000-000000000020';
+  const kit = (deps: Partial<PipelineDeps> = {}) => {
+    const made = makeKit(deps);
+    made.reader.script(readingOf([readItem('Dune')]));
+    made.tray.getState().setSessionId(SESSION);
+    return made;
+  };
+  const snap = (made: ReturnType<typeof kit>, deps = made.deps) =>
+    act(async () => void (await new SnapPipeline(deps).onSnap({ photo: PHOTO, trigger: 'shutter', shotKind: 'shelf_segment' })));
+  const other = () => scanMock.sessions.set(OTHER_SCAN, { id: OTHER_SCAN, libraryId: MOCK_LIBRARY_ID, seq: 0, candidates: [], answers: new Map(), status: 'open', provisionals: [] });
+
+  it.each(['committed', 'abandoned'] as const)('a photo for a scan that was %s goes to a new one', async (status) => {
+    seed([], status);
+    const made = kit();
+
+    await snap(made);
+
+    const next = made.tray.getState().sessionId!;
+    expect(next).not.toBe(SESSION);
+    expect(made.store.getState().snaps.map((x) => x.sessionId)).toEqual([next]);
+    expect(made.store.getState().lost).toEqual([]);
+    expect(scanMock.sessions.get(next)!.candidates).toHaveLength(1);
+    expect(session().candidates).toHaveLength(0);
+  });
+
+  it('waits, and is not dropped, while Add is finding out what became of the scan', async () => {
+    seed([], 'committed');
+    const made = kit();
+    const release = holdScan(SESSION);
+
+    await snap(made);
+
+    expect(made.tray.getState().sessionId).toBe(SESSION);
+    expect(made.store.getState().snaps.map((x) => x.sent)).toEqual([false]);
+    release();
+    await act(async () => void (await new SnapPipeline(made.deps).flush()));
+    expect(made.tray.getState().sessionId).not.toBe(SESSION);
+    expect(made.store.getState().snaps.map((x) => x.sent)).toEqual([true]);
+  });
+
+  it('keeps the scan that took the tray while the old one answered 404', async () => {
+    other();
+    let tray: ReturnType<typeof kit>['tray'] | undefined;
+    const made = kit();
+    tray = made.tray;
+    scanMock.sessions.delete(SESSION);
+    server.use(
+      http.post(
+        '*/api/v1/scan-sessions/:id/identify',
+        () => {
+          tray!.getState().setSessionId(OTHER_SCAN);
+          return new HttpResponse(null, { status: 404 });
+        },
+        { once: true },
+      ),
+    );
+
+    await snap(made);
+
+    expect(made.tray.getState().sessionId).toBe(OTHER_SCAN);
+    expect(made.store.getState().snaps.map((x) => x.sessionId)).toEqual([OTHER_SCAN]);
+  });
+
+  it('does not replace a scan that took the tray while its own was being made', async () => {
+    other();
+    const made = kit();
+    made.tray.getState().setSessionId(null);
+
+    await snap(made, {
+      ...made.deps,
+      api: {
+        ...restPipelineApi,
+        createSession: async () => {
+          made.tray.getState().setSessionId(OTHER_SCAN);
+          return SESSION;
+        },
+      },
+    });
+
+    expect(made.tray.getState().sessionId).toBe(OTHER_SCAN);
+  });
+
+  it('keeps the scan that took the tray while Discard was on its way', async () => {
+    seed([row('Alien', 1)]);
+    sent('111');
+    const answer = gate();
+    server.use(
+      http.delete(
+        '*/api/v1/scan-sessions/:id',
+        async () => {
+          await answer.held;
+          return new HttpResponse(null, { status: 204 });
+        },
+        { once: true },
+      ),
+    );
+    const left = jest.fn();
+    const { result } = await renderHook(() => useCloseScanner({ store: getTrayStore(MOCK_LIBRARY_ID), libraryId: MOCK_LIBRARY_ID, onLeave: left, onReview: jest.fn() }));
+    await act(async () => result.current.request());
+    await act(async () => result.current.choose('discard'));
+    const theirs = row('Next', 9);
+    await act(async () => {
+      tray().setSessionId(OTHER_SCAN);
+      sent('999');
+      useCardsStore.getState().merge([theirs]);
+    });
+
+    await answer.release();
+
+    await waitFor(() => expect(left).toHaveBeenCalled());
+    expect(tray().sessionId).toBe(OTHER_SCAN);
+    expect(tray().lines.map((l) => l.code)).toContain('999');
+    expect(cards()).toContain(theirs.id);
   });
 });
