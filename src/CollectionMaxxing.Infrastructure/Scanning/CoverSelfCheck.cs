@@ -23,6 +23,20 @@ public static class CoverSelfCheck
 
     private static readonly Point2f[] Tilted = [new(190, 170), new(700, 210), new(680, 1010), new(215, 970)];
 
+    /// <summary>
+    /// The exit code when <paramref name="args"/> is <see cref="Switch"/> alone: 0 when the check passes, 1 when it does not.
+    /// Null for any other arguments, which are the app's.
+    /// </summary>
+    public static async Task<int?> TryRunAsync(string[] args, TextWriter output, ICoverVerifier? verifier = null)
+    {
+        if (args is not [Switch])
+        {
+            return null;
+        }
+
+        return await RunAsync(output, verifier) ? 0 : 1;
+    }
+
     /// <summary>Writes one line saying how it went. True when every comparison behaved.</summary>
     public static async Task<bool> RunAsync(TextWriter output, ICoverVerifier? verifier = null, CancellationToken cancellationToken = default)
     {

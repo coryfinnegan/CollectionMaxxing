@@ -140,7 +140,6 @@ Test-Case 'release: the built api image compares covers before it is attested, s
     # CI runs the tests on a runner that has system libraries the chiseled image lacks (#957), so only the image can tell.
     $jobs = Get-ReleaseJobs
     $text = $jobs['images'] -join "`n"
-    Assert-Match $text 'docker run --rm --network none "\$IMAGE" --self-check-covers' 'the image checks itself, with no network'
     Assert-Match $text 'IMAGE:[^\n]*@\$\{\{\s*steps\.build\.outputs\.digest\s*\}\}' 'it runs the very bytes that were pushed'
     $built = $text.IndexOf('docker/build-push-action')
     $checked = $text.IndexOf('--self-check-covers')
@@ -148,6 +147,8 @@ Test-Case 'release: the built api image compares covers before it is attested, s
     Assert-True ($built -ge 0 -and $checked -gt $built -and $attested -gt $checked) 'the order is build, check, attest'
     $step = @($text -split '(?m)^      - ' | Where-Object { $_ -match '--self-check-covers' })
     Assert-Equal 1 $step.Count 'one step runs the check'
-    Assert-Match $step[0] "if:\s*matrix\.image\s*==\s*'api'" 'only the api image has the switch'
+    # Whole lines: `|| true` or a leading `echo` would swallow the verdict, and `&& false` would never run it.
+    Assert-Match $step[0] "(?m)^        if: matrix\.image == 'api'[ \t]*\r?$" 'only the api image has the switch, and it always runs for it'
+    Assert-Match $step[0] '(?m)^        run: docker run --rm --network none "\$IMAGE" --self-check-covers[ \t]*\r?$' 'the image checks itself, with no network, and its exit code is the verdict'
     Assert-False ($step[0] -match 'continue-on-error') 'a failed check fails the leg'
 }

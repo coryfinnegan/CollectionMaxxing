@@ -1,5 +1,7 @@
 using CollectionMaxxing.Application.Scanning.Artwork;
 using CollectionMaxxing.Infrastructure.Scanning;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace CollectionMaxxing.Infrastructure.Tests.Scanning;
@@ -67,6 +69,44 @@ public class CoverSelfCheckTests
         var passed = await CoverSelfCheck.RunAsync(output, new SameScoreVerifier(inliers));
 
         passed.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task The_switch_exits_0_when_the_check_passes()
+    {
+        using var output = new StringWriter();
+
+        (await CoverSelfCheck.TryRunAsync([CoverSelfCheck.Switch], output)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task The_switch_exits_1_when_the_check_fails()
+    {
+        using var output = new StringWriter();
+
+        var exit = await CoverSelfCheck.TryRunAsync(
+            [CoverSelfCheck.Switch], output, new BrokenVerifier(new DllNotFoundException("libfreetype.so.6")));
+
+        exit.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData("--urls")]
+    [InlineData("--self-check")]
+    public async Task Other_arguments_are_left_to_the_app(string argument)
+    {
+        using var output = new StringWriter();
+
+        (await CoverSelfCheck.TryRunAsync([argument], output)).ShouldBeNull();
+        output.ToString().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void The_scanner_registers_the_startup_check()
+    {
+        using var services = new ServiceCollection().AddLogging().AddScanningStorage().BuildServiceProvider();
+
+        services.GetServices<IHostedService>().ShouldContain(service => service is CoverComparisonStartupCheck);
     }
 
     [Fact]

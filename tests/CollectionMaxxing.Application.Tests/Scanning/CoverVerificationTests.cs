@@ -33,7 +33,7 @@ public class CoverVerificationTests
         var second = Guid.NewGuid();
 
         var (ranked, preselected) = CoverVerification.Rank(
-            [(first, 0.78125, 120), (second, 0.78125, 4)], Options);
+            [(first, 0.78125, 120), (second, 0.78125, 4)], alternatives: 2, Options);
 
         ranked.Select(c => c.ReleaseId).ShouldBe([first, second]);
         preselected.ShouldBe(first);
@@ -47,7 +47,7 @@ public class CoverVerificationTests
 
         // Both covers match the capture (same art on two editions): ranked by combined score, no pick.
         var (ranked, preselected) = CoverVerification.Rank(
-            [(first, 0.78125, 120), (second, 0.78125, 118)], Options);
+            [(first, 0.78125, 120), (second, 0.78125, 118)], alternatives: 2, Options);
 
         ranked.Select(c => c.ReleaseId).ShouldBe([first, second]);
         preselected.ShouldBeNull();
@@ -60,19 +60,30 @@ public class CoverVerificationTests
         var second = Guid.NewGuid();
 
         var (_, preselected) = CoverVerification.Rank(
-            [(first, 0.9, 9), (second, 0.6, 2)], Options);
+            [(first, 0.9, 9), (second, 0.6, 2)], alternatives: 2, Options);
 
         preselected.ShouldBeNull();
     }
 
     [Fact]
-    public void A_lone_strong_cover_is_preselected()
+    public void The_strong_cover_of_the_only_alternative_is_preselected()
     {
         var only = Guid.NewGuid();
 
-        var (_, preselected) = CoverVerification.Rank([(only, 0.7, 150)], Options);
+        var (_, preselected) = CoverVerification.Rank([(only, 0.7, 150)], alternatives: 1, Options);
 
         preselected.ShouldBe(only);
+    }
+
+    [Fact]
+    public void A_strong_cover_is_not_preselected_while_another_alternative_went_uncompared()
+    {
+        var compared = Guid.NewGuid();
+
+        var (ranked, preselected) = CoverVerification.Rank([(compared, 0.7, 150)], alternatives: 2, Options);
+
+        ranked.ShouldHaveSingleItem().Visual.ShouldBe(1.0);
+        preselected.ShouldBeNull();
     }
 
     [Fact]

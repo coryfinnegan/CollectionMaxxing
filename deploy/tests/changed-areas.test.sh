@@ -13,7 +13,8 @@ bad() { fail=$((fail + 1)); echo "FAIL $1: $2"; }
 check() { if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1" "expected [$2] but got [$3]"; fi; }
 
 # classify "path1\npath2..." -> "backend=X app=Y" (one line, so a test reads as one expectation)
-classify() { printf '%b' "$1" | bash "$script" | tr '\n' ' ' | sed 's/ $//'; }
+classify() { printf '%b' "$1" | bash "$script" | grep -v '^image=' | tr '\n' ' ' | sed 's/ $//'; }
+image() { printf '%b' "$1" | bash "$script" | grep '^image='; }
 
 BOTH="backend=true app=true"
 NO_BACKEND="backend=false app=true"
@@ -60,11 +61,28 @@ check "areas: a server change with one scripts file runs everything" "$BOTH" "$(
 check "areas: a server change with one app file runs everything" "$BOTH" "$(classify 'src/a.cs\napp/src/a.ts\n')"
 
 # ---- nothing to go on runs everything ---------------------------------------------------------------------------------
-check "areas: no input at all runs everything" "$BOTH" "$(printf '' | bash "$script" | tr '\n' ' ' | sed 's/ $//')"
+check "areas: no input at all runs everything" "$BOTH" "$(classify '')"
 check "areas: blank lines only run everything" "$BOTH" "$(classify '\n\n')"
 
 # ---- the output shape the workflow reads -------------------------------------------------------------------------------
-check "areas: output is exactly two key=value lines, backend first" "backend=false|app=true" \
+# ---- the API image is built on a pull request only for what can break it -------------------------------------------------
+for path in deploy/docker/Dockerfile.api deploy/docker/patch-libc6.sh Directory.Packages.props \
+  src/CollectionMaxxing.Api/packages.lock.json tests/CollectionMaxxing.Domain.Tests/packages.lock.json \
+  src/CollectionMaxxing.Infrastructure/CollectionMaxxing.Infrastructure.csproj \
+  src/CollectionMaxxing.Infrastructure/Scanning/SiftCoverVerifier.cs \
+  src/CollectionMaxxing.Infrastructure/Scanning/CoverSelfCheck.cs \
+  src/CollectionMaxxing.Application/Scanning/Artwork/CoverVerification.cs \
+  src/CollectionMaxxing.Domain/Catalog/Matching/ScoringProfiles.cs src/CollectionMaxxing.Api/Program.cs; do
+  check "areas: $path builds the image" "image=true" "$(image "docs/x.md\n$path\n")"
+done
+for path in app/package-lock.json app/src/a.ts docs/x.md deploy/README.md tests/a/b.csproj \
+  src/CollectionMaxxing.Domain/Items/Item.cs; do
+  check "areas: $path leaves the image alone" "image=false" "$(image "$path\n")"
+done
+check "areas: no input builds the image" "image=true" "$(image '')"
+check "areas: a quoted path builds the image" "image=true" "$(image '"src/caf\\303\\251.cs"\n')"
+
+check "areas: output is exactly three key=value lines, backend first" "backend=false|app=true|image=false" \
   "$(printf 'app/src/a.ts\n' | bash "$script" | tr '\n' '|' | sed 's/|$//')"
 
 echo "SUMMARY passed=$pass failed=$fail"

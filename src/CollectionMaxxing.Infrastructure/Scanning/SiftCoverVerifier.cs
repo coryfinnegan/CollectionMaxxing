@@ -32,6 +32,11 @@ public sealed class SiftCoverVerifier(IOptionsMonitor<ScoringOptions> scoring) :
         var started = Stopwatch.GetTimestamp();
         using var captureMat = Decode(capture, nameof(capture));
         using var coverMat = Decode(cover, nameof(cover));
+        if (coverMat.Cols < CoverVerification.MinCoverWidth)
+        {
+            return new CoverComparison(0, 0, 0, Elapsed(started)) { CoverTooSmall = true };
+        }
+
         using var flat = quad is null ? ScaleDown(captureMat, options.MaxDimension) : WarpFlat(captureMat, quad, options.MaxDimension);
         using var target = ScaleDown(coverMat, options.MaxDimension);
         ct.ThrowIfCancellationRequested();

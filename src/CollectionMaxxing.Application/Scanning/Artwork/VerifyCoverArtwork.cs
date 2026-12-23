@@ -83,12 +83,14 @@ public static class VerifyCoverArtwork
             if (compared.Count == 0)
             {
                 // Nothing had a cover at all, or everything that did failed transiently: only the second is worth retrying.
-                return attempts.All(a => a.Failure == CoverVerification.NoCover) ? CoverVerifyErrors.NoCovers : CoverVerifyErrors.Unavailable;
+                return attempts.All(a => a.Failure is CoverVerification.NoCover or CoverVerification.CoverTooSmall)
+                    ? CoverVerifyErrors.NoCovers
+                    : CoverVerifyErrors.Unavailable;
             }
 
             var options = scoring.CurrentValue.CoverVerify;
             var (ranked, preselected) = CoverVerification.Rank(
-                compared.Select(c => (c.Alternative.ReleaseId, c.Alternative.Score, c.Comparison!.Inliers)).ToList(), options);
+                compared.Select(c => (c.Alternative.ReleaseId, c.Alternative.Score, c.Comparison!.Inliers)).ToList(), alternatives.Count, options);
             var elapsed = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 
             await using (await sessionLock.AcquireAsync(session.Id, cancellationToken))
@@ -202,7 +204,9 @@ public static class VerifyCoverArtwork
             try
             {
                 var comparison = await verifier.CompareAsync(capture, bytes, quad, cancellationToken);
-                return new Attempt(alternative, comparison, null);
+                return comparison.CoverTooSmall
+                    ? new Attempt(alternative, null, CoverVerification.CoverTooSmall)
+                    : new Attempt(alternative, comparison, null);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

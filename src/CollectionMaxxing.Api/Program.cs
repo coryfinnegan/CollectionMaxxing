@@ -23,9 +23,9 @@ using CollectionMaxxing.Infrastructure.Trash;
 
 // `--self-check-covers` compares two generated pictures and exits 0 or 1, before configuration or the database. The
 // release workflow runs it inside the built image (#957).
-if (args is [CoverSelfCheck.Switch])
+if (await CoverSelfCheck.TryRunAsync(args, Console.Out) is { } exitCode)
 {
-    Environment.ExitCode = await CoverSelfCheck.RunAsync(Console.Out) ? 0 : 1;
+    Environment.ExitCode = exitCode;
     return;
 }
 

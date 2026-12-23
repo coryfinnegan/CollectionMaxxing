@@ -93,6 +93,23 @@ public class SiftCoverVerifierTests(ITestOutputHelper output)
         comparison.Inliers.ShouldBe(0);
     }
 
+    [Theory]
+    [InlineData(299, true)]
+    [InlineData(300, false)]
+    public async Task A_cover_narrower_than_the_minimum_is_not_compared(int width, bool tooSmall)
+    {
+        using var edition = CoverFixtures.Edition2001();
+        using var small = new Mat();
+        Cv2.Resize(edition, small, new Size(width, width * 3 / 2), 0, 0, InterpolationFlags.Area);
+        var corners = CoverFixtures.GentleCorners();
+
+        var comparison = await Verifier().CompareAsync(
+            CoverFixtures.CaptureOf(edition, corners), CoverFixtures.PngOf(small), QuadOf(corners), default);
+
+        comparison.CoverTooSmall.ShouldBe(tooSmall);
+        (comparison.Inliers == 0).ShouldBe(tooSmall);
+    }
+
     [Fact]
     public async Task Undecodable_bytes_fail_loudly()
     {

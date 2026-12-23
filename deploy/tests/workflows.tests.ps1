@@ -117,6 +117,29 @@ foreach ($ciLeg in $script:CiGatedLegs.Keys) {
     }
 }
 
+Test-Case 'ci: a pull request that can break the image builds it and runs its cover check, and pushes nothing' {
+    $jobs = Get-WorkflowJobBlocks 'ci.yml'
+    Assert-True ($jobs.Contains('backend-image')) 'the backend-image job exists'
+    $text = $jobs['backend-image'] -join "`n"
+    Assert-Match $text '(?m)^    needs:\s*changes\s*$' 'it needs the changes job'
+    $gate = "    if: `${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.image != 'false') }}"
+    Assert-True (@($jobs['backend-image']) -ccontains $gate) "its if line is exactly: $gate"
+    Assert-Match $text '(?m)^        run: docker build -f deploy/docker/Dockerfile\.api -t collectionmaxxing-api:pr \.[ \t]*\r?$' 'it builds the api image as the release does, without the web export'
+    Assert-Match $text '(?m)^        run: docker run --rm --network none collectionmaxxing-api:pr --self-check-covers[ \t]*\r?$' 'the built image checks itself and its exit code is the verdict'
+    Assert-Match $text 'uses:\s*actions/checkout@[0-9a-f]{40}' 'its action is pinned'
+    Assert-False ($text -match 'docker push|login-action|--push|permissions:|continue-on-error') 'it pushes nothing, asks for nothing and cannot be ignored'
+    $changes = $jobs['changes'] -join "`n"
+    Assert-Match $changes 'image:\s*\$\{\{\s*steps\.areas\.outputs\.image\s*\}\}' 'the changes job publishes the answer'
+}
+
+Test-Case 'ci: a failed image check fails the required backend context, and a skipped one does not' {
+    $jobs = Get-WorkflowJobBlocks 'ci.yml'
+    $text = $jobs['backend'] -join "`n"
+    Assert-Match $text 'IMAGE_RESULT:\s*\$\{\{\s*needs\.backend-image\.result\s*\}\}' 'the result reaches the step through env'
+    Assert-Match $text '(?m)^\s+success \| skipped\) ;;[ \t]*\r?$' 'only success and skipped pass'
+    Assert-Match $text '(?m)^\s+\*\) echo "backend-image: \$IMAGE_RESULT"; exit 1 ;;[ \t]*\r?$' 'anything else fails'
+}
+
 Test-Case 'ci: the required contexts are plain jobs with their own names, so a skipped job still reports' {
     $jobs = Get-WorkflowJobBlocks 'ci.yml'
     foreach ($required in 'backend', 'app', 'e2e') {
@@ -131,7 +154,7 @@ Test-Case 'ci: the backend aggregate always runs and passes only what changes al
     $jobs = Get-WorkflowJobBlocks 'ci.yml'
     $text = $jobs['backend'] -join "`n"
     Assert-Match $text '(?m)^    if:\s*always\(\)\s*$' 'it runs whatever happened to the legs'
-    Assert-Match $text '(?m)^    needs:\s*\[\s*changes,\s*backend-test,\s*backend-format,\s*backend-tooling\s*\]\s*$' 'it needs changes and every backend leg'
+    Assert-Match $text '(?m)^    needs:\s*\[\s*changes,\s*backend-test,\s*backend-format,\s*backend-tooling,\s*backend-image\s*\]\s*$' 'it needs changes and every backend leg'
     Assert-Match $text 'CHANGES_RESULT:\s*\$\{\{\s*needs\.changes\.result\s*\}\}' 'the changes result reaches the step through env'
     Assert-Match $text 'BACKEND_CHANGED:\s*\$\{\{\s*needs\.changes\.outputs\.backend\s*\}\}' 'the answer reaches the step through env'
     Assert-Match $text '"\$CHANGES_RESULT"\s*=\s*success\s*\]\s*&&\s*\[\s*"\$BACKEND_CHANGED"\s*=\s*false' 'it passes without checking only when changes succeeded and said backend=false'
