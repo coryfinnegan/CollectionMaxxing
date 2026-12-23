@@ -348,6 +348,29 @@ describe('a close call', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('says nothing and verifies nothing when the server wants no comparison for a row it has hidden', async () => {
+    kit.art.distances.set('0001', 0.5);
+    kit.art.distances.set('0002', 0.6);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let asked = 0;
+    server.use(
+      http.post(/\/candidates\/[^/]+:art$/, ({ request }) => {
+        const id = /\/candidates\/([^/:]+):art$/.exec(new URL(request.url).pathname)![1]!;
+        useCardsStore.getState().byId[id]!.needsCoverVerify = true; // the card in hand wants a verify; the refusal must end it here
+        asked += 1;
+        return HttpResponse.json({ title: 'Conflict', status: 409, code: 'scan.art_not_needed' }, { status: 409 });
+      }),
+    );
+    await settle();
+    await waitFor(() => expect(asked).toBe(1));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+
+    expect(kit.cover.reads).toEqual([]);
+    expect(identifyMock.verifyRequests).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('leaves the answer undecided, and verifies nothing, when the still reads too big', async () => {
     kit.art.distances.set('0001', 0.5);
     kit.art.distances.set('0002', 0.6);

@@ -1,8 +1,8 @@
-// Picks the engine for each snap. A shelf shot is read by the Vision pipeline alone. A single cover or loose item is read by
-// the Apple model when it can see pictures; by Vision text for that one snap when the picture read declines, runs out of time or room,
-// or the model cannot see pictures at all. The next snap tries the model again. The OCR-text extraction tier (FmTextEngine) is
-// eval-only: the eval runner measures it, but the scanner never reads with it. A single cover read by either engine is checked against
-// the case's shape and logos and the cover's printed text (CoverCueEngine.ts), which the engines often get wrong.
+// Picks the engine for each snap. The scanner (`scan`) reads everything with the Vision pipeline; where the server can, the PC's reader
+// reads the same still afterwards (#935). `read` is what the eval runner measures for the Apple model until that model is removed: a
+// shelf shot by the Vision pipeline, a single cover or loose item by the model when it can see pictures, else by Vision text. The
+// OCR-text extraction tier (FmTextEngine) is eval-only too. A single cover read by any engine is checked against the case's shape and
+// logos and the cover's printed text (CoverCueEngine.ts), which the engines often get wrong.
 import type { ModelCapabilities, ModelUnavailableReason, VisionEngine } from '@/native/cm-vision';
 import { isSingleItemShot } from '../shotkind/shotKind';
 import { AppleModelEngine } from './AppleModelEngine';
@@ -16,7 +16,7 @@ import { type EngineName, type FellBackFrom, ModelUnusableError, type ReadItem, 
 export type AppleIntelligenceState = 'on' | ModelUnavailableReason | 'unknown';
 
 export interface RecognitionState {
-  /** The engine the next single cover will try first. A shelf shot is always read by the Vision pipeline. */
+  /** The engine `read` tries first on a single cover. The scanner itself always reads with the Vision pipeline. */
   engine: EngineName;
   appleIntelligence: AppleIntelligenceState;
 }
@@ -69,13 +69,18 @@ export class EngineSelector {
     }
   }
 
-  /** For Settings → Recognition. */
+  /** What the Apple model can do on this phone. */
   async state(): Promise<RecognitionState> {
     const caps = await this.capabilities();
     if (caps && seesPictures(caps)) return { engine: 'apple_model', appleIntelligence: 'on' };
     // A model that reads text but not pictures is on, but the scanner reads with Vision (the text tier is eval-only).
     if (caps && extractsText(caps)) return { engine: 'vision_pipeline', appleIntelligence: 'on' };
     return { engine: 'vision_pipeline', appleIntelligence: caps ? (caps.reason ?? 'notSupported') : 'unknown' };
+  }
+
+  /** The scanner's read: Vision text and the cover cue, whatever the shot. Nothing failed, so there is no fellBackFrom. */
+  scan(still: Still, onItem: (item: ReadItem) => void, options: ReadOptions = {}): Promise<SnapReading> {
+    return this.pipeline.read(still, guarded(onItem), options);
   }
 
   /**

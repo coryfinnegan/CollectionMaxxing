@@ -6,6 +6,7 @@ import { useStore } from 'zustand';
 import type { CandidateDto, ReleaseDto } from '@/api/generated/models';
 import { useLocationsList } from '@/features/locations/useLocations';
 import { useCardsStore } from '@/features/scan/cards/cardsStore';
+import { LostPhotos } from '@/features/scan/tray/LostPhotos';
 import { getPipelineStore } from '@/features/scan/pipeline/pipelineStore';
 import { getSnapStore } from '@/features/scan/pipeline/snapStore';
 import { EmptyState, LoadingState, Screen, Snackbar, Text } from '@/ui';
@@ -30,7 +31,6 @@ import {
   progressOf,
   rememberPhotos,
   shelfPosition,
-  stillReadingLine,
   undoWalk,
   walkQueue,
   type Answer,
@@ -43,6 +43,7 @@ import { WalkEnd } from './WalkEnd';
  * After any answer the answers hold this long, with or without motion: a double tap is one answer, never an answer to the next
  * card the person has not seen. A timer lets go, never an animation, so the buttons cannot stick.
  */
+const CHECKING_AGAIN = 'Checking that photo again…';
 export const ANSWER_LOCK_MS = 2 * motionMs.quick;
 
 type Checking = { kind: Exclude<WalkKind, 'needs'>; walk: WalkState };
@@ -66,7 +67,7 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
     return out;
   }, [review.list, review.skipped, cardsSkipped, snaps, stored]);
   const find = (id: string): CandidateDto | undefined => byId[id] ?? cardsSkipped[id] ?? review.skipped.find((r) => r.candidate.id === id)?.candidate;
-  const exists = (id: string) => !!byId[id] || !!cardsSkipped[id];
+  const exists = (id: string) => !!byId[id] || (!!cardsSkipped[id] && !review.serverGone.has(id));
 
   // The rows that need the person join the saved walk at its end; the order already walked never changes.
   const queue = walkQueue(review.list, review.draft, places).map((c) => c.id);
@@ -89,7 +90,7 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
   useEffect(() => {
     if (rememberPhotos(walk, places) !== walk) updateWalk((w) => rememberPhotos(w, places));
   }, [walk, places, updateWalk]);
-  const reachedEnd = !current && !review.loading;
+  const reachedEnd = !current && !review.loading && !review.settling;
   useEffect(() => {
     // Nothing to review (or the scan was just added) is not the end of a walk: no walk is saved for it.
     if (reachedEnd && !walk.ended && review.sessionId && review.list.length > 0) updateWalk((w) => ({ ...w, ended: true }));
@@ -115,10 +116,7 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
     if (checkWalk !== checking.walk || (shown && shown !== checkWalk.place)) setChecking({ ...checking, walk: { ...checkWalk, place: shown ?? checkWalk.place } });
   }
 
-  // Photos the server is still reading for this scan: their finds join the walk as they arrive.
-  const reading = stillReadingLine(
-    snaps.filter((s) => s.libraryId === libraryId && (!s.sent || s.sessionId === review.sessionId) && (s.phase === 'reading' || !s.sent || !!s.shelfUpload)).length,
-  );
+  const reading = review.reading;
 
   const photos = useMemo(() => {
     // In the order the walk visits them: the photo taken last is Photo 1.
@@ -222,6 +220,16 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
     </>
   );
 
+  // Nothing to show until the server says what it chose instead of the discarded card: not the end, and not nothing.
+  if (review.settling && !(checking ? checkCurrent : current)) {
+    return (
+      <Screen>
+        <LoadingState label={CHECKING_AGAIN} />
+        {extras}
+      </Screen>
+    );
+  }
+
   if (review.list.length === 0 && review.skipped.length === 0) {
     return (
       <Screen>
@@ -231,7 +239,13 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
             {review.loadError}
           </Text>
         ) : null}
-        {!review.loading ? <EmptyState title="Nothing to review." body="Scan something and it shows up here." animation="empty-library" /> : null}
+        <LostPhotos libraryId={libraryId} />
+        {review.loading ? null : review.lost ? null : reading ? (
+          // A photo still being read is not nothing.
+          <LoadingState label={reading} />
+        ) : (
+          <EmptyState title="Nothing to review." body="Scan something and it shows up here." animation="empty-library" />
+        )}
         {extras}
       </Screen>
     );
@@ -291,6 +305,7 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
         onSeeAll={onSeeAll}
         onUndo={(checkWalk ?? walk).stack.length > 0 && review.canAdd ? once(onUndo) : undefined}
       />
+      <LostPhotos libraryId={libraryId} />
       {extras}
     </Screen>
   );

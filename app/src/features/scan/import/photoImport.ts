@@ -33,7 +33,8 @@ export interface ImportDeps {
   picker: PhotoPicker;
   vision: () => BarcodeDetector | Promise<BarcodeDetector>;
   /** The pipeline's entry for one picture, with the reader to use. */
-  snap: (event: SnapEvent, options: { recognition: Reader }) => Promise<void>;
+  /** Resolves true when the phone read nothing and the server's reader is still to say what the picture is. */
+  snap: (event: SnapEvent, options: { recognition: Reader }) => Promise<boolean | void>;
   recognition: Reader;
   /** Codes found in a picture, handed to the barcode path as if the camera held them steady. */
   onCodes: (codes: SeenCode[]) => void;
@@ -161,9 +162,10 @@ export class PhotoImport {
     const { reader, seen } = watched(this.deps.recognition);
     // An import carries no live framing signals, so its kind stays unknown (a picture with a readable barcode took the
     // barcode path above and never becomes a snap).
-    await this.deps.snap({ photo, trigger: 'import', shotKind: 'unknown' }, { recognition: reader });
+    const forTheServer = await this.deps.snap({ photo, trigger: 'import', shotKind: 'unknown' }, { recognition: reader });
     if (seen.failed) return 'failed';
-    return seen.items === 0 ? 'empty' : 'read';
+    // Nothing on the phone is not nothing: the server's reader may still say what the picture is (#935).
+    return seen.items === 0 && !forTheServer ? 'empty' : 'read';
   }
 
   private async barcodes(uri: string): Promise<SeenCode[]> {

@@ -221,3 +221,11 @@ export const KEEP_SCANNING_LABEL = 'Keep scanning';
 
 /** Card slide: none when Reduce Motion is on. */
 export const slideDuration = (reduceMotion: boolean) => (reduceMotion ? 0 : 220);
+
+/** Photos that came to nothing (nothing read on the phone, nothing from the server): what happened and what to do. */
+export function lostLine(kind: 'unread' | 'busy' | 'failed', photos: number): string {
+  const count = photos === 1 ? '1 photo' : `${photos} photos`;
+  if (kind === 'failed') return `Your library's server couldn't read ${count}. Snap ${photos === 1 ? 'it' : 'them'} again.`;
+  if (kind === 'busy') return `Your library's server was busy, so ${count} ${photos === 1 ? "wasn't" : "weren't"} read. Snap ${photos === 1 ? 'it' : 'them'} again.`;
+  return `${count} couldn't be read. Move closer and snap ${photos === 1 ? 'it' : 'them'} again.`;
+}

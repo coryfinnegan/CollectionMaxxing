@@ -7,6 +7,7 @@ import { scanMock } from '@/mocks/scan';
 import { server } from '@/mocks/server';
 import { useCardsStore } from '../cards/cardsStore';
 import { picItemOf } from './payload';
+import { stopShelfUploads } from './shelfUpgrade';
 import { SnapPipeline } from './SnapPipeline';
 import { makeKit, readItem, readingOf, resetKit } from './testKit';
 
@@ -50,7 +51,8 @@ describe('an identify answer that lands late', () => {
 
     const sending = pipeline.onSnap(await kit.snapEvent());
     await waitFor(() => expect(identifyMock.requests).toHaveLength(1));
-    pipeline.stop(); // the person switched libraries
+    pipeline.stop(); // the person switched libraries,
+    stopShelfUploads(kit.store); // which also stops the old library's reads (SnapStoreBridge)
     answer.release();
     await sending;
 

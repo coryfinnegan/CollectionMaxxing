@@ -124,7 +124,7 @@ export function usePipeline({
   );
   /** One picture with a reader of the caller's choosing (Import from Photos watches what the read gave). */
   const snapWith = useCallback(
-    (event: SnapEvent, options: { recognition: Reader }) => pipeline?.onSnap(event, options) ?? Promise.resolve(),
+    (event: SnapEvent, options: { recognition: Reader }) => pipeline?.onSnap(event, options) ?? Promise.resolve(false),
     [pipeline],
   );
   const replayFixture = useCallback(

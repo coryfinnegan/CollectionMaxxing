@@ -1,5 +1,5 @@
 import { reviewable } from './grouping';
-import { SKIP_REASON_COPY, skippedRows, skippedTitleOf } from './skipped';
+import { SKIP_REASON_COPY, skipReasonLabel, skippedRows, skippedTitleOf } from './skipped';
 import { candidate, release } from './testData';
 
 describe('skipped rows', () => {
@@ -52,4 +52,13 @@ describe('skipped rows', () => {
     expect(skippedTitleOf(candidate({ rawCode: '123' }))).toBe('Code 123');
     expect(skippedTitleOf(candidate({ rawCode: null }))).toBe('Unknown item');
   });
+});
+
+it.each([
+  ['single_cover', 'The server read this cover differently'],
+  ['loose_item', 'The server read this photo differently'],
+  ['shelf_segment', 'The server read this shelf differently'],
+  [undefined, 'The server read this shelf differently'],
+] as const)('names what the server read differently (%s)', (shotKind, line) => {
+  expect(skipReasonLabel('server_did_not_see', shotKind)).toBe(line);
 });

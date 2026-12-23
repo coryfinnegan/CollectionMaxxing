@@ -10,6 +10,7 @@ import { isTryAgainLater } from '@/features/scan/session/discards';
 import { MemoryKeyValueStore, type KeyValueStore } from '@/features/scan/tray/trayStore';
 import { ApiError } from '@/lib/http';
 import { friendlyError } from '@/lib/problem';
+import { recordDecision } from '@/features/scan/session/rowDecisions';
 
 /** The server takes crops up to 1 MB; check here so a too-big file is never sent. */
 export const MAX_CROP_BYTES = 1024 * 1024;
@@ -105,7 +106,8 @@ export async function keepAsUnverified(args: {
       }
     }
     try {
-      const kept = await transport.keep(sessionId, candidate.id, cropAssetId);
+      const answered = recordDecision(candidate.id);
+      const kept = await transport.keep(sessionId, candidate.id, cropAssetId).finally(answered);
       useCardsStore.getState().merge([kept.candidate], { announce: false });
       return { ok: true };
     } catch (error) {

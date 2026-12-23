@@ -15,6 +15,7 @@ import type { FlushDeps } from '../tray/trayStore';
 import { isDiscarded, pruneDiscarded, withoutDiscarded } from './discards';
 import { useAutoCommitUndoStore } from './autoCommitUndo';
 import { seedFromSnapshot, seedSessionCounters } from './sessionCounters';
+import { recordDecision } from './rowDecisions';
 
 let chain: Promise<unknown> = Promise.resolve();
 
@@ -199,7 +200,8 @@ export function followSession(
 
 /** + Add: accept just this candidate. It is created when the batch is committed at Review. */
 export async function acceptCandidate(sessionId: string, candidate: CandidateDto): Promise<void> {
-  const response = await decideCandidate(sessionId, candidate.id, { decision: 'accepted' });
+  const answered = recordDecision(candidate.id);
+  const response = await decideCandidate(sessionId, candidate.id, { decision: 'accepted' }).finally(answered);
   if (response.status !== 200) throw new ApiError(response.status, {});
   useCardsStore.getState().merge([response.data]);
 }

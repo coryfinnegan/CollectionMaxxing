@@ -12,9 +12,10 @@ import { breadcrumb } from '@/features/item/breadcrumb';
 import { useReduceMotion } from '@/lib/a11y/useReduceMotion';
 import { Button, Text } from '@/ui';
 import { maybeEntering, motionMs } from '@/ui/motion';
-import { addLabel, leftOutLine } from './plan';
+import { leftOutLine } from './plan';
 import { AddToControls } from './ReviewList';
 import type { Review } from './RowSheets';
+import { AddButton } from './AddButton';
 import { SkippedRows } from './SkippedRows';
 import { TextAction } from './TextAction';
 import { moreToCheckLabel } from './walk';
@@ -107,7 +108,7 @@ export function WalkEnd({
       ) : null}
       {review.canAdd && review.count > 0 && pending > 0 ? <Text tone="muted">{leftOutLine(pending)}</Text> : null}
       {review.canAdd && total > 0 ? (
-        <Button label={addLabel(review.count)} haptic="commit" busy={review.committing} disabled={review.count === 0} style={styles.add} onPress={() => void review.commit()} />
+        <AddButton review={review} style={styles.add} />
       ) : null}
       {total > 0 ? <Button label={seeAllLabel(total)} variant="secondary" onPress={onSeeAll} /> : null}
     </Animated.View>

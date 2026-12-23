@@ -11,15 +11,17 @@ import { breadcrumb } from '@/features/item/breadcrumb';
 import { useLocationsList } from '@/features/locations/useLocations';
 import { describeCandidate, NOT_FOUND_COPY, QUOTA_COPY } from '@/features/scan/cards/copy';
 import { getPipelineStore } from '@/features/scan/pipeline/pipelineStore';
+import { LostPhotos } from '@/features/scan/tray/LostPhotos';
 import { Button, Card, Chip, Cover, EmptyState, LoadingState, Screen, Snackbar, Text, TextField } from '@/ui';
 import { CommitCelebration } from './CommitCelebration';
 import { alternativesOf, isAggregated, preselectedOf, type ReviewGroup } from './grouping';
 import { guidanceOf } from './guidance';
 import { PickOptions, PickOverflow } from './PickRows';
-import { addLabel, leftOutLine } from './plan';
+import { leftOutLine } from './plan';
 import { keepable, pairCropUri, thumbForLocalId } from './provisionals';
 import { quotaPausedLine, quotaPending } from './quotaLine';
 import { CandidateSheet, LocationSheet, STATUS_LABEL, subtitleOf, titleOf, type Review } from './RowSheets';
+import { AddButton } from './AddButton';
 import { SkippedRows } from './SkippedRows';
 import { useReview } from './useReview';
 
@@ -93,7 +95,15 @@ function ReviewListBody({
           {review.loadError}
         </Text>
       ) : null}
-      {!review.loading && total === 0 ? <EmptyState title="Nothing to review." body="Scan something and it shows up here." animation="empty-library" /> : null}
+      <LostPhotos libraryId={libraryId} />
+      {!review.loading && total === 0 && !review.lost ? (
+        // A photo still being read is not nothing.
+        review.reading ? (
+          <LoadingState label={review.reading} />
+        ) : (
+          <EmptyState title="Nothing to review." body="Scan something and it shows up here." animation="empty-library" />
+        )
+      ) : null}
       {review.celebration ? (
         <CommitCelebration key={review.celebration.key} message={review.celebration.message} onDone={review.dismissCelebration} />
       ) : null}
@@ -156,7 +166,7 @@ function ReviewListBody({
       ) : null}
       {review.canAdd && review.count > 0 && review.groups.pending.length > 0 ? <Text tone="muted">{leftOutLine(review.groups.pending.length)}</Text> : null}
       {review.canAdd && total > 0 ? (
-        <Button label={addLabel(review.count)} haptic="commit" busy={review.committing} disabled={review.count === 0} onPress={() => void review.commit()} />
+        <AddButton review={review} />
       ) : null}
       {review.toast ? (
         <Snackbar message={review.toast.message} actionLabel={review.toast.canUndo ? 'Undo' : undefined} onAction={() => void review.undo()} />

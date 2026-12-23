@@ -15,6 +15,7 @@ import { makeQueryClient, renderWithProviders } from '@/test/render';
 import { useLockSetting } from './appLock';
 import { registerLocalDataClearer } from './localData';
 import { RecognitionConfigStore } from '@/features/scan/recognition/config';
+import { DEFAULT_RECOGNITION_CONFIG } from '@/features/scan/recognition/defaults';
 import { setRecognition } from '@/features/scan/recognition/device';
 import { EngineSelector } from '@/features/scan/recognition/EngineSelector';
 import { RecordingVision } from '@/features/scan/recognition/fakes';
@@ -38,7 +39,6 @@ function recognitionWith(capabilities: object) {
   setRecognition({ store, selector: new EngineSelector({ vision, settings: () => store.current() }) });
 }
 const ready = { available: true, vision: true, guidedGeneration: true, contextSize: 4096 };
-const unavailable = (reason: string) => ({ available: false, vision: false, guidedGeneration: false, contextSize: null, reason });
 
 const bio: Biometrics = { isAvailable: async () => true, authenticate: async () => true };
 let nativeAuth: MemoryNativeAuth;
@@ -63,57 +63,34 @@ afterEach(() => {
 });
 
 describe('Settings > Recognition', () => {
-  it('says how shelves are read, whatever the model can do', async () => {
-    for (const capabilities of [ready, unavailable('appleIntelligenceOff')]) {
-      recognitionWith(capabilities);
-      const view = await renderWithProviders(<SettingsScreen />);
-      expect(await screen.findByText('Shelves: printed text')).toBeTruthy();
-      expect(screen.getByText("This iPhone reads the print on each spine. If your library's server can read shelves, the photo goes there too.")).toBeTruthy();
-      await view.unmount();
-    }
-  });
-
-  it('shows the Apple model for covers when it is available', async () => {
-    await renderWithProviders(<SettingsScreen />);
-    expect(await screen.findByText('Covers: Apple on-device model')).toBeTruthy();
-    expect(screen.getByText(/Apple Intelligence is on/)).toBeTruthy();
-    expect(screen.getByText('Apple Intelligence: On')).toBeTruthy();
-  });
-
-  it('shows the Vision fallback for covers and explains it in one line', async () => {
-    recognitionWith(unavailable('appleIntelligenceOff'));
-    await renderWithProviders(<SettingsScreen />);
-    expect(await screen.findByText('Covers: printed text')).toBeTruthy();
-    expect(screen.getByText(/Apple Intelligence isn't available/)).toBeTruthy();
-    expect(screen.getByText('Apple Intelligence: Off')).toBeTruthy();
-  });
-
-  it('says a text-only iPhone reads covers from the printed text, with Apple Intelligence on', async () => {
-    recognitionWith({ available: true, vision: false, guidedGeneration: true, contextSize: 4096 });
-    await renderWithProviders(<SettingsScreen />);
-    expect(await screen.findByText('Covers: printed text')).toBeTruthy();
-    expect(screen.getByText('Apple Intelligence: On')).toBeTruthy();
-    expect(screen.getByText("This iPhone's model can't read pictures, so covers are read from the printed text.")).toBeTruthy();
-    expect(screen.queryByText(/isn't available/)).toBeNull();
-    expect(screen.queryByText(/Turn it on/)).toBeNull();
-  });
-
-  it('never claims that covers stay on the phone, which a close call does not honor (Apple model)', async () => {
-    await renderWithProviders(<SettingsScreen />);
-    expect(await screen.findByText('Covers: Apple on-device model')).toBeTruthy();
-    expect(screen.queryByText(/never leave/i)).toBeNull();
-    expect(screen.getByText(/Covers are read on this iPhone, and nothing goes to an AI service/)).toBeTruthy();
-  });
+  /** A server whose config says what its reader can read. */
+  function serverReads(flags: object) {
+    const store = new RecognitionConfigStore({
+      storage: new MemoryKeyValueStore(),
+      fetcher: async () => ({ status: 'ok', body: { ...DEFAULT_RECOGNITION_CONFIG, ...flags } }),
+    });
+    setRecognition({ store, selector: new EngineSelector({ vision: new RecordingVision({}), settings: () => store.current() }) });
+  }
 
   it.each([
-    ['modelNotReady', 'Apple Intelligence: Still getting ready'],
-    ['osTooOld', 'Apple Intelligence: Needs a newer iOS'],
-    ['notSupported', 'Apple Intelligence: Not on this iPhone'],
-  ])('names why the model is unavailable (%s)', async (reason, label) => {
-    recognitionWith(unavailable(reason));
+    [
+      { shelfReader: true, coverReader: true },
+      ["Shelves and covers: your library's server", "The photo goes to your library's server to be read. If it can't be reached, this iPhone reads the text on it."],
+    ],
+    [
+      { shelfReader: true },
+      [
+        "Shelves: your library's server",
+        'Covers: printed text',
+        "A shelf photo goes to your library's server to be read. This iPhone reads the text on a cover, and on a shelf when the server can't be reached.",
+      ],
+    ],
+    [{}, ['Shelves and covers: printed text', 'This iPhone reads the text on each photo.']],
+  ])('follows what the server says it can read (%j)', async (flags, lines) => {
+    serverReads(flags);
     await renderWithProviders(<SettingsScreen />);
-    expect(await screen.findByText('Covers: printed text')).toBeTruthy();
-    expect(screen.getByText(label)).toBeTruthy();
+    for (const line of lines) expect(await screen.findByText(line)).toBeTruthy();
+    expect(screen.queryByText(/your PC|Apple/)).toBeNull();
   });
 
   it('is hidden on the web, which offers Sign out and Sign-in methods', async () => {
