@@ -39,7 +39,6 @@ function recognitionWith(capabilities: object) {
   setRecognition({ store, selector: new EngineSelector({ vision, settings: () => store.current() }) });
 }
 const ready = { available: true, vision: true, guidedGeneration: true, contextSize: 4096 };
-const unavailable = (reason: string) => ({ available: false, vision: false, guidedGeneration: false, contextSize: null, reason });
 
 const bio: Biometrics = { isAvailable: async () => true, authenticate: async () => true };
 let nativeAuth: MemoryNativeAuth;
