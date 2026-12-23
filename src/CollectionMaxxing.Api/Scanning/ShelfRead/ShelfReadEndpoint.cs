@@ -24,7 +24,7 @@ public sealed class ShelfReadForm
 
 /// <summary>
 /// <c>POST /api/v1/scan-sessions/{id}/snaps/{snapId}:read-shelf</c> (ADR-033): the shelf picture of a snap <c>identify</c> has answered, read by the
-/// server's own reader, and the snap settled server first (<see cref="PcShelfUpgrade"/>): the titles it finds that the scan lacks added as unconfirmed
+/// server's own reader (a single-cover or loose-item snap's picture too, read as one item), and the snap settled server first (<see cref="PcShelfUpgrade"/>): the titles it finds that the scan lacks added as unconfirmed
 /// rows, and the phone's rows the rule leaves out skipped (skip reason <c>server_did_not_see</c>) unless the person acted on them. The picture is read straight from the request into
 /// memory, at most 4 MB, as the photo upload does: it is never spooled to disk, never stored, and gone when the request ends. The route is not bound
 /// to a form model, so no antiforgery token applies; what protects the write is what protects every other write (the bearer token, or the session

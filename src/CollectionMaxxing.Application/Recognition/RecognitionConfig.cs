@@ -11,6 +11,7 @@ namespace CollectionMaxxing.Application.Recognition;
 /// </summary>
 /// <param name="Version">A hash of the content below; it changes whenever the content does. It is also the response's ETag.</param>
 /// <param name="ShelfReader">True when this server has a shelf reader set up (ADR-033): the phone then sends each shelf snap's picture to <c>POST /scan-sessions/{id}/snaps/{snapId}:read-shelf</c>, and only then. Set from the host's settings when the config is served, not from the config file.</param>
+/// <param name="CoverReader">True when that endpoint also takes a single-cover or loose-item snap: exactly when <paramref name="ShelfReader"/> is; <c>identify</c> then also takes an empty item list for a shelf, cover or loose-item snap. An older server never says so, and is never sent a cover.</param>
 public sealed record RecognitionConfig(
     string Version,
     RecognitionPrompt Prompt,
@@ -19,7 +20,9 @@ public sealed record RecognitionConfig(
     RecognitionEngine Engine,
     RecognitionSplitting Splitting,
     RecognitionFingerprints Fingerprints,
-    bool ShelfReader = false);
+    bool ShelfReader = false,
+    [property: System.ComponentModel.Description("True when :read-shelf also takes a single-cover or loose-item snap, and identify takes an empty items list for a shelf, single-cover or loose-item snap the phone read no words on.")]
+    bool CoverReader = false);
 
 /// <summary>
 /// The text the phone gives the model: <see cref="Template"/>, then <see cref="OutputRules"/> after a blank line. Each is at
@@ -80,13 +83,13 @@ public static class GetRecognitionConfig
     public sealed class Handler(IRecognitionSettings settings, IShelfReaderSetup shelfReader)
     {
         /// <summary>
-        /// The config in force, with <see cref="RecognitionConfig.ShelfReader"/> set from the host's settings. The flag is part of what the phone
+        /// The config in force, with <see cref="RecognitionConfig.ShelfReader"/> and <see cref="RecognitionConfig.CoverReader"/> set from the host's settings. The flags are part of what the phone
         /// is served, so it is part of the version (the ETag): a phone that fetched the config before a reader was set up fetches it again.
         /// </summary>
         public RecognitionConfig Handle()
         {
             var config = settings.Config;
-            return shelfReader.IsSetUp ? config with { ShelfReader = true, Version = config.Version + "-shelf" } : config;
+            return shelfReader.IsSetUp ? config with { ShelfReader = true, CoverReader = true, Version = config.Version + "-shelf-cover" } : config;
         }
     }
 }

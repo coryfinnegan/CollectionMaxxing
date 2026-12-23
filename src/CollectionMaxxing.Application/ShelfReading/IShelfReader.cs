@@ -1,3 +1,5 @@
+using CollectionMaxxing.Domain.Catalog;
+
 namespace CollectionMaxxing.Application.ShelfReading;
 
 /// <summary>What kind of thing a shelf item is. <see cref="None"/> when the reader gave no kind, or one we do not know.</summary>
@@ -28,8 +30,13 @@ public sealed record ShelfBox(double X, double Y, double Width, double Height)
     public double CentreY => Y + (Height / 2);
 }
 
-/// <summary>One item the reader saw. <see cref="Creator"/> is empty when none is printed. <see cref="Box"/> is where the reader's boxes turn put it (null: none said).</summary>
-public sealed record ShelfReadItem(string Title, string Creator, ShelfItemKind Kind, ShelfBox? Box = null);
+/// <summary>
+/// One item the reader saw. <see cref="Creator"/> is empty when none is printed. <see cref="Box"/> is where the reader's boxes turn put it (null: none said).
+/// The rest is what a cover read says besides (<see cref="IShelfReader.ReadCoverAsync"/>); a shelf read leaves it empty: the release format it saw (null:
+/// none it could tell), the platform and edition printed on the item (empty: none), and whether it is the bare disc, tape or cartridge (<see cref="Loose"/>).
+/// </summary>
+public sealed record ShelfReadItem(
+    string Title, string Creator, ShelfItemKind Kind, ShelfBox? Box = null, ReleaseFormat? Format = null, string Platform = "", string Edition = "", bool Loose = false);
 
 /// <summary>
 /// The items a picture showed, in the order read, and how the read ended. <see cref="Locate"/> is the reader's boxes turn, not yet run: titles come first and the
@@ -55,6 +62,13 @@ public sealed record ShelfReadResult(IReadOnlyList<ShelfReadItem> Items, ShelfRe
 public interface IShelfReader
 {
     Task<ShelfReadResult> ReadAsync(byte[] jpeg, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Reads a picture of one item (its cover or label): at most one item, no second look and no boxes turn. A reader that cannot read covers
+    /// answers <see cref="ShelfReadStatus.Unavailable"/>.
+    /// </summary>
+    Task<ShelfReadResult> ReadCoverAsync(byte[] jpeg, CancellationToken cancellationToken) =>
+        Task.FromResult(ShelfReadResult.Empty(ShelfReadStatus.Unavailable));
 }
 
 /// <summary>Turns any photo (HEIC or JPEG) into an upright, metadata-free JPEG small enough to send to the reader.</summary>
@@ -62,4 +76,7 @@ public interface IShelfStillMaker
 {
     /// <summary>The JPEG, or null when the bytes are not a picture.</summary>
     byte[]? Make(byte[] picture);
+
+    /// <summary>As <see cref="Make"/>, at the size a cover read is sent (<c>ShelfReader:CoverMaxLongEdge</c>).</summary>
+    byte[]? MakeCover(byte[] picture) => Make(picture);
 }

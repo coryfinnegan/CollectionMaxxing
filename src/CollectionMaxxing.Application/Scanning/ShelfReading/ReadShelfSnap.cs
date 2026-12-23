@@ -25,7 +25,8 @@ namespace CollectionMaxxing.Application.Scanning.ShelfReading;
 public sealed record ShelfReadAnswer(CandidatesDto Candidates, int ItemsRead, Func<CancellationToken, Task>? BoxesAfterwards = null);
 
 /// <summary>
-/// Use case: the phone has had <c>identify</c> answer a shelf snap, and now sends the same picture for the server's own reader (ADR-033).
+/// Use case: the phone has had <c>identify</c> answer a shelf or cover snap, and now sends the same picture for the server's own reader (ADR-033).
+/// A cover or loose-item snap is one item, read with the cover prompt and settled by <see cref="CoverCard.Pick"/>.
 /// The picture is read once, in memory: it is never stored and nothing of it outlives the request. What the reader finds is grounded
 /// as <c>identify</c> grounds a read, and <see cref="PcShelfUpgrade"/> settles the snap, server first (#814): the server's finds are
 /// added (<see cref="CandidateSource.PictureServerModel"/>, unconfirmed: a person ticks them in Review, nothing adds them by itself),
@@ -91,9 +92,18 @@ public static class ReadShelfSnap
                 return ShelfReadErrors.SnapNotFound;
             }
 
-            if (snap.ShotKind is ShotKind.SingleCover or ShotKind.LooseItem or ShotKind.Barcode || snap.AssetId is not null)
+            if (snap.ShotKind is ShotKind.Barcode || snap.AssetId is not null)
             {
                 return ShelfReadErrors.NotAShelf;
+            }
+
+            // A cover shot for a row already scanned (identify's candidateId) upgrades that row in place: it keeps the key it was made with, so
+            // it is not one of this snap's own. A server read is not taken onto it.
+            var ownKeys = $"snap:{snap.Id:N}:";
+            if (CoverSettle.IsCover(snap.ShotKind) && await db.ScanCandidates.AnyAsync(
+                c => c.SessionId == session.Id && c.SnapId == snap.Id && (c.IdempotencyKey == null || !c.IdempotencyKey.StartsWith(ownKeys)), cancellationToken))
+            {
+                return ShelfReadErrors.BoundCover;
             }
 
             if (snap.ServerReadAt is not null)
@@ -148,13 +158,14 @@ public static class ReadShelfSnap
                     return await RowsOfAsync(session, snap, cancellationToken);
                 }
 
-                var still = stills.Make(command.Jpeg);
+                var cover = CoverSettle.IsCover(snap.ShotKind);
+                var still = cover ? stills.MakeCover(command.Jpeg) : stills.Make(command.Jpeg);
                 if (still is null)
                 {
                     return JpegSanitizer.Damaged;
                 }
 
-                read = await reader.ReadAsync(still, cancellationToken);
+                read = cover ? await reader.ReadCoverAsync(still, cancellationToken) : await reader.ReadAsync(still, cancellationToken);
             }
             finally
             {
@@ -278,9 +289,10 @@ public static class ReadShelfSnap
         private async Task<Result<ShelfReadAnswer>> KeepAsync(
             ScanSession session, ScanSnap snap, IReadOnlyList<ShelfReadItem> found, Guid userId, CancellationToken cancellationToken)
         {
-            var reads = found.Where(item => !string.IsNullOrWhiteSpace(item.Title)).Take(MaxItems).Select(ServerReadInput.ReadOf).ToList();
-            var items = IdentifyCleaning.Clean(reads, IdentifyKind.Shelf, serials);
-            var answers = await GroundAsync(items, cancellationToken);
+            var cover = CoverSettle.IsCover(snap.ShotKind);
+            var reads = found.Where(item => !string.IsNullOrWhiteSpace(item.Title)).Take(cover ? 1 : MaxItems).Select(ServerReadInput.ReadOf).ToList();
+            var items = IdentifyCleaning.Clean(reads, cover ? IdentifyKind.Cover : IdentifyKind.Shelf, serials);
+            var answers = await GroundAsync(items, cover, cancellationToken);
 
             // An unfound spine has nothing to review (UnfoundSpines), as in the eval row: it is a skipped read, which the rule never sees.
             var unfound = UnfoundSpines.Of([.. items.Select((item, i) => new UnfoundRead(item.Profile, answers[i].Verdict))]).ToHashSet();
@@ -344,8 +356,11 @@ public static class ReadShelfSnap
                     .OrderBy(c => c.Seq)
                     .ToListAsync(cancellationToken);
                 var picked = await ShelfSnapSettle.PickedAsync(db, phoneRows, cancellationToken);
-                var settled = ShelfSnapSettle.Settle(
-                    made, madeFacts, phoneRows, await ShelfSnapSettle.KindsAsync(db, [.. made, .. phoneRows], cancellationToken), picked);
+                // A cover's read is saved as it came; the cards are picked over the rows once it is in (below).
+                var settled = cover
+                    ? new ShelfSnapSettle.Settled([.. made], [])
+                    : ShelfSnapSettle.Settle(
+                        made, madeFacts, phoneRows, await ShelfSnapSettle.KindsAsync(db, [.. made, .. phoneRows], cancellationToken), picked);
 
                 var nextSeq = (await db.ScanCandidates.Where(c => c.SessionId == session.Id).MaxAsync(c => (int?)c.Seq, cancellationToken) ?? 0) + 1;
                 // Every read of the server is saved, in its order: one a phone row stands in for is saved already skipped as a repeat of that row
@@ -389,13 +404,22 @@ public static class ReadShelfSnap
                     skipped.Add(row);
                 }
 
+                if (cover)
+                {
+                    var rows = await CoverSettle.RowsAsync(db, snap, cancellationToken);
+                    rows.AddRange(made); // not saved yet, so not found by the query
+                    var verdict = CoverSettle.Apply(db, snap, rows, await ShelfSnapSettle.PickedAsync(db, rows, cancellationToken));
+                    added = [.. made.Where(verdict.Cards.Contains)];
+                    skipped = verdict.NewlySkipped;
+                }
+
                 snap.ServerReadAt = clock.GetUtcNow();
                 await db.SaveChangesAsync(cancellationToken);
                 _keptHere = true;
             }
 
-            // A read the providers ran out of time for is finished by the same job that finishes identify's.
-            var pending = added.Where(c => c.Resolution == CandidateResolution.Pending)
+            // A read the providers ran out of time for is finished by the same job that finishes identify's (on a cover, also one not showing now).
+            var pending = (cover ? made : added).Where(c => c.Resolution == CandidateResolution.Pending)
                 .Select(c => new JobToEnqueue(
                     new IdentifyItems.ResolveJob(session.LibraryId, session.Id, c.Id, userId),
                     new JobEnqueueOptions(null, $"{IdentifyItems.ResolveJobType}:{c.Id}")))
@@ -427,9 +451,9 @@ public static class ReadShelfSnap
         /// <summary>
         /// Grounds the reads the way <c>identify</c> does, within its budget: the catalogue and the providers are asked for every read at
         /// once, a read that found nothing is asked again trimmed, then the series pass and the kind pass over the whole shelf. A read the
-        /// budget runs out on comes back Pending.
+        /// budget runs out on comes back Pending. A <paramref name="cover"/> is one item: the passes over a whole shelf are not made.
         /// </summary>
-        private async Task<List<BarcodeResolution>> GroundAsync(List<CleanItem> items, CancellationToken cancellationToken)
+        private async Task<List<BarcodeResolution>> GroundAsync(List<CleanItem> items, bool cover, CancellationToken cancellationToken)
         {
             var answers = new BarcodeResolution[items.Count];
             var toAsk = new List<int>();
@@ -475,6 +499,11 @@ public static class ReadShelfSnap
                 for (var k = 0; k < scored.Count; k++)
                 {
                     answers[scored[k].Index] = retried[k];
+                }
+
+                if (cover)
+                {
+                    return [.. answers];
                 }
 
                 using var passes = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

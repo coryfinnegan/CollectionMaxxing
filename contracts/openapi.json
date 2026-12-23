@@ -11122,6 +11122,11 @@
           "shelfReader": {
             "type": "boolean",
             "default": false
+          },
+          "coverReader": {
+            "type": "boolean",
+            "description": "True when :read-shelf also takes a single-cover or loose-item snap, and identify takes an empty items list for a shelf, single-cover or loose-item snap the phone read no words on.",
+            "default": false
           }
         }
       },

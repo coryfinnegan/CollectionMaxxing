@@ -15,6 +15,7 @@ namespace CollectionMaxxing.Api.Tests.Scanning.ShelfRead;
 public sealed class ScriptedReader : IShelfReader
 {
     private int _calls;
+    private int _coverCalls;
     private int _inside;
     private int _mostInside;
     private int _cancelled;
@@ -27,14 +28,29 @@ public sealed class ScriptedReader : IShelfReader
 
     public int Calls => Volatile.Read(ref _calls);
 
+    /// <summary>What the reader says for a cover read (the n-th call, counted with the shelf reads).</summary>
+    public Func<int, ShelfReadResult> Cover { get; set; } = _ => ShelfReadResult.Empty(ShelfReadStatus.Ok);
+
+    /// <summary>How many of the calls were cover reads.</summary>
+    public int CoverCalls => Volatile.Read(ref _coverCalls);
+
     /// <summary>The most reads that were ever inside the reader at once.</summary>
     public int MostAtOnce => Volatile.Read(ref _mostInside);
 
     /// <summary>How many reads were told to stop because the request was dropped.</summary>
     public int Cancelled => Volatile.Read(ref _cancelled);
 
-    public async Task<ShelfReadResult> ReadAsync(byte[] jpeg, CancellationToken cancellationToken)
+    public Task<ShelfReadResult> ReadAsync(byte[] jpeg, CancellationToken cancellationToken) => AnswerAsync(cover: false, cancellationToken);
+
+    public Task<ShelfReadResult> ReadCoverAsync(byte[] jpeg, CancellationToken cancellationToken) => AnswerAsync(cover: true, cancellationToken);
+
+    private async Task<ShelfReadResult> AnswerAsync(bool cover, CancellationToken cancellationToken)
     {
+        if (cover)
+        {
+            Interlocked.Increment(ref _coverCalls);
+        }
+
         var call = Interlocked.Increment(ref _calls);
         var inside = Interlocked.Increment(ref _inside);
         int seen;
@@ -51,7 +67,7 @@ public sealed class ScriptedReader : IShelfReader
                 await hold(call, cancellationToken);
             }
 
-            return Answer(call);
+            return cover ? Cover(call) : Answer(call);
         }
         catch (OperationCanceledException)
         {
@@ -75,10 +91,21 @@ public sealed class CountingStills : IShelfStillMaker
 
     public int Calls => Volatile.Read(ref _calls);
 
+    private int _coverCalls;
+
+    /// <summary>How many of the calls asked for a cover's smaller still.</summary>
+    public int CoverCalls => Volatile.Read(ref _coverCalls);
+
     public byte[]? Make(byte[] picture)
     {
         Interlocked.Increment(ref _calls);
         return picture;
+    }
+
+    public byte[]? MakeCover(byte[] picture)
+    {
+        Interlocked.Increment(ref _coverCalls);
+        return Make(picture);
     }
 }
 

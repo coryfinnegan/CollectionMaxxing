@@ -1,6 +1,8 @@
 using CollectionMaxxing.Application.Scanning.Identify;
 using CollectionMaxxing.Application.ShelfReading;
 using CollectionMaxxing.Domain.Catalog;
+using CollectionMaxxing.Domain.Catalog.Matching;
+using CollectionMaxxing.Domain.Items;
 using CollectionMaxxing.Domain.Scanning;
 
 namespace CollectionMaxxing.Application.Evals;
@@ -84,11 +86,24 @@ public static class ServerReadInput
 
     /// <summary>
     /// What the reader's item says as a read: its title, its creator when printed and its kind, with no box. The server's own scan
-    /// endpoint turns the same items into reads with this, so the eval row and the app ground the very same read.
+    /// endpoint turns the same items into reads with this, so the eval row and the app ground the very same read. A cover read's item carries more
+    /// (format, platform, edition, whether it is bare); a shelf item has none of it.
     /// </summary>
     public static IdentifyItemInput ReadOf(ShelfReadItem item) => new(
-        null, null, null, item.Title, string.IsNullOrWhiteSpace(item.Creator) ? null : item.Creator, null, null, KindOf(item.Kind), null, null, null, null,
+        null, null, null, item.Title, string.IsNullOrWhiteSpace(item.Creator) ? null : item.Creator,
+        string.IsNullOrWhiteSpace(item.Edition) ? null : item.Edition, CompletenessOf(item), KindOf(item.Kind), item.Format, null, PlatformOf(item.Platform), null,
         ServerRead: true);
+
+    /// <summary>A bare item's completeness, by what it is: a tape or cartridge out of its box, or a disc without its case. Nothing is claimed for a packaged one, or when the format is not known.</summary>
+    private static ItemCompleteness? CompletenessOf(ShelfReadItem item) => !item.Loose ? null : item.Format switch
+    {
+        ReleaseFormat.Vhs or ReleaseFormat.Betamax or ReleaseFormat.GameCartridge or ReleaseFormat.GameCard => ItemCompleteness.CartOnly,
+        ReleaseFormat.Dvd or ReleaseFormat.Bluray or ReleaseFormat.UhdBluray or ReleaseFormat.Laserdisc or ReleaseFormat.GameDisc => ItemCompleteness.DiscOnly,
+        _ => null,
+    };
+
+    private static string? PlatformOf(string platform) =>
+        string.IsNullOrWhiteSpace(platform) ? null : PlatformNames.TryGetCanonical(platform, out var canonical) ? canonical : platform;
 
     private static WorkKind? KindOf(ShelfItemKind kind) => kind switch
     {

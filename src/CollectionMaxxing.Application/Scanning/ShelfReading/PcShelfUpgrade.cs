@@ -45,6 +45,7 @@ public static partial class PcShelfUpgrade
     /// <paramref name="Box"/> is where the read sits on the photo; null when the phone sent none. The guardrails (<see cref="Decide"/>) also
     /// read <paramref name="Lines"/> (the lines of the spine's piece, as OCR read them), <paramref name="ReadCreator"/> (the creator the read
     /// named) and <paramref name="BestCreators"/> (the creators of its best release); each is null or empty when there are none.
+    /// <paramref name="FromCode"/> (used by <see cref="DecideCover"/> alone) is true when a printed product code or serial said which title this is.
     /// </summary>
     public sealed record ShelfRead(
         string? ReadTitle,
@@ -55,7 +56,8 @@ public static partial class PcShelfUpgrade
         ReadBox? Box = null,
         IReadOnlyList<string>? Lines = null,
         string? ReadCreator = null,
-        IReadOnlyList<string>? BestCreators = null)
+        IReadOnlyList<string>? BestCreators = null,
+        bool FromCode = false)
     {
         /// <summary>The release its best option names; null when it found none.</summary>
         public ReleaseKey? Release => ReleaseKey.Of(BestTitle, BestYear);
@@ -102,6 +104,23 @@ public static partial class PcShelfUpgrade
             .ToList();
         KeepCopies(server, vision, kept, InServerFamily);
         return new Decision(confirmed, kept);
+    }
+
+    /// <summary>
+    /// <see cref="CoverCard.Pick"/> over a snap of one item nobody has touched, as a shelf-shaped decision: when the server's read is the card,
+    /// no phone read stands beside it; when a phone read of the same release is the card in its place, it confirms the server's; otherwise the
+    /// phone's reads all stand. A read a printed code identified is the card whatever the server read. Pure.
+    /// </summary>
+    public static Decision DecideCover(ShelfRead server, IReadOnlyList<ShelfRead> phone)
+    {
+        static CoverRow Row(ShelfRead read, bool server) => new(
+            server, read.Release is null ? CoverLookup.Nothing : CoverLookup.Named, read.Release, Coded: read.FromCode);
+
+        var shown = CoverCard.Pick([.. phone.Select(read => Row(read, server: false)), Row(server, server: true)]).Shown;
+        var serverStands = shown[^1];
+        var standsIn = !serverStands && server.Release is { } key && phone.Where((_, i) => shown[i]).Any(read => read.Release == key);
+        var phoneStands = server.Release is null || (!serverStands && !standsIn);
+        return new Decision([standsIn], [.. phone.Select(_ => phoneStands)], phoneStands);
     }
 
     /// <summary>The fewest letters a one-word read needs to be taken for a title run together: a short word is a name or a logo.</summary>

@@ -372,8 +372,7 @@ internal static class ShelfSnapSettle
         var server = rows.Where(c => c.Source == CandidateSource.PictureServerModel).ToList();
         var picked = await PickedAsync(db, phone, cancellationToken);
         var folded = new HashSet<ScanCandidate>(phone.Where(FoldedByTheServer), ReferenceEqualityComparer.Instance);
-        var settled = Settle(
-            server, [.. server.Select(row => StoredRead.From(row).Facts)], phone, await KindsAsync(db, [.. server, .. phone], cancellationToken), picked, folded);
+        var settled = Settle(server, [.. server.Select(row => StoredRead.From(row).Facts)], phone, await KindsAsync(db, [.. server, .. phone], cancellationToken), picked, folded);
 
         var skips = new Dictionary<Guid, string>();
         var viaServerRow = new HashSet<Guid>(); // the phone rows skipped here as the repeat of a server row: marked, so a later settle can stand them again

@@ -60,7 +60,7 @@ internal static class LateShelfRow
     /// same release), and one item per place (the read that grounds better holds it). The rows answered so far are the photo: a row still Pending
     /// has no answer, so it neither takes a place nor loses one, and a row the person rejected holds no place against the late read. When the late row is the stronger it is the other row that is skipped.
     /// </summary>
-    private static async Task<string?> PassesAsync(
+    internal static async Task<string?> PassesAsync(
         IAppDbContext db, CandidateResolver resolver, ScanCandidate row, BarcodeResolution answer, CancellationToken cancellationToken)
     {
         // Tracked and read inside the lock: what this call changes is what the settle after it sees.

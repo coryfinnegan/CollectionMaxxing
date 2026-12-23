@@ -6,14 +6,18 @@ namespace CollectionMaxxing.Infrastructure.ShelfReading;
 
 /// <summary>
 /// Makes the picture the reader is sent: an upright JPEG of at most <see cref="ShelfReaderOptions.MaxLongEdge"/> on its long
-/// edge, with no metadata, from a HEIC or JPEG (Magick.NET reads HEIC through its bundled libheif). A smaller picture is not
+/// edge (a cover's: <see cref="ShelfReaderOptions.CoverMaxLongEdge"/>), with no metadata, from a HEIC or JPEG (Magick.NET reads HEIC through its bundled libheif). A smaller picture is not
 /// enlarged. <c>JpegSanitizer</c> cannot do this: it does not decode and it drops the EXIF orientation. Used by the eval path.
 /// </summary>
 public sealed class ShelfStillMaker(IOptions<ShelfReaderOptions> options) : IShelfStillMaker
 {
     private const int JpegQuality = 90;
 
-    public byte[]? Make(byte[] picture)
+    public byte[]? Make(byte[] picture) => Make(picture, settings => settings.MaxLongEdge);
+
+    public byte[]? MakeCover(byte[] picture) => Make(picture, settings => settings.CoverMaxLongEdge);
+
+    private byte[]? Make(byte[] picture, Func<ShelfReaderOptions, int> edge)
     {
         if (picture is not { Length: > 0 })
         {
@@ -40,7 +44,7 @@ public sealed class ShelfStillMaker(IOptions<ShelfReaderOptions> options) : IShe
 
             using var image = new MagickImage(picture);
             image.AutoOrient(); // turn the pixels upright, then the flag means nothing
-            var longEdge = (uint)Math.Max(1, settings.MaxLongEdge);
+            var longEdge = (uint)Math.Max(1, edge(settings));
             if (Math.Max(image.Width, image.Height) > longEdge)
             {
                 image.Resize(new MagickGeometry(longEdge, longEdge) { IgnoreAspectRatio = false });
