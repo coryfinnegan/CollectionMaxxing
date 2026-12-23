@@ -19,6 +19,8 @@
   <ItemGroup>
     <PackageReference Include="Aspire.Hosting.PostgreSQL" />
     <!-- Security pin for Aspire's transitive YamlDotNet; see Directory.Packages.props. -->
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
     <PackageReference Include="YamlDotNet" />
   </ItemGroup>
 
