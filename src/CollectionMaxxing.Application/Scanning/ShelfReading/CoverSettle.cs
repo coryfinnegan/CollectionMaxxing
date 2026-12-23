@@ -22,8 +22,8 @@ internal static class CoverSettle
     /// <summary>The trace step that says a person decided something about the row, where its state alone would not (a take-back, one copy again).</summary>
     internal const string PersonStep = "cover_person";
 
-    /// <summary>The trace step of a card that stands because the person rejected another: writing it sends the row to the app again.</summary>
-    private const string ReplacementStep = "cover_replaces";
+    /// <summary>The trace step of a row that came onto the screen after the person rejected a card of the same cover (#940).</summary>
+    internal const string ReplacementStep = "cover_replaces";
 
     /// <summary>The cards, the phone rows this call skipped, and whether a card may still be added by itself.</summary>
     internal sealed record Outcome(List<ScanCandidate> Cards, List<ScanCandidate> NewlySkipped, bool MayAdd);
@@ -111,7 +111,8 @@ internal static class CoverSettle
 
     /// <summary>
     /// Which of <paramref name="candidates"/> are on screen because the person rejected a card of the same cover (#940): a row of a cover the
-    /// server has read that nobody has decided on, beside a row the person rejected. Nothing extra is stored for it.
+    /// server has read that nobody has decided on, that was not on screen until after a rejection (<see cref="ReplacementStep"/>), while a
+    /// row the person rejected is still there.
     /// </summary>
     internal static async Task<HashSet<Guid>> ReplacementsAsync(
         IAppDbContext db, IReadOnlyList<ScanCandidate> candidates, CancellationToken cancellationToken)
@@ -119,7 +120,7 @@ internal static class CoverSettle
         var open = candidates
             .Where(c => IsCover(c.ShotKind) && c.Source != CandidateSource.Barcode && c.Decision != CandidateDecision.Rejected)
             .Select(c => (Row: c, Shot: MadeIn(c.IdempotencyKey, c.SnapId)))
-            .Where(c => c.Shot is { } shot && HandOf(c.Row, shot) == CoverHand.Untouched)
+            .Where(c => c.Shot is { } shot && HandOf(c.Row, shot) == CoverHand.Untouched && IsMarked(c.Row))
             .ToList();
         if (open.Count == 0)
         {
@@ -135,7 +136,8 @@ internal static class CoverSettle
         var rejected = sessions.Count == 0
             ? []
             : await db.ScanCandidates.AsNoTracking()
-                .Where(c => sessions.Contains(c.SessionId) && c.Source != CandidateSource.Barcode && c.Decision == CandidateDecision.Rejected)
+                .Where(c => sessions.Contains(c.SessionId) && c.Source != CandidateSource.Barcode && c.Decision == CandidateDecision.Rejected
+                    && c.ProvisionalId == null) // "Keep as unverified" retires a row without rejecting it
                 .ToListAsync(cancellationToken);
         var replaced = read.Select(s => s.Id)
             .Where(shot => rejected.Any(r => (r.SnapId == shot || MadeIn(r.IdempotencyKey, r.SnapId) == shot) && HandOf(r, shot) == CoverHand.Rejected))
@@ -150,17 +152,35 @@ internal static class CoverSettle
                 ? made
                 : snapId;
 
+    private static bool WasKeptAsUnverified(ScanCandidate row) => row.ProvisionalId is not null;
+
+    private static bool IsMarked(ScanCandidate row) => CandidateJson.ReadTrace(row.TraceJson).Steps.Any(step => step.Provider == ReplacementStep);
+
     /// <summary>
-    /// A card beside a rejected one is one the person may not have looked at: it is not left accepted, and the first time it is marked, so
-    /// that a row the rejection did not otherwise change still reaches the app with its flag.
+    /// A card the person has not had on screen (new, hidden by the rule, or still being looked up as they rejected) is marked, and is not
+    /// left accepted. One they could already see keeps what it had.
     /// </summary>
-    private static void MarkReplacement(ScanCandidate row)
+    private static void MarkReplacement(IAppDbContext db, ScanCandidate row)
     {
-        LeaveUnticked(row);
-        var trace = CandidateJson.ReadTrace(row.TraceJson);
-        if (row.Decision != CandidateDecision.Rejected && trace.Steps.All(step => step.Provider != ReplacementStep))
+        if (row.Decision == CandidateDecision.Rejected)
         {
+            return;
+        }
+
+        // What is stored says what the app could show before this change.
+        var entry = db.ScanCandidates.Entry(row);
+        var unseen = entry.State is EntityState.Added or EntityState.Detached
+            || entry.Property(c => c.Decision).OriginalValue == CandidateDecision.Rejected
+            || entry.Property(c => c.Resolution).OriginalValue == CandidateResolution.Pending;
+        if (unseen && !IsMarked(row))
+        {
+            var trace = CandidateJson.ReadTrace(row.TraceJson);
             row.TraceJson = CandidateJson.Serialize(trace with { Steps = [.. trace.Steps, new TraceStep(ReplacementStep, "shown", 0)] });
+        }
+
+        if (IsMarked(row))
+        {
+            LeaveUnticked(row);
         }
     }
 
@@ -213,13 +233,13 @@ internal static class CoverSettle
             }
         }
 
-        if (read.Any(row => row.Hand == CoverHand.Rejected))
+        if (rows.Where((row, i) => read[i].Hand == CoverHand.Rejected && !WasKeptAsUnverified(row)).Any())
         {
             for (var i = 0; i < rows.Count; i++)
             {
                 if (verdict.Shown[i] && read[i].Hand == CoverHand.Untouched)
                 {
-                    MarkReplacement(rows[i]);
+                    MarkReplacement(db, rows[i]);
                 }
             }
         }

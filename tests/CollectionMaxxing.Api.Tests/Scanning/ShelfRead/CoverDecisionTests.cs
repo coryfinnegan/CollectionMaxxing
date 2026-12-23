@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CollectionMaxxing.Api.Tests.Scanning.Events;
 using CollectionMaxxing.Api.Tests.Support;
 using CollectionMaxxing.Application.Catalog.Providers;
 using CollectionMaxxing.Application.Scanning;
@@ -594,20 +595,160 @@ public class CoverDecisionTests(ApiFixture api) : LateShelfRowTestBase(api)
         Replaces(answer, Phone(rows).Id).ShouldBeFalse();
     }
 
+    // Only a row that was not on screen before the rejection replaces anything: one already shown keeps what it had.
+
+    private const string Junk = "Blotted Smear Words";
+    private const string Meadow = "Copper Meadow Song";
+
+    [Theory]
+    [InlineData(Junk)]
+    [InlineData(Lantern)]
+    public async Task A_card_already_shown_beside_a_rejected_one_stays_accepted_and_is_added(string other)
+    {
+        using var scan = await ReadCoverAsync("Zzz Unknown", [FilmRead(Harbor), FilmRead(other)]);
+        var rows = await RowsAsync(scan.SessionId);
+        var harbor = ReadAs(rows, Harbor);
+        harbor.Decision.ShouldBe(CandidateDecision.Accepted);
+
+        await RejectAsync(scan, ReadAs(rows, other).Id);
+
+        ReadAs(await RowsAsync(scan.SessionId), Harbor).Decision.ShouldBe(CandidateDecision.Accepted);
+        Replaces(await SessionRowsAsync(scan), harbor.Id).ShouldBeFalse();
+        (await CommitAsync(scan.Editor, scan.SessionId)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await CountItemsAsync(scan.Library.Id)).ShouldBe(1);
+    }
+
     [Fact]
-    public async Task A_card_left_beside_a_rejected_one_is_unticked_sent_again_and_not_added()
+    public async Task A_row_hidden_again_by_a_put_back_is_sent_again_with_the_flag_when_it_comes_back()
     {
         using var scan = await ReadCoverAsync("Zzz Unknown", [FilmRead(Harbor), FilmRead(Lantern)]);
         var rows = await RowsAsync(scan.SessionId);
         var (harbor, lantern) = (ReadAs(rows, Harbor), ReadAs(rows, Lantern));
-        var before = rows.Max(r => r.ChangeSeq);
+        await RejectAsync(scan, harbor.Id);
+        await PutBackAsync(scan, harbor.Id);
+        var before = (await RowsAsync(scan.SessionId)).Max(r => r.ChangeSeq);
 
         await RejectAsync(scan, harbor.Id);
 
         Replaces(await SessionRowsAsync(scan, before), lantern.Id).ShouldBeTrue();
-        ReadAs(await RowsAsync(scan.SessionId), Lantern).Decision.ShouldBe(CandidateDecision.Undecided);
+    }
+
+    [Fact]
+    public async Task Every_row_that_comes_up_after_several_rejections_says_so_and_none_is_added()
+    {
+        Catalog.Answer(Meadow, Film(Meadow, "f-meadow"));
+        using var scan = await ReadCoverAsync(Harbor, [FilmRead(Lantern), FilmRead(Meadow)]);
+        var rows = await RowsAsync(scan.SessionId);
+
+        await RejectAsync(scan, Server(rows).Id);
+        await RejectAsync(scan, ReadAs(rows, Lantern).Id);
+
+        Replaces(await SessionRowsAsync(scan), ReadAs(rows, Meadow).Id).ShouldBeTrue();
         (await CommitAsync(scan.Editor, scan.SessionId)).StatusCode.ShouldBe(HttpStatusCode.OK);
         (await CountItemsAsync(scan.Library.Id)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task A_rejected_card_of_one_cover_says_nothing_about_another_covers_rows()
+    {
+        Catalog.Answer(Meadow, Film(Meadow, "f-meadow"));
+        using var scan = await ReadCoverAsync(Harbor, [FilmRead(Lantern)]);
+        var first = await RowsAsync(scan.SessionId);
+        var second = await IdentifyShelfSnapAsync(scan.Editor, scan.SessionId, "single_cover", FilmRead(Meadow));
+        (await ReadShelfAsync(scan.Editor, scan.SessionId, second)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        var meadow = (await RowsAsync(scan.SessionId)).Single(r => r.SnapId == second && r.Decision != CandidateDecision.Rejected);
+        await PlantMarkAsync(meadow.Id);
+
+        await RejectAsync(scan, Server(first).Id);
+
+        Replaces(await SessionRowsAsync(scan), Phone(first).Id).ShouldBeTrue();
+        Replaces(await SessionRowsAsync(scan), meadow.Id).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task A_rejected_barcode_row_is_no_rejected_card()
+    {
+        using var scan = await ReadCoverAsync(Harbor, [FilmRead(Lantern)]);
+        var server = Server(await RowsAsync(scan.SessionId));
+        await PlantMarkAsync(server.Id);
+        var code = ScanData.Upc(9877);
+        await CatalogAsync("Barcode Thing", code);
+        var barcode = (await ScanAsync(scan.Editor, scan.SessionId, code))[0].GetProperty("id").GetGuid();
+        await RejectAsync(scan, barcode);
+        await using (var context = Db.CreateContext())
+        {
+            await context.ScanCandidates.IgnoreQueryFilters().Where(c => c.Id == barcode)
+                .ExecuteUpdateAsync(u => u.SetProperty(c => c.SnapId, scan.SnapId));
+        }
+
+        Replaces(await SessionRowsAsync(scan), server.Id).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task A_cover_the_server_has_not_read_never_says_a_row_replaced_another()
+    {
+        Catalog.Answer(Harbor, HarborFilm);
+        Catalog.Answer(Lantern, LanternFilm);
+        var library = await CreateLibraryAsync();
+        using var editor = As(library, LibraryRole.Editor);
+        var sessionId = await StartSessionWithoutAutoCommitAsync(editor, library.Id);
+        await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", FilmRead(Harbor), FilmRead(Lantern));
+        var rows = await RowsAsync(sessionId);
+        await PlantMarkAsync(ReadAs(rows, Lantern).Id);
+
+        (await DecideAsync(editor, sessionId, ReadAs(rows, Harbor).Id, new { decision = "rejected" })).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        Replaces(await CandidatesAsync(await editor.GetAsync(SessionUrl(sessionId))), ReadAs(rows, Lantern).Id).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task A_row_kept_as_unverified_is_no_rejection()
+    {
+        using var scan = await ReadCoverWithACodedRowPendingAsync();
+        var server = Server(await RowsAsync(scan.SessionId));
+        var kept = await scan.Editor.PostAsync($"{SessionUrl(scan.SessionId)}/provisionals", Json(new { candidateId = server.Id }));
+        kept.IsSuccessStatusCode.ShouldBeTrue(await kept.Content.ReadAsStringAsync());
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var card = Cards(await RowsAsync(scan.SessionId)).ShouldHaveSingleItem();
+        card.Decision.ShouldBe(CandidateDecision.Accepted);
+        Replaces(await SessionRowsAsync(scan), card.Id).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task The_event_stream_carries_the_flag()
+    {
+        using var scan = await ReadCoverAsync(Harbor, [FilmRead(Lantern)]);
+        var rows = await RowsAsync(scan.SessionId);
+        await using var events = await SseClient.ConnectAsync(scan.Editor, SessionUrl(scan.SessionId) + "/events");
+        await events.ReadUntilAsync("session.status");
+
+        await RejectAsync(scan, Server(rows).Id);
+
+        for (var i = 0; i < 4; i++)
+        {
+            var sent = (await events.ReadUntilAsync("candidate.updated"))
+                .LastOrDefault(e => e.Name == "candidate.updated" && e.Data!.Value.GetProperty("id").GetGuid() == Phone(rows).Id);
+            if (sent is not null)
+            {
+                sent.Data!.Value.GetProperty("replacesRejected").GetBoolean().ShouldBeTrue();
+                return;
+            }
+        }
+
+        Assert.Fail("the replacement row was not sent");
+    }
+
+    private async Task PlantMarkAsync(Guid candidateId)
+    {
+        await using var context = Db.CreateContext();
+        var row = await context.ScanCandidates.IgnoreQueryFilters().SingleAsync(c => c.Id == candidateId);
+        var trace = JsonNode.Parse(row.TraceJson!)!.AsObject();
+        trace["steps"]!.AsArray().Add(new JsonObject { ["provider"] = "cover_replaces", ["outcome"] = "shown", ["ms"] = 0 });
+        row.TraceJson = trace.ToJsonString();
+        await context.SaveChangesAsync();
     }
 
     [Fact]
@@ -627,10 +768,10 @@ public class CoverDecisionTests(ApiFixture api) : LateShelfRowTestBase(api)
     [Fact]
     public async Task A_replacement_card_compared_by_its_artwork_is_not_accepted_by_it()
     {
-        using var scan = await ReadCoverAsync("Zzz Unknown", [FilmRead(Harbor), FilmRead(Lantern)]);
+        using var scan = await ReadCoverAsync(Lantern, [FilmRead(Harbor)]);
         var rows = await RowsAsync(scan.SessionId);
         var harbor = ReadAs(rows, Harbor);
-        await RejectAsync(scan, ReadAs(rows, Lantern).Id);
+        await RejectAsync(scan, Server(rows).Id);
         await AskForArtAsync(harbor.Id);
 
         Guid release;
