@@ -9,6 +9,8 @@
     <PackageReference Include="WireMock.Net" />
     <!-- Security pin: WireMock.Net brings ASP.NET Core 2.3's WebUtilities 2.3.0 (CVE-2026-118750). -->
     <PackageReference Include="Microsoft.AspNetCore.WebUtilities" />
+    <!-- Security pin: WireMock.Net 2.36 brings Microsoft.Bcl.Cryptography 10.0.2 (GHSA-jhxf-6qff-p2jg). -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="OpenCvSharp4" />
   </ItemGroup>
 
