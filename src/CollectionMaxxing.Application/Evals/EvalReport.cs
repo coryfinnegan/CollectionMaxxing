@@ -147,14 +147,21 @@ public static class EvalReport
         }
 
         text.Append("## M3 gate: ").AppendLine(summary.Gate.Verdict.ToUpperInvariant()).AppendLine();
-        if (summary.Gate.Engine == M3Gate.ServerFirstMeasuredEngine)
+        if (summary.Gate.Engine is ServerEngines.Vision or M3Gate.ServerSinglesMeasuredEngine)
         {
-            text.AppendLine("The gate measures what the app shows when the PC's reader is on (`server_vision+apple_vision`): on a shelf the server-first row (`server_vision`), the server's items plus the Vision items the rule keeps; on a single cover the phone's combined row (`apple_vision`), the model's read with the cover checks. Speed and thermals read the phone's combined row. The model-only and Vision-only sections below are for diagnosis.").AppendLine();
+            text.Append("The gate measures what the app shows when the PC's reader is on (`").Append(summary.Gate.Engine)
+                .Append("`): the server-first row (`server_vision`) on ")
+                .Append(summary.Gate.Engine == ServerEngines.Vision ? "shelves and single covers" : "single covers, the phone's combined row (`apple_vision`) on shelves")
+                .AppendLine(". A single cover's speed is the PC's read time plus the phone's, since the app holds the phone's read back while the PC answers (upload and catalogue matching are not in it). Shelf speed and thermals read the phone's combined row. The model-only and Vision-only sections below are for diagnosis.").AppendLine();
+        }
+        else if (summary.Gate.Engine == M3Gate.ServerFirstMeasuredEngine)
+        {
+            text.AppendLine("The gate measures what the app shows when the PC's reader is on (`server_vision+apple_vision`): on a shelf the server-first row (`server_vision`), the server's items plus the Vision items the rule keeps; on a single cover the phone's combined row (`apple_vision`). Speed and thermals read the phone's combined row. The model-only and Vision-only sections below are for diagnosis.").AppendLine();
         }
         else
         {
             text.Append("The gate measures what the app shows, the combined row (`").Append(summary.Gate.Engine)
-                .AppendLine("`): on a shelf Vision's items plus the model's unconfirmed additions (where the run holds the model's shelf reads; the phone may read a shelf with Vision alone), on a single cover the model's read with the cover checks. The model-only and Vision-only sections below are for diagnosis.").AppendLine();
+                .AppendLine("`): on a shelf Vision's items plus the model's unconfirmed additions (where the run holds the model's shelf reads; the phone may read a shelf with Vision alone), on a single cover Vision's read (a run from before holds the model's read, with the cover checks). The model-only and Vision-only sections below are for diagnosis.").AppendLine();
         }
 
         text.AppendLine(GateRowNote).AppendLine();
@@ -198,7 +205,7 @@ public static class EvalReport
             text.AppendLine().Append("## ").AppendLine(engine).AppendLine();
             if (engine == EvalCombination.Engine)
             {
-                text.AppendLine("The row the M3 gate measures, built from the rows above. A shelf is Vision's read, as the scanner shows it. A run from before may also hold the model's shelf reads: there it is the Vision text items first, then the Apple model's items Vision did not read, shelf latency is Vision's plus the model's (a failed model's wait included, and then Vision's items stand), and the first item is Vision's. Single pictures are the model's own.").AppendLine();
+                text.AppendLine("The row the M3 gate measures, built from the rows above. A shelf is Vision's read, as the scanner shows it. A run from before may also hold the model's shelf reads: there it is the Vision text items first, then the Apple model's items Vision did not read, shelf latency is Vision's plus the model's (a failed model's wait included, and then Vision's items stand), and the first item is Vision's. Single pictures are Vision's read; a run from before holds the model's read there, and it is that.").AppendLine();
             }
 
             if (ServerEngines.Is(engine))
@@ -206,7 +213,7 @@ public static class EvalReport
                 text.Append("The server read the golden photos itself with its own shelf reader")
                     .Append(serverReader is null ? string.Empty : " (" + serverReader + ")")
                     .AppendLine(engine == ServerEngines.Vision
-                        ? ". Built with the combination rule above from the `server_model` row and the `vision_pipeline` row. The M3 gate measures its shelf slice when it covers every shelf photo (see the gate section), and the regression check judges it."
+                        ? ". Built with the combination rule above from the `server_model` row and the `vision_pipeline` row. The M3 gate measures its shelf slice when it covers every shelf photo, and its single slice when it covers every single photo (see the gate section), and the regression check judges it."
                         : ". Its items are grounded as the phone model's are. This row is for diagnosis only: outside the gate, and the regression check never judges it.").AppendLine();
             }
 

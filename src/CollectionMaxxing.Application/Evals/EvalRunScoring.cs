@@ -55,10 +55,11 @@ public sealed class EvalRunScoring(
         EvalGroundingMemo memo,
         CancellationToken cancellationToken,
         IReadOnlyList<WorkKind?>? kindsOfTheSnap = null,
-        IReadOnlyCollection<string>? platformsOfTheSnap = null)
+        IReadOnlyCollection<string>? platformsOfTheSnap = null,
+        IdentifyKind identifyKind = IdentifyKind.Shelf)
     {
         var shot = result.Outcome == EvalOutcome.Ok
-            ? await grounder.GroundWithSkipsAsync(result.Engine!.Value, result.Items ?? [], memo, result.PrintKind, cancellationToken, kindsOfTheSnap, platformsOfTheSnap)
+            ? await grounder.GroundWithSkipsAsync(result.Engine!.Value, result.Items ?? [], memo, result.PrintKind, cancellationToken, kindsOfTheSnap, platformsOfTheSnap, identifyKind)
             : new GroundedShot([], 0);
         var items = shot.Items;
         return new GroundedPhoto(
@@ -198,11 +199,17 @@ public sealed class EvalRunScoring(
     /// The <see cref="ServerEngines.Model"/> row of one photo: the reader's items grounded through the very call the model engine's items go through
     /// (<see cref="GroundAsync"/>, the same memo), and, when the vision row named the shelf's printed kind and the read answered, grounded again with it lent
     /// as the phone's model row is. Only the label differs. The reader's kinds feed nothing else: the platforms and the printed kind are the phone's.
+    /// A cover reading is grounded as <c>:read-shelf</c> grounds a cover: as a cover read, with nothing lent from the phone's rows.
     /// </summary>
     private async Task<GroundedPhoto> GroundServerRowAsync(
         string photoId, ServerReading reading, WorkKind? printKind, EvalGroundingMemo memo, IReadOnlyCollection<string> printedPlatforms, CancellationToken cancellationToken)
     {
         var input = ServerReadInput.Of(photoId, reading);
+        if (reading.Cover)
+        {
+            return (await GroundAsync(input, memo, cancellationToken, identifyKind: IdentifyKind.Cover)) with { Engine = ServerEngines.Model };
+        }
+
         var row = (await GroundAsync(input, memo, cancellationToken, platformsOfTheSnap: printedPlatforms)) with { Engine = ServerEngines.Model };
         return input.Outcome == EvalOutcome.Ok && printKind is { } kind
             ? await WithPrintLentAsync(row, input, kind, memo, printedPlatforms, cancellationToken)

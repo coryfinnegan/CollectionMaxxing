@@ -22,6 +22,8 @@ public class EvalServerReadingTests(ApiFixture api) : RegroundTest(api)
 
         public int Calls => Volatile.Read(ref _calls);
 
+        public Task<ShelfReadResult> ReadCoverAsync(byte[] jpeg, CancellationToken cancellationToken) => ReadAsync(jpeg, cancellationToken);
+
         public Task<ShelfReadResult> ReadAsync(byte[] jpeg, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _calls);
@@ -68,7 +70,7 @@ public class EvalServerReadingTests(ApiFixture api) : RegroundTest(api)
     private static bool IsOld(string engine) => engine is not ("server_model" or "server_vision");
 
     [Fact]
-    public async Task A_re_ground_with_a_reader_adds_the_server_rows_and_every_old_row_the_gate_and_the_counts_stay_identical()
+    public async Task A_re_ground_with_a_reader_adds_the_server_rows_the_gate_measures_them_and_every_old_row_and_count_stays_identical()
     {
         StarFoxGolden("c1");
         var firstRun = await FirstRunAsync("c1");
@@ -85,7 +87,8 @@ public class EvalServerReadingTests(ApiFixture api) : RegroundTest(api)
         engines.TryGetProperty("server_vision", out _).ShouldBeTrue();
         model.GetProperty("single").GetProperty("photos").GetInt32().ShouldBe(1);
         RowsOf(rescored, IsOld).ShouldBe(RowsOf(original, IsOld));
-        rescored.GetProperty("gate").GetRawText().ShouldBe(original.GetProperty("gate").GetRawText());
+        original.GetProperty("gate").GetProperty("engine").GetString().ShouldBe("apple_vision");
+        rescored.GetProperty("gate").GetProperty("engine").GetString().ShouldBe("server_vision", "the server row covers every single photo");
         rescored.GetProperty("scoredPhotos").GetInt32().ShouldBe(original.GetProperty("scoredPhotos").GetInt32());
         rescored.GetProperty("regression").GetProperty("status").GetString().ShouldBe(original.GetProperty("regression").GetProperty("status").GetString());
         reader.Calls.ShouldBe(1);

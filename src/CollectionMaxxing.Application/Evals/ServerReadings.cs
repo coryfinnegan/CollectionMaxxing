@@ -35,8 +35,18 @@ public enum ServerReadMode
     Read,
 }
 
-/// <summary>One reading of a golden photo: what the reader said and how long it took (the reader's own time; a cached reading keeps the time it took).</summary>
-public sealed record ServerReading(ShelfReadResult Result, long LatencyMs);
+/// <summary>
+/// One reading of a golden photo: what the reader said and how long it took (the reader's own time; a cached reading keeps the time it took).
+/// <see cref="Cover"/> is true when it was a cover read (<see cref="IShelfReader.ReadCoverAsync"/>), which is grounded as one.
+/// </summary>
+public sealed record ServerReading(ShelfReadResult Result, long LatencyMs, bool Cover = false);
+
+/// <summary>Which golden photos are a picture of one item: the app reads those on the PC with the cover read.</summary>
+public static class EvalShots
+{
+    /// <summary>The single set, and a shelf-set photo whose truth labels it a single cover or a loose item.</summary>
+    public static bool IsOneItem(string set, string? shotKind) => set == GoldenSets.Single || shotKind is "single_cover" or "loose_item";
+}
 
 /// <summary>
 /// The server reading a golden photo with its own shelf reader. Reads happen one at a time, and a photo already read with the same reader settings is

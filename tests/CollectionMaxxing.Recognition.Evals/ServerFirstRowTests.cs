@@ -171,14 +171,14 @@ public sealed class ServerFirstRowTests : IDisposable
     }
 
     [Fact]
-    public void A_single_cover_is_the_server_row_whole()
+    public void A_single_cover_the_server_names_is_its_item_alone_unconfirmed()
     {
         var truths = Truths(set: "single");
         var server = Row(ServerModel, Book("Quill Harbor Tides"));
 
         var row = EvalCombination.OfServerRead([server, Row(Vision, Book("Copper Meadow Song"))], truths).Single();
 
-        row.Items.ShouldBe(server.Items);
+        row.Items.ShouldBe([server.Items[0] with { Unconfirmed = true }]);
     }
 
     [Fact]

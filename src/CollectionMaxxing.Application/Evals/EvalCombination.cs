@@ -11,16 +11,16 @@ namespace CollectionMaxxing.Application.Evals;
 /// The virtual engine <c>apple_vision</c>: what the scanner shows from the phone's own reads. On a shelf that is the Vision text
 /// engine's items alone (the scanner does not read a shelf with the picture model); an older run also holds the model's
 /// read of a shelf, and there it is Vision's items first and then the picture model's items Vision missed, as the scanner of that
-/// time showed them. On a single picture it is the model's read. It is built here from what the phone uploaded, per photo,
+/// time showed them. On a single picture it is Vision's read too; an older run holds the model's read there, and it is that. It is built here from what the phone uploaded, per photo,
 /// so it needs no phone engine of its own. It is the row the M3 gate measures (<see cref="M3Gate.MeasuredEngine"/>, ADR-032), because
 /// it is what the app shows. The regression check reads it like any engine under its own metric keys, which a baseline taken before
 /// it existed does not have (a metric the baseline does not know is new, not a regression).
 /// </summary>
 /// <remarks>
 /// <para>
-/// A shelf photo with no <c>apple_model</c> row was never read by the model: its combined row is its <c>vision_pipeline</c> row as it
-/// is, with no <c>FellBackFrom</c>, because nothing failed. That covers every photo of the shelf set, whatever shot the truth labels
-/// it (the runner reads the whole set as shelves). What follows about two engines' reads applies only where the model row exists.
+/// A photo with no <c>apple_model</c> row was never read by the model: its combined row is its <c>vision_pipeline</c> row as it
+/// is, with no <c>FellBackFrom</c>, because nothing failed. That covers every photo of either set, whatever shot the truth labels
+/// it. What follows about two engines' reads applies only where the model row exists.
 /// </para>
 /// <para>
 /// One place holds one item, whatever either engine read there (<see cref="ReadPlaces"/>, the rule <c>/identify</c> applies to
@@ -93,7 +93,7 @@ public static class EvalCombination
 
     /// <summary>
     /// One combined photo for every photo that has both an <c>apple_model</c> and a <c>vision_pipeline</c> row (and a truth file), and
-    /// for every shelf-set photo that has a <c>vision_pipeline</c> row and no <c>apple_model</c> one, which is that Vision row.
+    /// for every photo that has a <c>vision_pipeline</c> row and no <c>apple_model</c> one, which is that Vision row.
     /// A single-item picture (the single set, or a shelf-set photo labelled a single cover or a loose item) is not combined in
     /// the scanner, so its combined row is the model's own row whole (items, tiers, cover cue, time, thermal state); when the model
     /// failed on it, the row of the tier the scanner fell back to (<see cref="AfterTheModelFellThrough"/>).
@@ -119,7 +119,7 @@ public static class EvalCombination
             {
                 combined.Add(Combine(photo, vision, IsShelfShot(truth)) with { TimedOut = null }); // the model row reports its own timeouts; the combined row is not one
             }
-            else if (ReferenceEquals(photo, vision) && truth.Set == GoldenSets.Shelf && !readByTheModel.Contains(photo.PhotoId))
+            else if (ReferenceEquals(photo, vision) && !readByTheModel.Contains(photo.PhotoId))
             {
                 combined.Add(VisionAlone(vision));
             }
@@ -137,7 +137,8 @@ public static class EvalCombination
     /// server's items (the ones grounded with the shelf's printed kind lent, as on the model rows) all stand, in order, then the Vision
     /// items the rule keeps; the phone model's reads (<c>apple_model</c>) are left out. A server item is confirmed only when a Vision item
     /// names the same release; a kept Vision item is unconfirmed. When the server's read failed (an error row: it was neither answered nor
-    /// cut short) nothing changes on the phone, so the row is the <c>apple_vision</c> row of the photo. A single cover or loose item is the server's own row whole, as the combination makes it.
+    /// cut short) nothing changes on the phone, so the row is the <c>apple_vision</c> row of the photo. A single cover or loose item follows
+    /// <see cref="PcShelfUpgrade.DecideCover"/> (<see cref="OneItem"/>), with Vision's row as the phone's side.
     /// </remarks>
     public static IReadOnlyList<GroundedPhoto> OfServerRead(IReadOnlyList<GroundedPhoto> photos, IReadOnlyDictionary<string, TruthEntry> truths)
     {
@@ -167,13 +168,56 @@ public static class EvalCombination
                 continue;
             }
 
-            var row = !IsShelfShot(truth) ? Combine(server, vision, shelf: false)
+            var row = !IsShelfShot(truth) ? OneItem(server, vision)
                 : server.Outcome != Ok ? phoneRows[server.PhotoId] // a shelf shot with a Vision row always has a combined row
                 : ServerFirst(server, vision, phoneRows[server.PhotoId]);
             rows.Add(row with { Engine = ServerEngines.Vision, TimedOut = null, ReaderBoxes = null }); // the server_model row reports its own timeouts
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// A picture of one item once the server has read it, under the app's cover rule (<see cref="PcShelfUpgrade.DecideCover"/>). The phone's
+    /// side is Vision's read, never the picture model's: the app no longer asks that model. A server release is the only item (a Vision item
+    /// naming the same release stands in for it; the server's own is unconfirmed); a Vision item a printed code identified keeps the card
+    /// against another release; with no server release Vision's items stand, and the server's item is the card only when there are none.
+    /// The person waits for the PC before anything shows, so the row's time, and its first item, is the server's read and then Vision's.
+    /// </summary>
+    private static GroundedPhoto OneItem(GroundedPhoto server, GroundedPhoto vision)
+    {
+        var phone = VisionAlone(vision);
+        if (server.Outcome != Ok)
+        {
+            return phone; // no read to wait for: the phone shows its own
+        }
+
+        var waited = server.LatencyMs + vision.LatencyMs;
+        var visionItems = vision.Outcome == Ok ? vision.Items : [];
+        var items = visionItems;
+        if (server.Items.Count > 0)
+        {
+            var read = server.Items[0];
+            var decision = PcShelfUpgrade.DecideCover(ShelfReadOf(read), [.. visionItems.Select(ShelfReadOf)]);
+            if (!decision.PhoneStands)
+            {
+                var same = decision.ServerConfirmed[0] ? visionItems.First(item => ShelfReadOf(item).Release == ShelfReadOf(read).Release) : null;
+                items = [same ?? read with { Unconfirmed = true }];
+            }
+            else if (visionItems.Count == 0)
+            {
+                items = [read with { Unconfirmed = true }];
+            }
+        }
+
+        return phone with
+        {
+            Items = items,
+            LatencyMs = waited,
+            FirstItemMs = items.Count > 0 ? waited : null,
+            Outcome = items.Count > 0 ? Ok : phone.Outcome,
+            SkippedItems = null,
+        };
     }
 
     /// <summary>
@@ -229,11 +273,11 @@ public static class EvalCombination
         item.Box,
         item.Read?.Lines,
         item.Read?.Creator,
-        item.Best?.Creators);
+        item.Best?.Creators,
+        item.FromCode);
 
-    /// <summary>The scanner reads a shelf shot with Vision (older app builds with the model too): a single cover or a loose item is read by the model alone.</summary>
-    private static bool IsShelfShot(TruthEntry truth) =>
-        truth.Set == GoldenSets.Shelf && truth.ShotKind is not ("single_cover" or "loose_item");
+    /// <summary>A shot of many spines, as opposed to one item (<see cref="EvalShots.IsOneItem"/>).</summary>
+    private static bool IsShelfShot(TruthEntry truth) => !EvalShots.IsOneItem(truth.Set, truth.ShotKind);
 
     private static GroundedPhoto Combine(GroundedPhoto apple, GroundedPhoto vision, bool shelf)
     {

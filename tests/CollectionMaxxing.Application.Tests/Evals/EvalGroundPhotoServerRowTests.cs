@@ -279,4 +279,16 @@ public class EvalGroundPhotoServerRowTests
         input.Items![1].Read.Kind.ShouldBeNull();
         input.Items![1].Read.Creator.ShouldBeNull();
     }
+
+    [Fact]
+    public async Task A_cover_reading_is_grounded_as_a_cover_with_nothing_lent_from_the_phones_print()
+    {
+        var server = new FakeServerReadings(Read(items: new ShelfReadItem(Title, "", ShelfItemKind.None)) with { Cover = true });
+        var visionNamingTheKind = Photo(ScanEngine.VisionPipeline, WorkKind.Game, ModelItem("Lantern Row", null, null));
+
+        var row = (await Ground(Scoring(server), ServerReadMode.Read, visionNamingTheKind)).Single(g => g.Engine == ServerEngines.Model);
+
+        row.ItemsLentPrint.ShouldBeNull();
+        row.Items.Single().Read!.Profile.ShouldBe("cover");
+    }
 }

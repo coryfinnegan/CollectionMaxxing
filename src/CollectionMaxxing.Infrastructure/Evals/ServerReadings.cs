@@ -13,7 +13,9 @@ namespace CollectionMaxxing.Infrastructure.Evals;
 /// <summary>
 /// Reads the golden photos with the server's own shelf reader for the eval rows (ADR-033). The picture goes through the still maker, then the reader. The
 /// answer is kept in <c>reader-cache/&lt;photo sha256&gt;-&lt;settings sha256&gt;.json</c> in <c>Evals:ResultsPath</c> (settings: the model, the prompt and the
-/// reader's token, picture-size, repeat and boxes-turn limits), so a re-ground never reads a photo twice, while a new model, prompt, setting or picture reads again. A
+/// reader's token, picture-size, repeat and boxes-turn limits), so a re-ground never reads a photo twice, while a new model, prompt, setting or picture reads again.
+/// A picture of one item (<see cref="EvalShots.IsOneItem"/>) is read with the cover read, and its settings are its own (the cover prompt, schema, picture
+/// size and token cap, and <see cref="CoverReaderVersion"/>), so neither kind of reading is ever served for the other. A
 /// read that failed (unavailable, timed out) is not kept. Reads are taken one at a time: the reader has one slot, and each read takes its turn at
 /// <see cref="ShelfReadGate"/>, the queue the scanner's own shelf reads wait in, so the two never read at once.
 /// </summary>
@@ -38,6 +40,9 @@ public sealed class ServerReadings(
     /// </summary>
     public const int ReaderVersion = 2;
 
+    /// <summary>As <see cref="ReaderVersion"/>, for cover reads only: bump it when the cover parsing changes, so no shelf is read again for it.</summary>
+    public const int CoverReaderVersion = 1;
+
     private static readonly SemaphoreSlim OneAtATime = new(1, 1);
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -48,7 +53,7 @@ public sealed class ServerReadings(
     public bool IsConfigured => evals.Value.Enabled && Settings() is { } s && !string.IsNullOrWhiteSpace(s.Endpoint);
 
     public string ReaderLabel => Settings() is { } s
-        ? $"model {(string.IsNullOrWhiteSpace(s.Model) ? "(not named)" : s.Model)}, prompt hash {Hex(Sha(s.Prompt))[..12]}"
+        ? $"model {(string.IsNullOrWhiteSpace(s.Model) ? "(not named)" : s.Model)}, prompt hash {Hex(Sha(s.Prompt))[..12]}, cover prompt hash {Hex(Sha(s.CoverPrompt))[..12]}"
         : "reader settings not valid";
 
     public async Task<ServerReading?> ReadAsync(string photoId, bool cachedOnly, CancellationToken cancellationToken)
@@ -64,11 +69,12 @@ public sealed class ServerReadings(
             return null;
         }
 
-        var cachePath = CachePath(picture, settings);
+        var cover = IsOneItem(photoId);
+        var cachePath = CachePath(picture, settings, cover);
         await OneAtATime.WaitAsync(cancellationToken);
         try
         {
-            if (cachePath is not null && Cached(cachePath) is { } cached)
+            if (cachePath is not null && Cached(cachePath, cover) is { } cached)
             {
                 return cached;
             }
@@ -78,10 +84,10 @@ public sealed class ServerReadings(
                 return null;
             }
 
-            var still = stills.Make(picture);
+            var still = cover ? stills.MakeCover(picture) : stills.Make(picture);
             if (still is null)
             {
-                return new ServerReading(ShelfReadResult.Empty(ShelfReadStatus.Unavailable), 0);
+                return new ServerReading(ShelfReadResult.Empty(ShelfReadStatus.Unavailable), 0, cover);
             }
 
             // The reader is shared with the scanner's :read-shelf: one picture at a time, so this read takes the scanner's turn too.
@@ -90,7 +96,7 @@ public sealed class ServerReadings(
             using (await gate.WaitTurnAsync(cancellationToken))
             {
                 var started = time.GetTimestamp();
-                result = await reader.ReadAsync(still, cancellationToken);
+                result = cover ? await reader.ReadCoverAsync(still, cancellationToken) : await reader.ReadAsync(still, cancellationToken);
                 elapsed = (long)time.GetElapsedTime(started).TotalMilliseconds; // the titles' time: the boxes turn is extra, and measured nowhere else
                 if (result.Locate is { } locate && result.Status == ShelfReadStatus.Ok)
                 {
@@ -102,7 +108,7 @@ public sealed class ServerReadings(
                 return null;
             }
 
-            var served = new ServerReading(result, elapsed);
+            var served = new ServerReading(result, elapsed, cover);
             if (cachePath is not null && result.Status is ShelfReadStatus.Ok or ShelfReadStatus.CutShort)
             {
                 Keep(cachePath, served);
@@ -153,7 +159,15 @@ public sealed class ServerReadings(
         }
     }
 
-    private string? CachePath(byte[] picture, ShelfReaderOptions settings)
+    /// <summary>Whether the golden photo is a picture of one item, by its set and the shot its truth file labels. A photo with no truth is what its set says.</summary>
+    private bool IsOneItem(string photoId)
+    {
+        var set = golden.List().FirstOrDefault(p => p.Id == photoId)?.Set ?? GoldenSets.Shelf;
+        var shot = golden.ReadTruth(photoId) is { } text ? TruthFiles.Parse(photoId, set, text)?.ShotKind : null;
+        return EvalShots.IsOneItem(set, shot);
+    }
+
+    private string? CachePath(byte[] picture, ShelfReaderOptions settings, bool cover)
     {
         if (string.IsNullOrWhiteSpace(evals.Value.ResultsPath))
         {
@@ -161,13 +175,15 @@ public sealed class ServerReadings(
         }
 
         // With the boxes turn off the key is exactly what it was before the turn existed, so turning the code on re-reads nothing; its settings join only when it is on.
-        var key = settings.BoxesTurn
+        var key = cover
+            ? JsonSerializer.Serialize(new { Kind = "cover", ReaderVersion = readerVersion, CoverReaderVersion, settings.Model, Prompt = settings.CoverPrompt, Schema = LlamaServerShelfReader.CoverSchema, MaxTokens = settings.CoverMaxTokens, MaxLongEdge = settings.CoverMaxLongEdge })
+            : settings.BoxesTurn
             ? JsonSerializer.Serialize(new { ReaderVersion = readerVersion, settings.Model, settings.Prompt, settings.MaxTokens, settings.MaxLongEdge, settings.MaxRepeats, settings.SecondLook, settings.SecondLookMaxTokens, settings.BoxesTurn, settings.BoxesMaxTokens, settings.BoxesTimeoutSeconds })
             : JsonSerializer.Serialize(new { ReaderVersion = readerVersion, settings.Model, settings.Prompt, settings.MaxTokens, settings.MaxLongEdge, settings.MaxRepeats, settings.SecondLook, settings.SecondLookMaxTokens });
         return Path.Combine(Path.GetFullPath(evals.Value.ResultsPath), CacheFolder, Hex(SHA256.HashData(picture)) + "-" + Hex(Sha(key)) + ".json");
     }
 
-    private static ServerReading? Cached(string path)
+    private static ServerReading? Cached(string path, bool cover)
     {
         try
         {
@@ -179,7 +195,7 @@ public sealed class ServerReadings(
 
             var entry = JsonSerializer.Deserialize<CacheEntry>(EvalFileIo.ReadAllText(path), Json);
             return entry is { Status: ShelfReadStatus.Ok or ShelfReadStatus.CutShort, Items: not null }
-                ? new ServerReading(new ShelfReadResult([.. entry.Items], entry.Status), entry.LatencyMs)
+                ? new ServerReading(new ShelfReadResult([.. entry.Items], entry.Status), entry.LatencyMs, cover)
                 : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)

@@ -66,7 +66,8 @@ public sealed class EvalGrounder(
         WorkKind? printKind,
         CancellationToken cancellationToken,
         IReadOnlyList<WorkKind?>? kindsOfTheSnap = null,
-        IReadOnlyCollection<string>? platformsOfTheSnap = null)
+        IReadOnlyCollection<string>? platformsOfTheSnap = null,
+        IdentifyKind identifyKind = IdentifyKind.Shelf)
     {
         if (items.Count == 0)
         {
@@ -77,7 +78,7 @@ public sealed class EvalGrounder(
         // names that kind, else what the rest of the photo's reads agreed on, else the print over a split, the one rule /identify applies. The memo below keys on
         // the read with it, so a lookup made under another photo's kind is never reused. The same goes for the platforms the photo's lines
         // print (PlatformContext), which the photo's other engines' reads are told through platformsOfTheSnap, as /identify cleans them all at once.
-        var cleaned = IdentifyCleaning.Clean([.. items.Select(i => i.Read)], serials: serials, printKind: printKind, snapKinds: kindsOfTheSnap, snapPlatforms: platformsOfTheSnap);
+        var cleaned = IdentifyCleaning.Clean([.. items.Select(i => i.Read)], identifyKind, serials: serials, printKind: printKind, snapKinds: kindsOfTheSnap, snapPlatforms: platformsOfTheSnap);
         var remembered = await memo.GroundManyAsync(
             [.. cleaned.Select(c => (c.Facts, c.Profile))], claims => GroundClaimsAsync(claims, cancellationToken), cancellationToken);
 
@@ -140,7 +141,8 @@ public sealed class EvalGrounder(
                 cleaned[i].Box,
                 cleaned[i].Unconfirmed,
                 isSkipped,
-                SpineLines.FoundBy(answer)));
+                SpineLines.FoundBy(answer),
+                cleaned[i].Facts.ProductCode is not null));
         }
 
         return new GroundedShot(grounded, emptied.Count(segment => !standing.Contains(segment)), skipped);
