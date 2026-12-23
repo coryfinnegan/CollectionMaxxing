@@ -20,13 +20,18 @@ export const conflict = (code: string, detail: string) =>
 /** What the real API answers to a write on a scan that was added or discarded (ScanningErrors.SessionClosed). */
 export const sessionClosed = () => conflict('scan.session_closed', 'This scan session is already finished. Start a new one to scan more.');
 
-/** The two 404s of a scan (ScanningErrors): the phone tells them apart by `code`. */
+/** A scan that is deleted or not this person's: the endpoint filters answer before any handler, with no `code`. */
+export const sessionNotFound = () =>
+  HttpResponse.json(
+    { type: 'https://tools.ietf.org/html/rfc9110#section-15.5.5', title: 'Not found', status: 404, detail: "That scan session doesn't exist." },
+    { status: 404, headers: { 'Content-Type': 'application/problem+json' } },
+  );
+/** A 404 about something in a scan (ScanningErrors) names it in `code`. */
 const notFound = (code: string, detail: string) =>
   HttpResponse.json(
     { type: `urn:collectionmaxxing:problem:${code}`, title: 'Not found', status: 404, detail, code },
     { status: 404, headers: { 'Content-Type': 'application/problem+json' } },
   );
-export const sessionNotFound = () => notFound('scan.session_not_found', "That scan session doesn't exist.");
 export const candidateNotFound = () => notFound('scan.candidate_not_found', "That scanned item doesn't exist in this session.");
 
 type Known = {

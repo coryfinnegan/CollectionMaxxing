@@ -19,8 +19,12 @@ type Held = { tray: StoreApi<TrayStore>; libraryId?: string };
 export const isSessionClosed = (error: unknown): boolean =>
   error instanceof ApiError && error.status === 409 && (error.problem.code === CLOSED || (error.problem.type?.endsWith(CLOSED) ?? false));
 
-/** The server has no such scan (or none for this person). Any other 404 is about something in it, or nothing at all. */
-export const isSessionGone = (error: unknown): boolean => error instanceof ApiError && error.status === 404 && error.problem.code === GONE;
+/**
+ * The server has no such scan (or none for this person). The filters in front of the handlers answer that with no `code`; a 404
+ * that names something else is about something in the scan.
+ */
+export const isSessionGone = (error: unknown): boolean =>
+  error instanceof ApiError && error.status === 404 && (error.problem.code === undefined || error.problem.code === GONE);
 
 /** A status that means the scan is over. One this app does not know is not taken to mean that. */
 export const isFinished = (status: string): boolean => status === 'committed' || status === 'abandoned';

@@ -26,7 +26,7 @@ import { createTrayStore, flushTray, MemoryKeyValueStore } from '@/features/scan
 import { MOCK_LIBRARY_ID, mockAccount } from '@/mocks/data';
 import { resetItems } from '@/mocks/items';
 import { identifyMock } from '@/mocks/identify';
-import { candidateNotFound, conflict, scanMock, sessionNotFound } from '@/mocks/scan';
+import { candidateNotFound, conflict, scanMock } from '@/mocks/scan';
 import { reviewMock } from '@/mocks/scan-review';
 import { server } from '@/mocks/server';
 import { useLibraryStore } from '@/state/library';
@@ -403,7 +403,7 @@ describe('a photo, and a tray that has moved on', () => {
         '*/api/v1/scan-sessions/:id/identify',
         () => {
           tray!.getState().setSessionId(OTHER_SCAN);
-          return sessionNotFound();
+          return new HttpResponse(null, { status: 404 });
         },
         { once: true },
       ),
@@ -786,21 +786,53 @@ describe('a 404 that is not the scan', () => {
 
     expect(tray().sessionId).toBe(SESSION);
   });
+});
 
-  it('for the question whether a scan is over, keeps the scan', async () => {
+describe('a scan the server no longer has', () => {
+  // The clean-up deletes old scans, and the filters in front of the handlers answer for them: 404, and no code.
+  const bare = () => new HttpResponse(null, { status: 404 });
+  const named = () => HttpResponse.json({ status: 404, code: 'scan.session_not_found' }, { status: 404 });
+
+  it.each([
+    ['as the server says it', undefined],
+    ['with nothing else in the answer', bare],
+    ['by name', named],
+  ])('lets a code go to a new scan when it is gone %s', async (_name, answer) => {
+    if (answer) server.use(http.all(/scan-sessions/, ({ request }) => (request.url.includes(SESSION) ? answer() : undefined)));
+    tray().scan({ value: '999', symbology: 'ean-13' });
+
+    await flush();
+    await flush();
+
+    expect(tray().sessionId).not.toBe(SESSION);
+    expect(codesOn(tray().sessionId!)).toEqual(['999']);
+  });
+
+  it('does not lose a photo', async () => {
+    const k = makeKit();
+    k.reader.script(readingOf([readItem('Dune')]));
+    k.tray.getState().setSessionId(SESSION);
+    const pipe = new SnapPipeline(k.deps);
+
+    await act(async () => void (await pipe.onSnap({ photo: PHOTO, trigger: 'shutter', shotKind: 'shelf_segment' })));
+    await act(async () => void (await pipe.flush()));
+
+    expect(k.store.getState().snaps.map((x) => x.sent)).toEqual([true]);
+    expect(k.tray.getState().sessionId).not.toBe(SESSION);
+  });
+
+  it('is over when the question whether it is over gets that answer', async () => {
     seed([row('Alien', 1)], 'committed');
-    server.use(http.get(SNAPSHOT, () => new HttpResponse(null, { status: 404 }), { once: true }));
+    server.use(http.get(SNAPSHOT, bare, { once: true }));
     tray().scan({ value: '999', symbology: 'ean-13' });
 
     await flush();
 
-    expect(tray().sessionId).toBe(SESSION);
+    expect(tray().sessionId).not.toBe(SESSION);
   });
 
-  it('for Discard, keeps the scan', async () => {
-    seed([row('Alien', 1)]);
+  it('leaves the scanner free after Discard', async () => {
     sent('111');
-    server.use(http.delete(SNAPSHOT, () => new HttpResponse(null, { status: 404 }), { once: true }));
     const onLeave = jest.fn();
     const hook = await renderHook(() => useCloseScanner({ libraryId: MOCK_LIBRARY_ID, onLeave, onReview: jest.fn() }));
 
@@ -808,8 +840,17 @@ describe('a 404 that is not the scan', () => {
     await act(async () => hook.result.current.choose('discard'));
     await pause();
 
-    expect(tray().sessionId).toBe(SESSION);
-    expect(onLeave).not.toHaveBeenCalled();
+    expect(tray().sessionId).toBeNull();
+  });
+
+  it('is let go of by Review when it had come back', async () => {
+    tray().setSessionId(null);
+    tray().comeBackLater(SESSION);
+    tray().clear();
+
+    await open();
+
+    await waitFor(() => expect(tray().sessionId).toBeNull());
   });
 });
 
@@ -1140,5 +1181,66 @@ describe('what guards a scan that is not to be let go of', () => {
     await act(async () => void (await loading!));
 
     expect(cards()).toEqual([]);
+  });
+});
+
+describe('what else keeps a scan, or frees it', () => {
+  const merging = () => HttpResponse.json({ id: SESSION, status: 'merging', candidates: [], channel: 'home' });
+
+  it('frees the scanner when Review is left with an Add whose answer was lost', async () => {
+    seed([row('Alien', 1)]);
+    reviewMock.loseNextCommitAnswer = true;
+    const view = await open();
+    await press('Add 1 item');
+    await screen.findByText(/Nothing was added/);
+    tray().scan({ value: '999', symbology: 'ean-13' });
+    await flush();
+    expect(tray().sessionId).toBe(SESSION);
+
+    await act(async () => void view.unmount());
+    await flush();
+
+    expect(tray().sessionId).not.toBe(SESSION);
+  });
+
+  it.each(['scanner', 'Review'] as const)("keeps a scan whose status the %s's load does not know", async (who) => {
+    seed([row('Alien', 1)]);
+    server.use(http.get(SNAPSHOT, merging));
+
+    if (who === 'scanner') await mountScanner();
+    else await open();
+    await pause(200);
+
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('remembers the undone scan when a refused Undo finds a status it does not know', async () => {
+    const UNDO = /\/api\/v1\/scan-sessions\/([^/]+)\/commit:undo$/;
+    seed([row('Alien', 1)]);
+    await open();
+    await press('Add 1 item');
+    await screen.findAllByText('Added 1 item');
+    server.use(
+      http.post(UNDO, () => conflict('scan.undo_items_changed', 'The items have changed.')),
+      http.get(SNAPSHOT, merging),
+    );
+
+    await press('Undo');
+    await pause();
+
+    await act(async () => tray().closeSession());
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('keeps a scan that came back when its load answers a 404 about something else', async () => {
+    tray().setSessionId(null);
+    tray().comeBackLater(SESSION);
+    tray().clear();
+    server.use(http.get(SNAPSHOT, () => candidateNotFound()));
+
+    await open();
+    await screen.findByText(/What you scanned is still saved\./);
+
+    expect(tray().sessionId).toBe(SESSION);
   });
 });
