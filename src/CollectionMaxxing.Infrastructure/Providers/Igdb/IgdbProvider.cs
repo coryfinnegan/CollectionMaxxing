@@ -145,8 +145,39 @@ public sealed class IgdbProvider(HttpClient http, IOptions<IgdbOptions> options,
         var body = $"search \"{query.Title.Replace("\\", " ", StringComparison.Ordinal).Replace("\"", " ", StringComparison.Ordinal)}\"; "
             + $"fields {Fields}; limit {limit};";
 
+        var wantedPlatform = PlatformNames.Canonicalize(query.Platform);
+        var (page, pageSize) = await GamesAsync(SearchKey("title", query.Title, limit), body, wantedPlatform, reportFailure: true, ct);
+
+        // The title search can fill its page with variants and leave out the game with exactly that name, so a read
+        // known to be a game asks for the name itself too. The page stands if that fails.
+        var title = TitleNormalizer.Normalize(query.Title);
+        if (query.Kind == WorkKind.Game && pageSize >= limit && !page.Any(r => TitleNormalizer.Normalize(r.Title) == title))
+        {
+            var exactBody = $"fields {Fields}; where name ~ \"{QuotedName(query.Title)}\"; limit {limit};";
+            var (exact, _) = await GamesAsync(SearchKey("name", query.Title, limit), exactBody, wantedPlatform, reportFailure: false, ct);
+            page = exact.Concat(page).DistinctBy(r => r.ExternalId).ToList();
+        }
+
+        // The platform read is a hint, never a filter: a game not on it is kept under its own platform, after the ones
+        // that are, and the scorer weighs the difference. A box read as "Nintendo Switch" that is really a Switch 2 game
+        // was dropped here and came back "not in the catalogue" every time.
+        return page
+            .OrderBy(r => wantedPlatform is null || PlatformNames.Canonicalize(r.Platform) == wantedPlatform ? 0 : 1)
+            .Take(query.Limit)
+            .ToList();
+    }
+
+    // A quote or a backslash would end or bend the string literal, and an asterisk is the query language's wildcard, so
+    // none of them is sent; nor are control characters.
+    private static string QuotedName(string title) =>
+        string.Concat(title.Select(c => c is '"' or '\\' or '*' || char.IsControl(c) ? ' ' : c)).Trim();
+
+    /// <summary>One <c>v4/games</c> query: the games it answered with, and how many entries the answer held.</summary>
+    private async Task<(List<ProviderRelease> Games, int Entries)> GamesAsync(
+        string cacheKey, string body, string? wantedPlatform, bool reportFailure, CancellationToken ct)
+    {
         var result = await FetchAsync(
-            SearchKey("title", query.Title, limit),
+            cacheKey,
             async token =>
             {
                 var request = new HttpRequestMessage(HttpMethod.Post, new Uri(_options.BaseUrl, "v4/games"))
@@ -159,28 +190,21 @@ public sealed class IgdbProvider(HttpClient http, IOptions<IgdbOptions> options,
             },
             ct,
             refreshAuth: tokens.RefreshAsync,
-            isEmpty: doc => doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0);
+            isEmpty: doc => doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0,
+            reportFailure: reportFailure);
         if (result.Json is null)
         {
-            return [];
+            return ([], 0);
         }
 
         using var json = result.Json;
-        var wantedPlatform = PlatformNames.Canonicalize(query.Platform);
         if (json.RootElement.ValueKind != JsonValueKind.Array)
         {
-            return [];
+            return ([], 0);
         }
 
-        // The platform read is a hint, never a filter: a game not on it is kept under its own platform, after the ones
-        // that are, and the scorer weighs the difference. A box read as "Nintendo Switch" that is really a Switch 2 game
-        // was dropped here and came back "not in the catalogue" every time.
-        return json.RootElement.EnumerateArray()
-            .Select(g => FromGame(g, wantedPlatform))
-            .OfType<ProviderRelease>()
-            .OrderBy(r => wantedPlatform is null || PlatformNames.Canonicalize(r.Platform) == wantedPlatform ? 0 : 1)
-            .Take(query.Limit)
-            .ToList();
+        var games = json.RootElement.EnumerateArray().Select(g => FromGame(g, wantedPlatform)).OfType<ProviderRelease>().ToList();
+        return (games, json.RootElement.GetArrayLength());
     }
 
     private static ProviderRelease? FromGame(JsonElement game, string? wantedPlatform)
