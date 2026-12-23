@@ -83,6 +83,42 @@ public class LateCoverRowTests(ApiFixture api) : LateShelfRowTestBase(api)
         SkippedBy(Server(rows)).ShouldBe("repeat");
     }
 
+    private static readonly ProviderRelease CodedGame = new()
+    {
+        Provider = "tmdb",
+        ExternalId = "g-clay-fighter",
+        Title = "Clay Fighter",
+        Kind = WorkKind.Game,
+        Year = 1993,
+    };
+
+    private static Dictionary<string, object?> CodedRead()
+    {
+        var read = Read(title: "Wrangler's 2", platform: "SUPER NINTENDO");
+        read["productCode"] = "SNS-8C-USA"; // Clay Fighter in the bundled serial table
+        return read;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_code_identified_row_keeps_the_card_when_it_or_the_server_row_answers_late(bool codeRowIsLate)
+    {
+        Catalog.Answer("Clay Fighter", CodedGame, held: codeRowIsLate);
+        Catalog.Answer(Harbor, HarborFilm, held: !codeRowIsLate);
+        var (editor, sessionId) = await ReadCoverAsync(Harbor, CodedRead());
+        using var _ = editor;
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        var rows = await RowsAsync(sessionId);
+        var coded = rows.Single(r => r.Source != CandidateSource.PictureServerModel);
+        coded.Resolution.ShouldBe(CandidateResolution.Matched);
+        SkippedBy(coded).ShouldBeNull();
+        SkippedBy(Server(rows)).ShouldBe("repeat");
+    }
+
     [Fact]
     public async Task A_server_row_that_answers_late_with_nothing_is_put_away_and_the_phones_row_stands()
     {

@@ -142,7 +142,7 @@ internal static class ShelfSnapSettle
     /// <summary>
     /// <see cref="PcShelfUpgrade.DecideCover"/> over a cover snap, which holds at most one server row. When that row names a release it is the snap's row:
     /// every other picture row becomes a server skip while it is the server's to change, except one naming the same release, which stands in for it.
-    /// When it names none, the phone's rows stand and the server row is put away (<see cref="Settled.PutAway"/>: saved skipped, so the person sees one
+    /// When it names none, or a phone row a printed code identified names another one, the phone's rows stand and the server row is put away (<see cref="Settled.PutAway"/>: saved skipped, so the person sees one
     /// card); one still Pending is left to show until the job answers it, and one with no phone row to stand beside is the card.
     /// </summary>
     internal static Settled SettleCover(
@@ -160,7 +160,8 @@ internal static class ShelfSnapSettle
         var row = server[0];
         var kinds = new Dictionary<Guid, WorkKind>();
         var standing = phone.Where(p => !SkippedByTheReading(p) || folded?.Contains(p) == true).ToList();
-        var reads = standing.Select(p => ShelfReadOf(p, StoredRead.From(p).Facts, kinds)).ToList();
+        // A row the person rejected is no evidence, whatever identified it.
+        var reads = standing.Select(p => ShelfReadOf(p, StoredRead.From(p).Facts, kinds)).Select((read, i) => RejectedByAPerson(standing[i]) ? read with { FromCode = false } : read).ToList();
         var serverRead = ShelfReadOf(row, serverFacts[0], kinds);
         var decision = PcShelfUpgrade.DecideCover(serverRead, reads);
         var segment = phone.Select(p => p.SegmentId).FirstOrDefault(id => id is not null);
@@ -380,7 +381,8 @@ internal static class ShelfSnapSettle
             BoxOf(row),
             facts.LineList,
             facts.Creator,
-            best?.Creators);
+            best?.Creators,
+            facts.ProductCode is not null);
     }
 
     internal static StoredAlternative? BestOf(ScanCandidate row) =>
@@ -609,6 +611,12 @@ internal static class ShelfSnapSettle
         var serverKeys = rows.Where(c => c.Source == CandidateSource.PictureServerModel).Select(ReleaseKeyOf).OfType<PcShelfUpgrade.ReleaseKey>().ToHashSet();
         var standingReads = phone.Where(row => !GoneFromTheShelf(row) && BestOf(row) is not null && !(ReleaseKeyOf(row) is { } own && serverKeys.Contains(own)))
             .Select(row => ShelfReadOf(row, StoredRead.From(row).Facts, new Dictionary<Guid, WorkKind>())).ToList();
+        // On a cover a row a printed code identified keeps the card against the server's other title (SettleCover): that read stays put away.
+        if (IsCover(snap) && phone.Any(row => !GoneFromTheShelf(row) && !RejectedByAPerson(row) && BestOf(row) is not null && StoredRead.From(row).Facts.ProductCode is not null))
+        {
+            return;
+        }
+
         var snapSegment = phone.Select(row => row.SegmentId).FirstOrDefault(id => id is not null);
         var standingBoxes = phone.Where(row => !GoneFromTheShelf(row)).Select(BoxOf).OfType<ReadBox>().ToList();
         foreach (var folded in rows.Where(c => c.Source == CandidateSource.PictureServerModel

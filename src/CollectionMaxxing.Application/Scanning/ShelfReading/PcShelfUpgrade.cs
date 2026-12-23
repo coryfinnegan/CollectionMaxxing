@@ -45,6 +45,7 @@ public static partial class PcShelfUpgrade
     /// <paramref name="Box"/> is where the read sits on the photo; null when the phone sent none. The guardrails (<see cref="Decide"/>) also
     /// read <paramref name="Lines"/> (the lines of the spine's piece, as OCR read them), <paramref name="ReadCreator"/> (the creator the read
     /// named) and <paramref name="BestCreators"/> (the creators of its best release); each is null or empty when there are none.
+    /// <paramref name="FromCode"/> (used by <see cref="DecideCover"/> alone) is true when a printed product code or serial said which title this is.
     /// </summary>
     public sealed record ShelfRead(
         string? ReadTitle,
@@ -55,7 +56,8 @@ public static partial class PcShelfUpgrade
         ReadBox? Box = null,
         IReadOnlyList<string>? Lines = null,
         string? ReadCreator = null,
-        IReadOnlyList<string>? BestCreators = null)
+        IReadOnlyList<string>? BestCreators = null,
+        bool FromCode = false)
     {
         /// <summary>The release its best option names; null when it found none.</summary>
         public ReleaseKey? Release => ReleaseKey.Of(BestTitle, BestYear);
@@ -107,11 +109,15 @@ public static partial class PcShelfUpgrade
     /// <summary>
     /// The rule for a snap of one item (a cover or a loose item): when the server's read names a release, it is the snap's row and no phone read
     /// stands beside it (one naming the same release stands in for it, and only such a read confirms it); when it names none, the phone's reads all stand.
-    /// None of the shelf's guardrails apply. Pure.
+    /// A printed code is stronger evidence than a title reading: when a phone read a code identified names another release, and none names the
+    /// server's, the server's row does not replace it and the phone's reads all stand. None of the shelf's guardrails apply. Pure.
     /// </summary>
-    public static Decision DecideCover(ShelfRead server, IReadOnlyList<ShelfRead> phone) => server.Release is { } key
-        ? new Decision([phone.Any(read => read.Release == key)], [.. phone.Select(_ => false)])
-        : new Decision([false], [.. phone.Select(_ => true)], PhoneStands: true);
+    public static Decision DecideCover(ShelfRead server, IReadOnlyList<ShelfRead> phone)
+    {
+        var named = server.Release is { } key && phone.Any(read => read.Release == key);
+        var phoneStands = server.Release is null || (!named && phone.Any(read => read.FromCode && read.Release is not null));
+        return new Decision([named], [.. phone.Select(_ => phoneStands)], phoneStands);
+    }
 
     /// <summary>The fewest letters a one-word read needs to be taken for a title run together: a short word is a name or a logo.</summary>
     public const int MinRunTogetherLetters = 6;

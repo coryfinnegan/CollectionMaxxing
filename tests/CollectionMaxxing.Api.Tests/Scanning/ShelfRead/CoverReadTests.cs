@@ -152,6 +152,121 @@ public class CoverReadTests(ApiFixture api) : ShelfReadTest(api)
         (await RowsAsync(sessionId)).Single(r => r.Id == mine.Id).Decision.ShouldBe(CandidateDecision.Accepted);
     }
 
+    // "SNS-8C-USA" is Clay Fighter in the bundled serial table.
+    private const string Coded = "Clay Fighter";
+
+    private static Dictionary<string, object?> CodedRead()
+    {
+        var read = Read(title: "Wrangler's 2", platform: "SUPER NINTENDO");
+        read["productCode"] = "SNS-8C-USA";
+        return read;
+    }
+
+    private void CodedGameIsKnown() => Games.Results.Add(ScanData.Game(Coded, "Super Nintendo Entertainment System", 1993, "g-clay-fighter"));
+
+    [Fact]
+    public async Task A_phone_row_a_printed_code_identified_stands_when_the_server_names_another_release_and_there_is_one_card()
+    {
+        CodedGameIsKnown();
+        var (_, editor, sessionId) = await ArrangeAsync(null, Harbor);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", CodedRead());
+        var coded = (await RowsAsync(sessionId)).Single();
+        coded.Resolution.ShouldBe(CandidateResolution.Matched);
+        Reader.Cover = _ => Cover(Harbor);
+
+        var answered = await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
+
+        answered.ShouldBeEmpty("the code is stronger than a title reading: the server's row is not a card");
+        var rows = await RowsAsync(sessionId);
+        rows.Single(r => r.Id == coded.Id).Decision.ShouldBe(coded.Decision);
+        rows.Single(r => r.Source == CandidateSource.PictureServerModel).Decision.ShouldBe(CandidateDecision.Rejected);
+    }
+
+    [Fact]
+    public async Task A_phone_row_a_printed_code_identified_stands_in_for_a_server_read_of_the_same_release()
+    {
+        CodedGameIsKnown();
+        var (_, editor, sessionId) = await ArrangeAsync(null);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", CodedRead());
+        var coded = (await RowsAsync(sessionId)).Single();
+        Reader.Cover = _ => Cover(Coded);
+
+        var answered = await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
+
+        answered.ShouldBeEmpty();
+        var rows = await RowsAsync(sessionId);
+        rows.Single(r => r.Id == coded.Id).Decision.ShouldBe(coded.Decision);
+        rows.Single(r => r.Source == CandidateSource.PictureServerModel).Decision.ShouldBe(CandidateDecision.Rejected);
+    }
+
+    [Theory]
+    [InlineData("single_cover")]
+    [InlineData("loose_item")]
+    public async Task A_cover_the_phone_read_no_words_on_is_still_read_by_the_server_and_gets_a_row(string shotKind)
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null, Harbor);
+        using var _1 = editor;
+        var snap = Guid.NewGuid();
+        var body = Body(snap, []);
+        body["shotKind"] = shotKind;
+        var identified = await editor.PostAsync(IdentifyUrl(sessionId), Json(body));
+        identified.StatusCode.ShouldBe(HttpStatusCode.OK, await identified.Content.ReadAsStringAsync());
+        (await ReadJsonAsync(identified)).GetProperty("candidates").GetArrayLength().ShouldBe(0);
+        (await editor.PostAsync(IdentifyUrl(sessionId), Json(body))).StatusCode.ShouldBe(HttpStatusCode.OK, "sent again");
+        Reader.Cover = _ => Cover(Harbor);
+
+        var answered = await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
+
+        ReleaseTitle(answered.ShouldHaveSingleItem()).ShouldBe(Harbor);
+        SourceOf(answered[0]).ShouldBe("picture_server_model");
+        (await RowsAsync(sessionId)).ShouldHaveSingleItem().Tier.ShouldBe(ScanTier.T2);
+    }
+
+    [Theory]
+    [InlineData("shelf_segment")]
+    [InlineData("unknown")]
+    [InlineData("barcode")]
+    [InlineData(null)]
+    public async Task Any_other_shot_still_needs_at_least_one_item(string? shotKind)
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null);
+        using var _1 = editor;
+        var body = Body(Guid.NewGuid(), []);
+        body["shotKind"] = shotKind;
+
+        var response = await editor.PostAsync(IdentifyUrl(sessionId), Json(body));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await ProblemCodeAsync(response)).ShouldBe("scan.items_required");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_cover_with_no_item_list_at_all_or_bound_to_a_row_is_still_refused(bool missingList)
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null);
+        using var _1 = editor;
+        var body = Body(Guid.NewGuid(), []);
+        body["shotKind"] = "single_cover";
+        if (missingList)
+        {
+            body["items"] = null;
+        }
+        else
+        {
+            body["kind"] = "cover";
+            body["candidateId"] = Guid.NewGuid();
+        }
+
+        var response = await editor.PostAsync(IdentifyUrl(sessionId), Json(body));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        (await ProblemCodeAsync(response)).ShouldBe("scan.items_required");
+    }
+
     [Fact]
     public async Task Sending_a_cover_again_reads_nothing_more_and_answers_the_same_rows()
     {
