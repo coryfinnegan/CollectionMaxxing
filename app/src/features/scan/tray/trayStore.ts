@@ -10,9 +10,11 @@ import {
   planBatches,
   removeLine,
   scanCode,
+  sendAgain,
   takeNext,
   type Batch,
   type ScanResult,
+  type TrayLine,
   type TrayState,
 } from './tray';
 import { useCardsStore } from '../cards/cardsStore';
@@ -51,6 +53,8 @@ export type TrayStore = TrayState & {
   clear(): void;
   /** The session was committed: forgets what the server has in full and the session, keeps what is still waiting to be sent. */
   closeSession(): void;
+  /** Codes of an added scan that the server took too late: they go to the next one. */
+  sendAgain(lines: readonly TrayLine[]): void;
   /** This scan is on the tray again now, and so no longer waiting to come back. */
   takeBack(id: string): void;
   /** This scan takes the tray again once the one on it is added or discarded. */
@@ -118,6 +122,7 @@ export function createTrayStore({ storage, storageKey = STORAGE_KEY, now = Date.
       remove: (code) => update(removeLine(snapshot(), code)),
       clear: () => update(takeNext({ ...emptyTray(), comingBack: get().comingBack })),
       closeSession: () => update(closeSession(snapshot())),
+      sendAgain: (lines) => update(sendAgain(snapshot(), lines, newKey)),
       takeBack(id) {
         noteReopened(id);
         update({ ...snapshot(), sessionId: id, comingBack: get().comingBack?.filter((other) => other !== id) });

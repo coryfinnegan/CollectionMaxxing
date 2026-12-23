@@ -373,9 +373,6 @@ export const handlers = [
       const copies = code.copies ?? 1;
       const existing = session.candidates.find((c) => c.rawCode === value);
       if (existing) {
-        existing.copies += copies;
-        existing.changeSeq = ++session.seq;
-        emit(session, 'candidate.updated', existing);
         answer.push(existing);
         continue;
       }

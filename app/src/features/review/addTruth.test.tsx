@@ -10,13 +10,14 @@ import { createDiscardOutbox, setDiscardOutbox } from '@/features/scan/session/d
 import { createSessionCountersStore, setSessionCountersStore } from '@/features/scan/session/sessionCounters';
 import { setSessionContextStorage } from '@/features/scan/session/sessionContext';
 import { getTrayStore, setTrayStore } from '@/features/scan/tray/storage';
-import { createTrayStore, MemoryKeyValueStore } from '@/features/scan/tray/trayStore';
+import { createTrayStore, flushTray, MemoryKeyValueStore } from '@/features/scan/tray/trayStore';
 import { MOCK_LIBRARY_ID } from '@/mocks/data';
 import { resetItems } from '@/mocks/items';
 import { conflict, scanMock } from '@/mocks/scan';
 import { reviewMock } from '@/mocks/scan-review';
 import { server } from '@/mocks/server';
 import { renderWithProviders } from '@/test/render';
+import { flushDeps } from '@/features/scan/session/sessionApi';
 import { createProvisionalOutbox, setProvisionalOutbox } from './provisionals';
 import { ReviewList } from './ReviewList';
 import { candidate, release } from './testData';
@@ -36,7 +37,46 @@ const seed = (rows: CandidateDto[]) =>
 const row = (title: string, n: number, extra: Partial<CandidateDto> = {}) => candidate({ release: release(n, title, { format: 'paperback' }), ...extra });
 
 const tray = () => getTrayStore(MOCK_LIBRARY_ID).getState();
+const flush = (isCurrent: (id: string) => boolean = (id) => tray().sessionId === id) =>
+  act(async () => void (await flushTray(getTrayStore(MOCK_LIBRARY_ID), flushDeps(MOCK_LIBRARY_ID, () => ({}), isCurrent))));
+const scan = (code: string) => tray().scan({ value: code, symbology: 'ean-13' });
+/** A code the phone sent and the server confirmed, before. */
+const sent = (code: string) => {
+  scan(code);
+  tray().plan();
+  for (const batch of [...tray().outbox]) tray().confirm(batch.key);
+};
+const lines = () => tray().lines.map((l) => [l.code, l.copies, l.sentCopies]);
+const codesOn = (id: string) => scanMock.sessions.get(id)!.candidates.map((c) => c.rawCode);
+
 const wait = (ms = 100) => act(async () => void (await new Promise((resolve) => setTimeout(resolve, ms))));
+const gate = () => {
+  let open: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (open = resolve));
+  return {
+    held,
+    release: async () => {
+      open();
+      await wait();
+    },
+  };
+};
+/** Holds the next request to this handler, which then goes on to the mock API as usual. */
+const holdNext = (method: 'get' | 'post', path: string | RegExp) => {
+  const g = gate();
+  server.use(
+    http[method](
+      path,
+      async () => {
+        await g.held;
+        return undefined;
+      },
+      { once: true },
+    ),
+  );
+  return g;
+};
+
 const open = () => renderWithProviders(<ReviewList libraryId={MOCK_LIBRARY_ID} sessionId={SESSION} onOpenResult={jest.fn()} />);
 const press = async (label: string) => {
   const target = await screen.findByLabelText(label);
@@ -224,5 +264,128 @@ describe('an Undo whose answer is lost', () => {
 
     await said(UNDO_UNCONFIRMED);
     expect(screen.queryByText(/still in your library/)).toBeNull();
+  });
+});
+
+describe('a code the server takes just before Add', () => {
+  /** Alien is on the tray and in the scan; a second code reaches the server while Add is on its way. */
+  const addWithLateCode = async ({ shown = true } = {}) => {
+    seed([row('Alien', 1, { rawCode: '111' })]);
+    sent('111');
+    const commit = holdNext('post', COMMIT);
+    await open();
+    await press('Add 1 item');
+    scan('999');
+    await flush(shown ? undefined : () => false);
+    await commit.release();
+    await said('Added 1 item');
+    await wait();
+  };
+
+  it.each([
+    ['its card had arrived', true],
+    ['its card never arrived', false],
+  ])('goes to the next scan, once, when %s', async (_how, shown) => {
+    await addWithLateCode({ shown });
+    expect(lines()).toEqual([['999', 1, 0]]);
+
+    await flush();
+    await flush();
+
+    const next = tray().sessionId!;
+    expect(next).not.toBe(SESSION);
+    expect(codesOn(next)).toEqual(['999']);
+    expect(scanMock.sessions.get(next)!.candidates[0]!.copies).toBe(1);
+    expect(lines()).toEqual([['999', 1, 1]]);
+    expect(reviewMock.made.get(SESSION)).toHaveLength(1);
+  });
+
+  it('goes to the next scan when its answer comes after the Add', async () => {
+    seed([row('Alien', 1, { rawCode: '111' })]);
+    sent('111');
+    const commit = holdNext('post', COMMIT);
+    const answer = gate();
+    server.use(
+      http.post(
+        '*/api/v1/scan-sessions/:id/barcodes',
+        async () => {
+          session().candidates.push(row('Heat', 2, { rawCode: '999' })); // taken on arrival
+          await answer.held;
+          return HttpResponse.json({ candidates: [] });
+        },
+        { once: true },
+      ),
+    );
+    await open();
+    await press('Add 1 item');
+    scan('999');
+    let flushing: Promise<void>;
+    await act(async () => {
+      flushing = flushTray(getTrayStore(MOCK_LIBRARY_ID), flushDeps(MOCK_LIBRARY_ID));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    await commit.release();
+    await said('Added 1 item');
+    await wait();
+
+    await answer.release();
+    await act(async () => void (await flushing!));
+    await flush();
+
+    const next = tray().sessionId!;
+    expect(next).not.toBe(SESSION);
+    expect(codesOn(next)).toEqual(['999']);
+    expect(lines()).toEqual([['999', 1, 1]]);
+  });
+
+  it('is not doubled when Undo brings the scan back first', async () => {
+    await addWithLateCode();
+
+    await press('Undo');
+    await screen.findByText(/Undone/);
+    await flush();
+
+    expect(tray().sessionId).toBe(SESSION);
+    expect(codesOn(SESSION)).toEqual(['111', '999']);
+    expect(session().candidates[1]!.copies).toBe(1);
+  });
+
+  it('goes once when the Add is sent again after a lost answer', async () => {
+    seed([row('Alien', 1, { rawCode: '111' })]);
+    sent('111');
+    const commit = holdNext('post', COMMIT);
+    reviewMock.loseNextCommitAnswer = true;
+    await open();
+    await press('Add 1 item');
+    scan('999');
+    await flush();
+    await commit.release();
+    await said(ADD_UNCONFIRMED);
+
+    await press('Add 1 item'); // the late card is listed by now
+    await said('Added 1 item');
+    await wait();
+    await flush();
+
+    expect(codesOn(tray().sessionId!)).toEqual(['999']);
+    expect(lines()).toEqual([['999', 1, 1]]);
+    expect(reviewMock.made.get(SESSION)).toHaveLength(1);
+  });
+
+  it('leaves behind what the person saw, skipped or not', async () => {
+    seed([
+      row('Alien', 1, { rawCode: '111' }),
+      row('Heat', 2, { rawCode: '222', decision: 'rejected' }),
+      candidate({ rawCode: '333', resolution: 'not_found', release: null }),
+    ]);
+    sent('111');
+    sent('222');
+    sent('333');
+    await open();
+    await press('Add 1 item');
+    await said('Added 1 item');
+    await wait();
+
+    expect(lines()).toEqual([]);
   });
 });

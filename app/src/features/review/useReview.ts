@@ -24,6 +24,7 @@ import { haptics } from '@/lib/haptics';
 import { ApiError } from '@/lib/http';
 import { friendlyError } from '@/lib/problem';
 import { commitDraft, decideForCommit, discardCandidates, loadIntoCards, patchCandidate, rowsNotAdded, searchCandidate, skipCandidate, undoCommit } from './api';
+import { carryOver } from './carryOver';
 import { canCommit, groupCandidates, groupOf, reviewable } from './grouping';
 import { emptyWalk, stillReadingLine, undoWalk, type Answer, type WalkState } from './walk';
 import { getWalkStore } from './walkStore';
@@ -74,6 +75,12 @@ const withinWait = (work: Promise<unknown>) =>
     });
   });
 
+/** The codes that have a card now. */
+function codesSeen(): ReadonlySet<string> {
+  const { byId, skipped, holding } = useCardsStore.getState();
+  return new Set([byId, skipped, holding].flatMap((part) => Object.values(part)).flatMap((c) => c.rawCode ?? []));
+}
+
 export function useReview({
   libraryId,
   sessionId,
@@ -110,6 +117,7 @@ export function useReview({
   const attempt = useRef<{ signature: string; body: string; key: string } | null>(null);
   /** The scan of an Add that got no answer: the server may have added it. */
   const unconfirmed = useRef<string | null>(null);
+  const sawAtAdd = useRef<ReadonlySet<string> | null>(null);
   const celebrationKey = useRef(0);
   /** The scan of an Add whose outcome is not known: it stays on the phone, so the same Add can be sent again (#964). */
   const unanswered = useRef<(() => void) | null>(null);
@@ -446,6 +454,9 @@ export function useReview({
     const view = shownScan.current;
     const rowsOfThisScan = cardIds(); // at the tap: after a wait the tray and the cards can be another scan's
     const retrying = unconfirmed.current === sessionId;
+    // The codes with a card at this Add, or at the first one that got no answer: those were decided on, the rest came too late.
+    const onScreen = retrying && sawAtAdd.current ? sawAtAdd.current : codesSeen();
+    sawAtAdd.current = onScreen;
     /** An Add that stops before the commit is sent. After a lost answer, it can no longer be said that nothing was added. */
     const stopped = (error: unknown, words: string) => {
       if (retrying && answerLost(error)) unanswered.current = holdScan(sessionId);
@@ -529,7 +540,10 @@ export function useReview({
         if (shown && shown !== libraryId) useCardsStore.getState().closeScan(sessionId, rowsOfThisScan);
         else useCardsStore.getState().endSession(sessionId, rowsOfThisScan);
         setSkipped([]); // its skipped rows can no longer be put back
+        // A code with no card on screen may have reached the server too late to be added: it moves to the next scan.
+        const unseen = store.getState().lines.filter((l) => !onScreen.has(l.code));
         store.getState().closeSession();
+        if (unseen.length > 0) void carryOver(sessionId, unseen, store);
         setDraft(emptyDraft());
       } else {
         useCardsStore.getState().closeScan(sessionId, rowsOfThisScan); // the tray has moved on to another scan already
