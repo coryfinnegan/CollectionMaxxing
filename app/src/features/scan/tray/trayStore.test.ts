@@ -131,6 +131,54 @@ describe('tray store', () => {
     expect(store.getState().sessionId).toBe('next');
   });
 
+  it('brings an undone scan back once the current one is added or discarded, oldest first, also after a restart', () => {
+    const { storage, store } = make();
+    store.getState().setSessionId('current');
+    store.getState().comeBackLater('first');
+    store.getState().comeBackLater('second');
+    const again = createTrayStore({ storage });
+    expect(again.getState().sessionId).toBe('current');
+    again.getState().closeSession();
+    expect(again.getState().sessionId).toBe('first');
+    again.getState().clear();
+    expect(again.getState().sessionId).toBe('second');
+    again.getState().closeSession();
+    expect(again.getState().sessionId).toBeNull();
+  });
+
+  it('forgets the undone scans when everything is wiped', () => {
+    const { store } = make();
+    store.getState().setSessionId('current');
+    store.getState().comeBackLater('first');
+    store.getState().wipe();
+    store.getState().closeSession();
+    expect(store.getState().sessionId).toBeNull();
+  });
+
+  it('loads a tray saved before undone scans were remembered', () => {
+    const storage = new MemoryKeyValueStore();
+    storage.set('scan-tray-v1', JSON.stringify({ lines: [], outbox: [], sessionId: 'old' }));
+    const store = createTrayStore({ storage });
+    store.getState().closeSession();
+    expect(store.getState().sessionId).toBeNull();
+  });
+
+  it('sends into the scan that took the tray while its own session was being made', async () => {
+    const { store } = make();
+    store.getState().scan(code('A'));
+    const into: string[] = [];
+    const d = deps({
+      createSession: async () => {
+        store.getState().setSessionId('undone'); // Undo brought the added scan back meanwhile
+        return 'made';
+      },
+      sendBatch: async (sessionId) => void into.push(sessionId),
+    }).deps;
+    await flushTray(store, d);
+    expect(into).toEqual(['undone']);
+    expect(store.getState().sessionId).toBe('undone');
+  });
+
   it('after a commit closes the session, the scans still waiting go to a new session under their own key', async () => {
     const { store, storage } = make();
     store.getState().setSessionId('session-1');

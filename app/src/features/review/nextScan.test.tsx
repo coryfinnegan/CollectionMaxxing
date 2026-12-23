@@ -1,7 +1,10 @@
 // Add waits: for the server, for the library list, and for a check of what was left out. The person does not have to wait with it,
 // so whatever Add and Undo do after a wait touches only the scan that was added (#962), and Review says only what it knows.
-import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react-native';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { HttpResponse, http } from 'msw';
+import { createElement, type ReactNode } from 'react';
+import { useWindowDimensions } from 'react-native';
 import type { CandidateDto } from '@/api/generated/models';
 import * as items from '@/features/item/useItem';
 import { useCardsStore } from '@/features/scan/cards/cardsStore';
@@ -17,10 +20,21 @@ import { scanMock } from '@/mocks/scan';
 import { reviewMock } from '@/mocks/scan-review';
 import { server } from '@/mocks/server';
 import { renderWithProviders } from '@/test/render';
+import * as provisionals from './provisionals';
 import { createProvisionalOutbox, setProvisionalOutbox } from './provisionals';
 import { ReviewList } from './ReviewList';
+import { ReviewRoute } from './ReviewRoute';
+import { useReview } from './useReview';
 import { candidate, release } from './testData';
 import { createWalkStore, setWalkStore } from './walkStore';
+
+jest.mock('react-native/Libraries/Utilities/useWindowDimensions', () => ({
+  __esModule: true,
+  default: jest.fn(),
+}));
+const windowSize = useWindowDimensions as unknown as jest.Mock;
+const width = (w: number) => windowSize.mockReturnValue({ width: w, height: 1334, scale: 2, fontScale: 1 });
+const BACK_LATER = "Taken out of your library. This scan comes back after the one you're on.";
 
 const SESSION = 'a0000000-0000-4000-8000-000000000001';
 const NEXT = 'a0000000-0000-4000-8000-000000000010';
@@ -107,6 +121,7 @@ const said = async (line: string, timeout?: number) =>
   expect((await screen.findAllByText(line, {}, timeout ? { timeout } : undefined)).length).toBeGreaterThan(0);
 
 beforeEach(() => {
+  width(750);
   scanMock.reset();
   reviewMock.reset();
   resetItems();
@@ -259,6 +274,7 @@ describe('Undo while the next scan starts', () => {
     await waitFor(() => expect(session().status).toBe('open'));
     expectNextScanWhole(next);
     expect(useCardsStore.getState().byId[alien.id]).toBeUndefined();
+    await said(BACK_LATER);
     expect(screen.queryByText(/back in Review/)).toBeNull();
     expect(screen.queryByLabelText('Undo')).toBeNull();
   });
@@ -355,5 +371,245 @@ describe('what Add says when it is not sure', () => {
 
     await said('Nothing was added.');
     expect(screen.queryByText(/still checked/)).toBeNull();
+  });
+});
+
+const nextRow = () => row('Next', 9);
+const mockNext = (rows: CandidateDto[]) =>
+  scanMock.sessions.set(NEXT, { id: NEXT, libraryId: MOCK_LIBRARY_ID, seq: 100, candidates: rows, answers: new Map(), status: 'open', provisionals: [] });
+const undoPath = /\/api\/v1\/scan-sessions\/([^/]+)\/commit:undo$/;
+const cardIds = () => Object.keys(useCardsStore.getState().byId);
+const pause = (ms = 100) => act(async () => void (await new Promise((resolve) => setTimeout(resolve, ms))));
+/** A load of the added scan, asked before Add and answered when let go. */
+const staleSnapshot = () => {
+  const g = gate();
+  server.use(
+    http.get(
+      SNAPSHOT,
+      async () => {
+        const body = structuredClone({ id: SESSION, status: 'open', channel: 'home', candidates: session().candidates });
+        await g.held;
+        return HttpResponse.json(body);
+      },
+      { once: true },
+    ),
+  );
+  return g;
+};
+
+describe('an answer for the added scan that lands late', () => {
+  it.each(['undecided', 'accepted'] as const)('does not bring back an %s row from a load asked before Add', async (decision) => {
+    const alien = row('Alien', 1, { decision });
+    seed([alien]);
+    useCardsStore.getState().merge([alien]);
+    const load = staleSnapshot();
+    await open();
+    await press('Add 1 item');
+    await said('Added 1 item');
+
+    await load.release();
+
+    expect(cardIds()).toEqual([]);
+  });
+
+  it('does not bring back a row from a slow decision on it', async () => {
+    width(390);
+    const [a, b] = [1, 2].map((n) => candidate({ resolution: 'ambiguous', release: null, alternatives: [release(n, `T${n}`), release(n + 20, `U${n}`)] }));
+    seed([a!, b!]);
+    const refresh = holdListRefresh();
+    await renderWithProviders(<ReviewRoute />);
+    const answer = async () => {
+      await press((await screen.findByLabelText(/^Add to collection: /)).props.accessibilityLabel);
+      await pause(700);
+    };
+    await answer();
+    const slow = gate();
+    server.use(
+      http.patch(
+        PATCH,
+        async ({ params }) => {
+          const late = { ...onServer(String(params.cid)), resolution: 'matched', decision: 'accepted', release: release(2, 'T2'), changeSeq: ++session().seq };
+          await slow.held;
+          return HttpResponse.json(late as never);
+        },
+        { once: true },
+      ),
+    );
+    await answer();
+    await press('Add 2 items');
+    await waitFor(() => expect(session().status).toBe('committed'));
+
+    await slow.release();
+    await refresh.release();
+
+    await said('Added 2 items');
+    expect(cardIds()).toEqual([]);
+  });
+
+  it('is taken again once Undo has reopened the scan', async () => {
+    const alien = row('Alien', 1);
+    seed([alien]);
+    await open();
+    await press('Add 1 item');
+    await said('Added 1 item');
+
+    await press('Undo');
+
+    await said('Undone. What you scanned is back in Review.');
+    await waitFor(() => expect(cardIds()).toEqual([alien.id]));
+  });
+});
+
+describe('a scan undone while another is on the phone', () => {
+  /** Add, Undo, and the next scan starts before the server answers the Undo. */
+  const undoUnderTheNextScan = async () => {
+    const alien = row('Alien', 1);
+    seed([alien]);
+    const view = await renderWithProviders(<ReviewRoute />);
+    await press('Add 1 item');
+    await said('Added 1 item');
+    const undo = holdNext('post', undoPath);
+    await press('Undo');
+    mockNext([nextRow()]);
+    await act(async () => void tray().setSessionId(NEXT));
+    await undo.release();
+    await said(BACK_LATER);
+    return { alien, view };
+  };
+
+  it('comes back after the current scan is added', async () => {
+    const { alien } = await undoUnderTheNextScan();
+    expect(tray().sessionId).toBe(NEXT);
+
+    await press('Add 1 item');
+
+    await waitFor(() => expect(tray().sessionId).toBe(SESSION));
+    await waitFor(() => expect(cardIds()).toEqual([alien.id]));
+    await press('Add 1 item');
+    await waitFor(() => expect(session().status).toBe('committed'));
+  });
+
+  it('comes back after a restart, once the current scan is discarded', async () => {
+    const { view } = await undoUnderTheNextScan();
+    await act(async () => void view.unmount());
+    setTrayStore(createTrayStore({ storage: trayDisk }));
+    expect(tray().sessionId).toBe(NEXT);
+
+    tray().clear();
+
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it.each(['gone', 'committed'] as const)('is dropped quietly when the server says it is %s', async (what) => {
+    await undoUnderTheNextScan();
+    if (what === 'gone') scanMock.sessions.delete(SESSION);
+    else session().status = 'committed';
+
+    await press('Add 1 item');
+    await pause(300);
+
+    expect(tray().sessionId).toBeNull();
+    expect(cardIds()).toEqual([]);
+    expect(screen.queryByText(/What you scanned is still saved/)).toBeNull();
+  });
+
+  it('lets the scan added after it be undone too, and returns them in order', async () => {
+    await undoUnderTheNextScan();
+    await press('Add 1 item');
+    await waitFor(() => expect(tray().sessionId).toBe(SESSION));
+    await screen.findByLabelText('Undo');
+
+    await press('Undo');
+
+    await said(BACK_LATER);
+    expect(scanMock.sessions.get(NEXT)!.status).toBe('open');
+    expect(tray().sessionId).toBe(SESSION);
+    await press('Add 1 item');
+    await waitFor(() => expect(tray().sessionId).toBe(NEXT));
+  });
+});
+
+describe('an Undo whose load fails afterwards', () => {
+  it('is not a failed Undo', async () => {
+    seed([row('Alien', 1)]);
+    await open();
+    await press('Add 1 item');
+    await said('Added 1 item');
+    server.use(http.get(SNAPSHOT, () => new HttpResponse(null, { status: 500 })));
+
+    await press('Undo');
+
+    await said('Undone. What you scanned is back in Review.');
+    expect(tray().sessionId).toBe(SESSION);
+    expect(screen.queryByText(/still in your library/)).toBeNull();
+  });
+});
+
+describe('the choices for a scan', () => {
+  it('are cleared by Add, and by Undo', async () => {
+    seed([row('Alien', 1)]);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const { result } = await renderHook(() => useReview({ libraryId: MOCK_LIBRARY_ID, sessionId: SESSION }), { wrapper });
+    await waitFor(() => expect(result.current.count).toBe(1));
+
+    await act(async () => void result.current.setStatus('wishlist'));
+    await act(async () => void (await result.current.commit()));
+    expect(result.current.draft.status).toBe('owned');
+
+    await act(async () => void result.current.setStatus('wishlist'));
+    await act(async () => void (await result.current.undo()));
+
+    expect(result.current.draft.status).toBe('owned');
+  });
+});
+
+describe('the tray moved on while Add was getting ready', () => {
+  it('keeps the next scan’s cards, and every trace of the added rows goes', async () => {
+    const [alien, hidden] = [row('Alien', 1), row('Brazil', 2, { decision: 'rejected', skipReason: 'server_did_not_see' })];
+    const waiting = row('Cube', 3, { localId: 'photo-item' });
+    seed([alien, hidden]);
+    useCardsStore.getState().merge([alien]);
+    useCardsStore.getState().skip([hidden], { needCard: false });
+    useCardsStore.getState().hold('snap', ['photo-item']);
+    useCardsStore.getState().merge([waiting]);
+    const owed = gate();
+    await open();
+    await screen.findByLabelText('Add 1 item');
+    jest.spyOn(provisionals, 'flushProvisionalOutbox').mockImplementationOnce(async () => {
+      await owed.held;
+      return 0;
+    });
+    await press('Add 1 item');
+    const next = await startNextScan();
+
+    await owed.release();
+
+    await said('Added 1 item');
+    expectNextScanWhole(next);
+    expect(cardIds()).toEqual([next.id]);
+    expect(useCardsStore.getState().skipped).toEqual({});
+    expect(useCardsStore.getState().holding).toEqual({});
+  });
+});
+
+describe.each([
+  ['the list', 750],
+  ['the walk', 390],
+])('while Add finishes, %s', (_name, w) => {
+  it('says it is loading, not that there is nothing', async () => {
+    width(w);
+    seed([row('Alien', 1)]);
+    const refresh = holdListRefresh();
+    await renderWithProviders(<ReviewRoute />);
+    await press('Add 1 item');
+    await waitFor(() => expect(session().status).toBe('committed'));
+
+    await screen.findByText('Loading…');
+    expect(screen.queryByText('Nothing to review.')).toBeNull();
+
+    await refresh.release();
+    expect(await screen.findByText('Nothing to review.')).toBeTruthy();
+    expect(screen.queryByText('Loading…')).toBeNull();
   });
 });
