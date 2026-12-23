@@ -12,6 +12,9 @@
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <!-- CVE-2026-118750 (GHSA-6527-9fp8-r4x6): WireMock.Net brings ASP.NET Core 2.3's WebUtilities 2.3.0 into the test projects. -->
     <PackageVersion Include="Microsoft.AspNetCore.WebUtilities" Version="2.3.14" />
+    <!-- GHSA-r5w3-c3gf-w53h: Aspire 13.6.5 brings YamlDotNet 18.1.0 into the AppHost, which references the fixed one directly.
+         Drop both once Aspire asks for 18.1.2 or later. -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <ItemGroup Label="Data">
