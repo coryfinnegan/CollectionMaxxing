@@ -880,3 +880,61 @@ describe('Undo while the phone is finding out whether a scan is over', () => {
     expect(screen.queryByText(/Added/)).toBeNull();
   });
 });
+
+describe('Undo refused because the items are not as they were', () => {
+  const UNDO = /\/api\/v1\/scan-sessions\/([^/]+)\/commit:undo$/;
+  const lostThenRefused = async (serverUndid: boolean) => {
+    seed([row('Alien', 1)]);
+    await open();
+    await press('Add 1 item');
+    await screen.findAllByText('Added 1 item');
+    server.use(http.post(UNDO, () => HttpResponse.error(), { once: true }));
+    await press('Undo');
+    await pause(50);
+    server.use(
+      http.post(
+        UNDO,
+        () => {
+          if (serverUndid) {
+            session().status = 'open';
+            session().candidates.forEach((c) => (c.createdItemId = null));
+          }
+          return conflict('scan.undo_items_changed', 'The items have changed.');
+        },
+        { once: true },
+      ),
+    );
+  };
+
+  it('says it was undone when the server has the scan open again', async () => {
+    await lostThenRefused(true);
+
+    await press('Undo');
+
+    await screen.findByText('Undone. What you scanned is back in Review.');
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('forgets the scan when the server still calls it added', async () => {
+    await lostThenRefused(false);
+
+    await press('Undo');
+
+    await screen.findByText(/Couldn't undo\./);
+    await act(async () => tray().closeSession());
+    expect(tray().sessionId).toBeNull();
+  });
+
+  it('remembers the scan while the server cannot say which it is', async () => {
+    await lostThenRefused(false);
+    server.use(http.get(SNAPSHOT, () => HttpResponse.error()));
+    await act(async () => tray().setSessionId(null));
+
+    await press('Undo');
+    await pause();
+
+    expect(screen.queryByText(/Couldn't undo\./)).toBeNull();
+    await act(async () => tray().closeSession());
+    expect(tray().sessionId).toBe(SESSION);
+  });
+});

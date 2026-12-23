@@ -13,7 +13,7 @@ import { flushDiscardOutbox, withoutDiscarded } from '@/features/scan/session/di
 import { snapshotGate, watchDecisions } from '@/features/scan/session/rowDecisions';
 import { isSingleItemShot } from '@/features/scan/shotkind/shotKind';
 import { loadSessionSnapshot, mergeSnapshotIntoCards } from '@/features/scan/session/sessionApi';
-import { cardIds, holdScan, isFinished, isSessionGone, letGoOfScan } from '@/features/scan/session/finished';
+import { askScan, cardIds, holdScan, isFinished, isSessionGone, letGoOfScan } from '@/features/scan/session/finished';
 import { watchReopen } from '@/features/scan/session/reopened';
 import { shownLibraryId, useShownLibrary } from '@/features/scan/session/shownLibrary';
 import { loadSessionMemory, resolveReviewDefaults } from '@/features/scan/session/sessionContext';
@@ -561,7 +561,7 @@ export function useReview({
         const shown = shownLibraryId();
         return !signedOut() && (!shown || shown === toast.libraryId);
       };
-      await undoCommit(toast.sessionId, toast.undoKey, () => {
+      const restore = () => {
         if (signedOut()) return false; // nothing of this account is written any more
         const held = tray.getState().sessionId;
         restored = held === null || held === toast.sessionId;
@@ -573,24 +573,39 @@ export function useReview({
           tray.getState().comeBackLater(toast.sessionId);
         }
         return restored && itsLibraryIsShown();
-      }, itsLibraryIsShown);
-      if (signedOut()) return;
-      // The taken-back items leave the library list by themselves (#448).
-      await invalidateLibraryItems(queryClient, toast.libraryId);
-      void syncLibrary(toast.libraryId); // the taken-back items leave the offline "do I own this" copy too
-      setToast({ ...toast, message: restored ? 'Undone. What you scanned is back in Review.' : UNDO_COMES_BACK, canUndo: false });
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        // It was never undone, so there is nothing to come back.
-        if (toast.unsure && tray.getState().sessionId !== toast.sessionId) tray.getState().dropSession(toast.sessionId);
-        setToast({ ...toast, message: UNDO_REFUSED, canUndo: false });
-      } else {
-        // No answer, or a server that fell over: it may be undone. The scan is remembered, so it cannot be lost: it comes back
-        // after the current one, and is let go of without a word if the server still calls it added.
-        const unsure = !(error instanceof ApiError) || error.status >= 500;
-        if (unsure && !signedOut()) tray.getState().comeBackLater(toast.sessionId);
-        setToast({ ...toast, message: `${friendlyError(error)} The items are still in your library.`, canUndo: true, unsure: toast.unsure || unsure });
+      };
+      const sayUndone = async () => {
+        if (signedOut()) return;
+        // The taken-back items leave the library list by themselves (#448).
+        await invalidateLibraryItems(queryClient, toast.libraryId);
+        void syncLibrary(toast.libraryId); // the taken-back items leave the offline "do I own this" copy too
+        setToast({ ...toast, message: restored ? 'Undone. What you scanned is back in Review.' : UNDO_COMES_BACK, canUndo: false });
+      };
+      try {
+        await undoCommit(toast.sessionId, toast.undoKey, restore, itsLibraryIsShown);
+      } catch (error) {
+        // Refused because the items are not as they were: an earlier Undo with the same key can have changed them (#964). Only
+        // the scan says whether it did.
+        const changed = error instanceof ApiError && error.problem.code === 'scan.undo_items_changed';
+        const scan = changed ? await askScan(toast.sessionId) : undefined;
+        if (scan === 'open') {
+          if (restore()) await loadIntoCards(toast.sessionId, itsLibraryIsShown).catch(() => {});
+        } else {
+          if (error instanceof ApiError && error.status === 409 && scan !== 'unknown') {
+            // It was never undone, so there is nothing to come back.
+            if (toast.unsure && tray.getState().sessionId !== toast.sessionId) tray.getState().dropSession(toast.sessionId);
+            setToast({ ...toast, message: UNDO_REFUSED, canUndo: false });
+          } else {
+            // No answer, or a server that fell over: it may be undone. The scan is remembered, so it cannot be lost: it comes back
+            // after the current one, and is let go of without a word if the server still calls it added.
+            const unsure = scan === 'unknown' || !(error instanceof ApiError) || error.status >= 500;
+            if (unsure && !signedOut()) tray.getState().comeBackLater(toast.sessionId);
+            setToast({ ...toast, message: `${friendlyError(error)} The items are still in your library.`, canUndo: true, unsure: toast.unsure || unsure });
+          }
+          return;
+        }
       }
+      await sayUndone();
     } finally {
       undoing.current = false;
     }
