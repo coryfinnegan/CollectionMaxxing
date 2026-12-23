@@ -44,3 +44,44 @@ describe('ending a committed session', () => {
     expect(Object.keys(useCardsStore.getState().local)).toEqual(['local:snap-1:item-1']);
   });
 });
+
+describe('a closed scan', () => {
+  const state = () => useCardsStore.getState();
+
+  it('takes no row an answer names it for, even one never seen here', () => {
+    state().closeScan('closed', []);
+
+    state().merge([card({ id: 'new' })], { sessionId: 'closed' });
+    state().skip([card({ id: 'other', decision: 'rejected' }) as CandidateDto], { needCard: false, sessionId: 'closed' });
+
+    expect(state().byId).toEqual({});
+    expect(state().skipped).toEqual({});
+  });
+
+  it('takes none of its rows back from an answer that names no scan', () => {
+    state().merge([card({ id: 'gone' })]);
+    state().closeScan('closed', ['gone']);
+
+    state().merge([card({ id: 'gone', changeSeq: 2 })]);
+
+    expect(state().byId).toEqual({});
+  });
+
+  it('remembers only the rows it was given when it ends, so another scan’s rows come back', () => {
+    state().merge([card({ id: 'mine' }), card({ id: 'theirs' })]);
+    state().endSession('closed', ['mine']);
+
+    state().merge([card({ id: 'mine' }), card({ id: 'theirs' })]);
+
+    expect(Object.keys(state().byId)).toEqual(['theirs']);
+  });
+
+  it('takes answers again once reopened', () => {
+    state().closeScan('closed', ['a']);
+    state().reopen('closed');
+
+    state().merge([card({ id: 'a' })], { sessionId: 'closed' });
+
+    expect(Object.keys(state().byId)).toEqual(['a']);
+  });
+});

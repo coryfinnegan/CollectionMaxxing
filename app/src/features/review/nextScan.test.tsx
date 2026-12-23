@@ -8,6 +8,7 @@ import { useWindowDimensions } from 'react-native';
 import type { CandidateDto } from '@/api/generated/models';
 import * as items from '@/features/item/useItem';
 import { useCardsStore } from '@/features/scan/cards/cardsStore';
+import { mergeSnapshotIntoCards } from '@/features/scan/session/sessionApi';
 import { createPipelineStore, setPipelineStore } from '@/features/scan/pipeline/pipelineStore';
 import { createDiscardOutbox, setDiscardOutbox } from '@/features/scan/session/discards';
 import { createSessionCountersStore, setSessionCountersStore } from '@/features/scan/session/sessionCounters';
@@ -19,6 +20,7 @@ import { resetItems } from '@/mocks/items';
 import { scanMock } from '@/mocks/scan';
 import { reviewMock } from '@/mocks/scan-review';
 import { server } from '@/mocks/server';
+import { useLibraryStore } from '@/state/library';
 import { renderWithProviders } from '@/test/render';
 import * as provisionals from './provisionals';
 import { createProvisionalOutbox, setProvisionalOutbox } from './provisionals';
@@ -637,6 +639,29 @@ describe('a remembered scan and other libraries', () => {
     expect(trayOf(MOCK_LIBRARY_ID).sessionId).toBeNull();
   });
 
+  it('keeps its cards when the person switches to it while Add waits', async () => {
+    seed([row('Alien', 1)]);
+    trayOf(MOCK_LIBRARY_ID).setSessionId(SESSION);
+    trayOf(OTHER).setSessionId(NEXT);
+    useLibraryStore.getState().setActiveLibraryId(MOCK_LIBRARY_ID);
+    const theirs = row('Theirs', 9);
+    const commit = holdNext('post', COMMIT);
+    await open();
+    await press('Add 1 item');
+    await act(async () => {
+      useLibraryStore.getState().setActiveLibraryId(OTHER);
+      mergeSnapshotIntoCards([theirs], NEXT);
+    });
+
+    await commit.release();
+
+    await said('Added 1 item');
+    expect(Object.keys(useCardsStore.getState().byId)).toEqual([theirs.id]);
+    expect(trayOf(OTHER).sessionId).toBe(NEXT);
+    expect(trayOf(MOCK_LIBRARY_ID).sessionId).toBeNull();
+    useLibraryStore.getState().setActiveLibraryId(null);
+  });
+
   it('is undone into its own library’s tray when the person has switched library', async () => {
     seed([row('Alien', 1)]);
     trayOf(MOCK_LIBRARY_ID).setSessionId(SESSION);
@@ -654,5 +679,29 @@ describe('a remembered scan and other libraries', () => {
 
     expect(trayOf(OTHER).sessionId).toBeNull();
     expect(trayOf(MOCK_LIBRARY_ID).sessionId).toBe(SESSION);
+  });
+});
+
+describe('a scan that never left the tray', () => {
+  it('is not let go of when its load answers 404', async () => {
+    seed([row('Alien', 1)]);
+    server.use(http.get(SNAPSHOT, () => new HttpResponse(null, { status: 404 })));
+
+    await open();
+
+    await screen.findByText(/What you scanned is still saved\./);
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('is not let go of when the server says it is finished', async () => {
+    const alien = row('Alien', 1);
+    seed([alien]);
+    session().status = 'committed';
+
+    await open();
+
+    await screen.findByLabelText('Add 1 item');
+    expect(tray().sessionId).toBe(SESSION);
+    expect(Object.keys(useCardsStore.getState().byId)).toEqual([alien.id]);
   });
 });

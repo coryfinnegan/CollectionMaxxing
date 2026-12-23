@@ -155,6 +155,32 @@ describe('tray store', () => {
     expect(store.getState().sessionId).toBeNull();
   });
 
+  it('still knows after a restart which scan came back', () => {
+    const { storage, store } = make();
+    store.getState().setSessionId('current');
+    store.getState().comeBackLater('undone');
+    store.getState().closeSession();
+    expect(createTrayStore({ storage }).getState().returned).toBe('undone');
+  });
+
+  it('takes a waiting scan when it loads with a free tray', () => {
+    const storage = new MemoryKeyValueStore();
+    storage.set('scan-tray-v1', JSON.stringify({ lines: [], outbox: [], sessionId: null, comingBack: ['undone'] }));
+    const store = createTrayStore({ storage });
+    expect(store.getState().sessionId).toBe('undone');
+    expect(store.getState().returned).toBe('undone');
+  });
+
+  it('forgets a dropped scan that was still waiting', () => {
+    const { store } = make();
+    store.getState().setSessionId('current');
+    store.getState().comeBackLater('undone');
+    store.getState().dropSession('undone');
+    expect(store.getState().sessionId).toBe('current');
+    store.getState().closeSession();
+    expect(store.getState().sessionId).toBeNull();
+  });
+
   it('loads a tray saved before undone scans were remembered', () => {
     const storage = new MemoryKeyValueStore();
     storage.set('scan-tray-v1', JSON.stringify({ lines: [], outbox: [], sessionId: 'old' }));
