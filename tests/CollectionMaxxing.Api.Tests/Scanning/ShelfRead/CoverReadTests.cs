@@ -136,7 +136,7 @@ public class CoverReadTests(ApiFixture api) : ShelfReadTest(api)
     }
 
     [Fact]
-    public async Task A_phone_row_the_person_acted_on_stays_beside_the_servers_row()
+    public async Task A_phone_row_the_person_accepted_stands_alone_and_the_servers_row_is_put_away()
     {
         var (_, editor, sessionId) = await ArrangeAsync(null, Harbor, Meadow);
         using var _1 = editor;
@@ -147,9 +147,8 @@ public class CoverReadTests(ApiFixture api) : ShelfReadTest(api)
 
         var answered = await CandidatesOfAsync(await ReadShelfAsync(editor, sessionId, snap));
 
-        answered.Count.ShouldBe(1);
-        SourceOf(answered[0]).ShouldBe("picture_server_model");
-        (await RowsAsync(sessionId)).Single(r => r.Id == mine.Id).Decision.ShouldBe(CandidateDecision.Accepted);
+        answered.ShouldBeEmpty();
+        Cards(await RowsAsync(sessionId)).ShouldHaveSingleItem().Id.ShouldBe(mine.Id);
     }
 
     // "SNS-8C-USA" is Clay Fighter in the bundled serial table.
@@ -265,6 +264,100 @@ public class CoverReadTests(ApiFixture api) : ShelfReadTest(api)
 
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
         (await ProblemCodeAsync(response)).ShouldBe("scan.items_required");
+    }
+
+    private static List<ScanCandidate> Cards(List<ScanCandidate> rows) =>
+        [.. rows.Where(r => r.Decision != CandidateDecision.Rejected)];
+
+    [Theory]
+    [InlineData(Harbor, Harbor)]
+    [InlineData(Harbor, Meadow)]
+    public async Task A_row_the_person_rejected_does_not_take_the_others_with_it(string first, string second)
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null, Harbor, Meadow);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", PhoneRead(first), Read(title: second, kind: "game", format: "game_cartridge"));
+        var rows = await RowsAsync(sessionId);
+        var rejected = rows[0];
+        var other = rows[1];
+        // Two reads of one release in one place are a repeat; put it back so both are live, as two reads in two places would be.
+        if (other.Decision == CandidateDecision.Rejected)
+        {
+            (await DecideAsync(editor, sessionId, other.Id, new { decision = "undecided" })).StatusCode.ShouldBe(HttpStatusCode.OK);
+        }
+
+        (await DecideAsync(editor, sessionId, rejected.Id, new { decision = "rejected" })).StatusCode.ShouldBe(HttpStatusCode.OK);
+        Reader.Cover = _ => Cover(Harbor);
+
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        Cards(await RowsAsync(sessionId)).ShouldHaveSingleItem().Id.ShouldBe(other.Id);
+    }
+
+    [Fact]
+    public async Task The_later_of_two_rows_of_one_release_the_person_accepted_is_the_card()
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null, Harbor);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", PhoneRead(Harbor), PhoneRead(Harbor));
+        var later = (await RowsAsync(sessionId))[^1];
+        (await DecideAsync(editor, sessionId, later.Id, new { decision = "accepted" })).StatusCode.ShouldBe(HttpStatusCode.OK);
+        Reader.Cover = _ => Cover(Harbor);
+
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        Cards(await RowsAsync(sessionId)).ShouldHaveSingleItem().Id.ShouldBe(later.Id);
+    }
+
+    [Fact]
+    public async Task A_phone_misread_the_library_owns_gives_way_to_the_servers_release()
+    {
+        var (library, editor, sessionId) = await ArrangeAsync(null, Harbor);
+        using var _1 = editor;
+        await OwnAsync(library, Meadow, code: null);
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", PhoneRead(Meadow));
+        Reader.Cover = _ => Cover(Harbor);
+
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        var rows = await RowsAsync(sessionId);
+        Cards(rows).ShouldHaveSingleItem().Source.ShouldBe(CandidateSource.PictureServerModel);
+    }
+
+    [Fact]
+    public async Task A_phone_row_moved_to_another_cover_shot_before_the_read_leaves_no_second_card()
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null, Harbor, Meadow);
+        using var _1 = editor;
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", PhoneRead(Meadow));
+        var row = (await RowsAsync(sessionId)).Single();
+        var body = Body(Guid.NewGuid(), [PhoneRead(Harbor)]);
+        body["kind"] = "cover";
+        body["shotKind"] = "single_cover";
+        body["candidateId"] = row.Id;
+        (await editor.PostAsync(IdentifyUrl(sessionId), Json(body))).StatusCode.ShouldBe(HttpStatusCode.OK);
+        Reader.Cover = _ => Cover(Harbor);
+
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        Cards(await RowsAsync(sessionId)).ShouldHaveSingleItem().Id.ShouldBe(row.Id);
+    }
+
+    [Fact]
+    public async Task A_shelf_snap_with_a_bound_row_is_not_refused_as_a_cover()
+    {
+        var (_, editor, sessionId) = await ArrangeAsync(null, Harbor, Meadow);
+        using var _1 = editor;
+        await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", PhoneRead(Meadow));
+        var row = (await RowsAsync(sessionId)).Single();
+        var bound = Guid.NewGuid();
+        var body = Body(bound, [PhoneRead(Harbor)]);
+        body["kind"] = "cover";
+        body["shotKind"] = "shelf_segment";
+        body["candidateId"] = row.Id;
+        (await editor.PostAsync(IdentifyUrl(sessionId), Json(body))).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        (await ReadShelfAsync(editor, sessionId, bound)).StatusCode.ShouldBe(HttpStatusCode.OK);
     }
 
     [Fact]

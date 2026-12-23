@@ -4,6 +4,7 @@ using CollectionMaxxing.Application.Common;
 using CollectionMaxxing.Application.GameSerials;
 using CollectionMaxxing.Application.Items;
 using CollectionMaxxing.Application.Jobs;
+using CollectionMaxxing.Application.Scanning.ShelfReading;
 using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Domain.Catalog.Matching;
 using CollectionMaxxing.Domain.Common;
@@ -162,7 +163,7 @@ public static class IdentifyItems
                 await EnqueueResolveJobsAsync(session, candidates, userId, SafetyKey, options.ResolveBudget + SafetyMargin, cancellationToken);
             }
 
-            await ResolveAsync(session, fresh, userId, input.Kind is IdentifyKind.Shelf ? input.PrintKind : null, cancellationToken);
+            await ResolveAsync(session, fresh, userId, input.Kind is IdentifyKind.Shelf ? input.PrintKind : null, cancellationToken, CoverSettle.IsCover(input.ShotKind));
             return new CandidatesDto(await CandidateProjection.ToDtosAsync(db, candidates, cancellationToken));
         }
 
@@ -411,7 +412,8 @@ public static class IdentifyItems
             ResolutionVerdict.Matched, [new ResolutionOption(claim, null, 1.0)], null, [new TraceStep("feature_print", "hit", 0, 1.0)]);
 
         private async Task ResolveAsync(
-            ScanSession session, List<(ScanCandidate Candidate, CleanItem Item)> fresh, Guid userId, WorkKind? printKind, CancellationToken cancellationToken)
+            ScanSession session, List<(ScanCandidate Candidate, CleanItem Item)> fresh, Guid userId, WorkKind? printKind, CancellationToken cancellationToken,
+            bool cover = false)
         {
             // The phone's own feature-print hit is a claim: honoured only for a release this library may use.
             var claimed = fresh.Select(f => f.Item.LocalMatchReleaseId).OfType<Guid>().Distinct().ToList();
@@ -519,7 +521,8 @@ public static class IdentifyItems
 
             // And a spine the catalogue found nothing for, after every retry, has nothing to review (UnfoundSpines). It never wins a
             // place, so this runs after the place settle.
-            var unfound = UnfoundSpines.Of([.. fresh.Select((f, i) => new UnfoundRead(f.Item.Profile, freshAnswers[i].Verdict))]).ToHashSet();
+            // A cover snap is one item, however many reads it gave: none of them is an unfound spine.
+            var unfound = cover ? [] : UnfoundSpines.Of([.. fresh.Select((f, i) => new UnfoundRead(f.Item.Profile, freshAnswers[i].Verdict))]).ToHashSet();
 
             // The answers land under the session's lock: the session is reloaded inside it (another request may
             // have auto-added while the providers were being asked), and two auto-adds landing together both append
