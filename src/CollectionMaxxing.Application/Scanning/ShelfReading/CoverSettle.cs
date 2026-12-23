@@ -22,6 +22,9 @@ internal static class CoverSettle
     /// <summary>The trace step that says a person decided something about the row, where its state alone would not (a take-back, one copy again).</summary>
     internal const string PersonStep = "cover_person";
 
+    /// <summary>The trace step of a card that stands because the person rejected another: writing it sends the row to the app again.</summary>
+    private const string ReplacementStep = "cover_replaces";
+
     /// <summary>The cards, the phone rows this call skipped, and whether a card may still be added by itself.</summary>
     internal sealed record Outcome(List<ScanCandidate> Cards, List<ScanCandidate> NewlySkipped, bool MayAdd);
 
@@ -50,10 +53,7 @@ internal static class CoverSettle
             .Where(c => c.SessionId == sessionId && c.Id == candidateId && c.Source != CandidateSource.Barcode)
             .Select(c => new { c.SnapId, c.IdempotencyKey })
             .FirstOrDefaultAsync(cancellationToken);
-        var snapId = row?.IdempotencyKey is { Length: > 37 } key && key.StartsWith("snap:", StringComparison.Ordinal)
-            && Guid.TryParseExact(key.AsSpan(5, 32), "N", out var made)
-                ? made
-                : row?.SnapId;
+        var snapId = MadeIn(row?.IdempotencyKey, row?.SnapId);
         if (snapId is null)
         {
             return null;
@@ -109,8 +109,63 @@ internal static class CoverSettle
         }
     }
 
+    /// <summary>
+    /// Which of <paramref name="candidates"/> are on screen because the person rejected a card of the same cover (#940): a row of a cover the
+    /// server has read that nobody has decided on, beside a row the person rejected. Nothing extra is stored for it.
+    /// </summary>
+    internal static async Task<HashSet<Guid>> ReplacementsAsync(
+        IAppDbContext db, IReadOnlyList<ScanCandidate> candidates, CancellationToken cancellationToken)
+    {
+        var open = candidates
+            .Where(c => IsCover(c.ShotKind) && c.Source != CandidateSource.Barcode && c.Decision != CandidateDecision.Rejected)
+            .Select(c => (Row: c, Shot: MadeIn(c.IdempotencyKey, c.SnapId)))
+            .Where(c => c.Shot is { } shot && HandOf(c.Row, shot) == CoverHand.Untouched)
+            .ToList();
+        if (open.Count == 0)
+        {
+            return [];
+        }
+
+        var shots = open.Select(c => c.Shot!.Value).Distinct().ToList();
+        var read = await db.ScanSnaps.AsNoTracking()
+            .Where(s => shots.Contains(s.Id) && s.ServerReadAt != null)
+            .Select(s => new { s.Id, s.SessionId })
+            .ToListAsync(cancellationToken);
+        var sessions = read.Select(s => s.SessionId).Distinct().ToList();
+        var rejected = sessions.Count == 0
+            ? []
+            : await db.ScanCandidates.AsNoTracking()
+                .Where(c => sessions.Contains(c.SessionId) && c.Source != CandidateSource.Barcode && c.Decision == CandidateDecision.Rejected)
+                .ToListAsync(cancellationToken);
+        var replaced = read.Select(s => s.Id)
+            .Where(shot => rejected.Any(r => (r.SnapId == shot || MadeIn(r.IdempotencyKey, r.SnapId) == shot) && HandOf(r, shot) == CoverHand.Rejected))
+            .ToHashSet();
+        return [.. open.Where(c => replaced.Contains(c.Shot!.Value)).Select(c => c.Row.Id)];
+    }
+
+    /// <summary>The snap a row was made in, which its idempotency key names; else the snap it is on.</summary>
+    private static Guid? MadeIn(string? idempotencyKey, Guid? snapId) =>
+        idempotencyKey is { Length: > 37 } key && key.StartsWith("snap:", StringComparison.Ordinal)
+            && Guid.TryParseExact(key.AsSpan(5, 32), "N", out var made)
+                ? made
+                : snapId;
+
+    /// <summary>
+    /// A card beside a rejected one is one the person may not have looked at: it is not left accepted, and the first time it is marked, so
+    /// that a row the rejection did not otherwise change still reaches the app with its flag.
+    /// </summary>
+    private static void MarkReplacement(ScanCandidate row)
+    {
+        LeaveUnticked(row);
+        var trace = CandidateJson.ReadTrace(row.TraceJson);
+        if (row.Decision != CandidateDecision.Rejected && trace.Steps.All(step => step.Provider != ReplacementStep))
+        {
+            row.TraceJson = CandidateJson.Serialize(trace with { Steps = [.. trace.Steps, new TraceStep(ReplacementStep, "shown", 0)] });
+        }
+    }
+
     /// <summary>A default accept becomes undecided, and is marked so: an undecided match would otherwise read as one the person took back.</summary>
-    private static void LeaveUnticked(ScanCandidate row)
+    internal static void LeaveUnticked(ScanCandidate row)
     {
         var trace = CandidateJson.ReadTrace(row.TraceJson);
         if (row.Decision == CandidateDecision.Accepted && trace.AutoDecision == CandidateDecision.Accepted)
@@ -154,6 +209,17 @@ internal static class CoverSettle
                 if (!read[i].Server)
                 {
                     skipped.Add(row);
+                }
+            }
+        }
+
+        if (read.Any(row => row.Hand == CoverHand.Rejected))
+        {
+            for (var i = 0; i < rows.Count; i++)
+            {
+                if (verdict.Shown[i] && read[i].Hand == CoverHand.Untouched)
+                {
+                    MarkReplacement(rows[i]);
                 }
             }
         }

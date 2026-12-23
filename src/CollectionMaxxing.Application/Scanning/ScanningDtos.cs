@@ -30,6 +30,8 @@ public sealed record BoxDto(double X, double Y, double W, double H);
 /// recently added sold copy; each is null when there is none. A release on the wishlist (and not owned) is not added by the scan on its own:
 /// its card says "On your wishlist" and offers Got it.
 /// <c>SkipReason</c> is why the server skipped this row on its own (#709): null when a person skipped it, or when it is not skipped.
+/// <c>ReplacesRejected</c> (#940): the row is on screen because the person rejected another card of the same cover photo, and they have
+/// not decided on this one, so Review starts it unticked. False on shelves and barcodes.
 /// </summary>
 public sealed record CandidateDto(
     Guid Id,
@@ -67,7 +69,8 @@ public sealed record CandidateDto(
     CoverPickDto? CoverPick = null,
     Guid? WishlistItemId = null,
     Guid? SoldItemId = null,
-    SkipReason? SkipReason = null);
+    SkipReason? SkipReason = null,
+    bool ReplacesRejected = false);
 
 /// <summary>
 /// The cover verification's preselected alternative (#438 stage 2): the release Review shows checked, and why.

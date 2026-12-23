@@ -153,6 +153,11 @@ public static class ScoreCandidateArtwork
                 }
 
                 await resolver.ApplyAsync(session.LibraryId, candidate, resolution, cancellationToken);
+                if ((await CoverSettle.ReplacementsAsync(db, [candidate], cancellationToken)).Count > 0)
+                {
+                    CoverSettle.LeaveUnticked(candidate); // the person has not looked at it: the artwork does not accept it for them
+                }
+
                 candidate.ArtDistance = reported.TryGetValue(Guid.Parse(ranked[0].Release.Key), out var leader) ? leader : null;
 
                 // The update moves the candidate's change counter (a database trigger), so ?since= and a reconnect both see it.
