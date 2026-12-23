@@ -20,6 +20,9 @@ public enum ShelfReadStatus
     TimedOut,
     Unavailable,
     Off,
+
+    /// <summary>The reader is stuck (<see cref="ShelfReaderState"/>), so it was not asked.</summary>
+    Busy,
 }
 
 /// <summary>Where the reader says one item sits in the photo: x, y, width and height, each 0 to 1, origin top left. A hint, approximate on a dense shelf.</summary>

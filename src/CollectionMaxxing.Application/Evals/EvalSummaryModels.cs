@@ -114,12 +114,25 @@ public sealed record EvalRegroundedFrom(string RunId, DateTimeOffset ReadAt);
 /// The golden photos the server's own reader did not read in this run (its read timed out, failed or was unavailable): they are left out of both server rows
 /// (<see cref="ServerEngines"/>), which are partial for that reason, and the regression check and the gate do not judge the server rows on them. A read that ended
 /// with no items is a real answer, not listed here. Ids and counts only, so the result file can be committed. <c>ByRow</c> is how many photos each server row lacks.
+/// <c>Failed</c> counts every one that did not time out, those never asked included.
 /// </summary>
 public sealed record ServerNotRead(IReadOnlyList<string> PhotoIds, int TimedOut, int Failed, IReadOnlyDictionary<string, int> ByRow)
 {
+    /// <summary>
+    /// How many of <c>Failed</c> were never asked about because the reader was stuck (a busy graphics card). For the report, which is written with the
+    /// summary; not part of the result file or the API.
+    /// </summary>
+    [JsonIgnore]
+    public int NotAsked { get; init; }
+
     /// <summary>The reason in words, for the report and the log: "14 photos not read: the reader timed out on 12 and failed on 2".</summary>
     public string Describe() => PhotoIds.Count + (PhotoIds.Count == 1 ? " photo" : " photos") + " not read: the reader "
-        + string.Join(" and ", new[] { TimedOut > 0 ? "timed out on " + TimedOut : null, Failed > 0 ? "failed on " + Failed : null }.OfType<string>());
+        + string.Join(" and ", new[]
+        {
+            TimedOut > 0 ? "timed out on " + TimedOut : null,
+            Failed > NotAsked ? "failed on " + (Failed - NotAsked) : null,
+            NotAsked > 0 ? "was not asked about " + NotAsked + " (the PC's graphics card is busy)" : null,
+        }.OfType<string>());
 }
 
 /// <summary>Why a server read counts as "not read" (<see cref="GroundedPhoto.NotRead"/>).</summary>
@@ -128,11 +141,15 @@ public static class ServerNotReadReasons
     public const string TimedOut = "timed_out";
     public const string Failed = "failed";
 
+    /// <summary>The reader was stuck, so the photo was not asked about.</summary>
+    public const string Busy = "busy";
+
     /// <summary>The reason a reading ended as it did, or null when the reading is an answer (<c>Ok</c>, or <c>CutShort</c> with the items it had).</summary>
     public static string? Of(ShelfReadStatus status) => status switch
     {
         ShelfReadStatus.Ok or ShelfReadStatus.CutShort => null,
         ShelfReadStatus.TimedOut => TimedOut,
+        ShelfReadStatus.Busy => Busy,
         _ => Failed,
     };
 }

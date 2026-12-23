@@ -58,6 +58,12 @@ public sealed partial class LlamaServerShelfReader
     {
         var clock = Stopwatch.StartNew();
         var none = new ShelfBox?[items.Count];
+        if (state?.IsStuck == true)
+        {
+            return none; // boxes are a nicety: they are never the trial
+        }
+
+
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(caller);
         budget.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, settings.BoxesTimeoutSeconds)));
         var outcome = "unavailable";

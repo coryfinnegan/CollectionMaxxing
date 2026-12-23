@@ -40,13 +40,19 @@ public sealed class EvalRegrounder(
     ILogger<EvalRegrounder> logger,
     IServerReadings? serverReadings = null)
 {
-    /// <summary>How long to wait between two tries at the photos the server's reader did not read: a busy graphics card is usually a game, which takes a while.</summary>
+    /// <summary>
+    /// How long to wait before the first try at the photos the server's reader did not read (a busy graphics card is usually a game or a render, which takes
+    /// a while). Each later pause is twice the one before, up to <see cref="UnreadMaxPause"/>.
+    /// </summary>
     public static readonly TimeSpan UnreadRetryPause = TimeSpan.FromMinutes(10);
+
+    /// <summary>The longest pause between two tries.</summary>
+    public static readonly TimeSpan UnreadMaxPause = TimeSpan.FromHours(1);
 
     /// <summary>
     /// How many times the unread photos are tried again before the worker stops until the next start or run, so a reader that is down for hours does not spin.
     /// </summary>
-    public const int UnreadMaxTries = 6;
+    public const int UnreadMaxTries = 8;
 
     private static readonly DomainError NothingGrounded = new(ErrorKind.Conflict, "evals.nothing_grounded", "None of the kept phone readings could be grounded.");
 
@@ -220,8 +226,11 @@ public sealed class EvalRegrounder(
             return;
         }
 
-        progress.Unread = new UnreadServerPhotos(tries, clock.GetUtcNow() + UnreadRetryPause);
+        progress.Unread = new UnreadServerPhotos(tries, clock.GetUtcNow() + PauseAfter(tries));
     }
+
+    private static TimeSpan PauseAfter(int tries) =>
+        TimeSpan.FromTicks(Math.Min(UnreadRetryPause.Ticks * (1L << Math.Min(tries, 16)), UnreadMaxPause.Ticks));
 
     /// <summary>
     /// The server's reader did not read some golden photos of the latest result (a busy graphics card made its reads time out): once the pause is over and no phone run
@@ -270,7 +279,7 @@ public sealed class EvalRegrounder(
             var improved = stillUnread < owed.PhotoIds.Count;
             if (stillUnread > 0 && !(improved && tries >= UnreadMaxTries))
             {
-                progress.Unread = tries >= UnreadMaxTries ? null : new UnreadServerPhotos(tries, clock.GetUtcNow() + UnreadRetryPause);
+                progress.Unread = tries >= UnreadMaxTries ? null : new UnreadServerPhotos(tries, clock.GetUtcNow() + PauseAfter(tries));
                 if (progress.Unread is null)
                 {
                     logger.LogWarning("Eval re-ground: the server's reader still has {Count} photos unread after {Tries} tries; no more until the next start or run.", stillUnread, tries);

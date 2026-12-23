@@ -38,6 +38,8 @@ public static class ShelfReaderServiceCollectionExtensions
         warmClient.RemoveAllResilienceHandlers();
 #pragma warning restore EXTEXP0001
         services.TryAddSingleton(TimeProvider.System);
+        services.AddOptions<ShelfReaderStuckOptions>().BindConfiguration(ShelfReaderOptions.SectionName);
+        services.AddSingleton<ShelfReaderState>();
         services.AddSingleton<IShelfReaderWarmer, ShelfReaderWarmer>();
         services.AddSingleton<IShelfStillMaker, ShelfStillMaker>();
         services.AddSingleton<IShelfReaderSetup, ConfiguredShelfReader>();
