@@ -3,12 +3,14 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using CollectionMaxxing.Api.Tests.Support;
 using CollectionMaxxing.Application.Catalog.Providers;
+using CollectionMaxxing.Application.Scanning;
 using CollectionMaxxing.Application.ShelfReading;
 using CollectionMaxxing.Domain.Catalog;
 using CollectionMaxxing.Domain.Libraries;
 using CollectionMaxxing.Domain.Scanning;
 using CollectionMaxxing.TestSupport;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace CollectionMaxxing.Api.Tests.Scanning.ShelfRead;
 
@@ -48,11 +50,11 @@ public class CoverDecisionTests(ApiFixture api) : LateShelfRowTestBase(api)
     }
 
     private async Task<Scan> ReadCoverAsync(
-        string serverTitle, Dictionary<string, object?>[] phoneReads, bool autoAdd = false, Func<TestLibrary, Task>? before = null, Func<Guid, Task>? beforeRead = null)
+        string serverTitle, Dictionary<string, object?>[] phoneReads, bool autoAdd = false, Func<TestLibrary, Task>? before = null, Func<Guid, Task>? beforeRead = null, bool holdCoded = false)
     {
         Catalog.Answer(Harbor, HarborFilm);
         Catalog.Answer(Lantern, LanternFilm);
-        Catalog.Answer(Coded, CodedGame);
+        Catalog.Answer(Coded, CodedGame, held: holdCoded);
         var library = await CreateLibraryAsync();
         if (before is not null)
         {
@@ -390,24 +392,153 @@ public class CoverDecisionTests(ApiFixture api) : LateShelfRowTestBase(api)
     }
 
     [Fact]
-    public async Task A_decision_on_a_shelf_row_touches_no_other_row()
+    public async Task Accepting_one_of_three_shelf_cards_leaves_the_other_two()
     {
+        const string Meadow = "Copper Meadow Song";
         Catalog.Answer(Harbor, HarborFilm);
         Catalog.Answer(Lantern, LanternFilm);
+        Catalog.Answer(Meadow, Film(Meadow, "f-meadow"));
         var (editor, sessionId) = await ArrangeAsync();
         using var _ = editor;
-        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", FilmRead(Lantern));
-        Reader.Answer = _ => Found((Harbor, ShelfItemKind.Film));
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "shelf_segment", FilmRead(Harbor));
+        Reader.Answer = _ => Found((Harbor, ShelfItemKind.Film), (Lantern, ShelfItemKind.Film), (Meadow, ShelfItemKind.Film));
         (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(HttpStatusCode.OK);
-        var before = await RowsAsync(sessionId);
-        var server = Server(before);
+        var before = Cards(await RowsAsync(sessionId));
+        before.Count.ShouldBe(3);
 
-        (await DecideAsync(editor, sessionId, server.Id, new { decision = "rejected" })).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await DecideAsync(editor, sessionId, before[1].Id, new { decision = "accepted" })).StatusCode.ShouldBe(HttpStatusCode.OK);
 
-        var after = await RowsAsync(sessionId);
-        var other = after.Single(r => r.Id != server.Id);
-        other.ChangeSeq.ShouldBe(before.Single(r => r.Id == other.Id).ChangeSeq);
-        StepsOf(after.Single(r => r.Id == server.Id)).ShouldAllBe(s => !s.Provider.StartsWith("cover_"));
+        Cards(await RowsAsync(sessionId)).Select(r => r.Id).ShouldBe(before.Select(r => r.Id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_change_that_waited_for_a_commit_is_refused(bool search)
+    {
+        using var scan = await ReadCoverAsync(Harbor, [FilmRead(Lantern)]);
+        var server = Server(await RowsAsync(scan.SessionId));
+        await AcceptAsync(scan, server.Id); // a commit that adds nothing leaves the session open
+        Task<HttpResponseMessage> waiting;
+        using (var scope = Factory.Services.CreateScope())
+        {
+            await using var held = await scope.ServiceProvider.GetRequiredService<ISessionLock>().AcquireAsync(scan.SessionId, CancellationToken.None);
+            waiting = search
+                ? scan.Editor.PostAsync($"{CandidateUrl(scan.SessionId, server.Id)}:search", Json(new { text = Lantern }))
+                : DecideAsync(scan.Editor, scan.SessionId, server.Id, new { decision = "rejected" });
+            await WaitForALockWaiterAsync();
+            (await CommitAsync(scan.Editor, scan.SessionId)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        }
+
+        var response = await waiting;
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        (await RowsAsync(scan.SessionId)).Single(r => r.Id == server.Id).Decision.ShouldBe(CandidateDecision.Accepted);
+    }
+
+    /// <summary>A cover whose coded phone row is still being looked up, so the server's title is the card.</summary>
+    private async Task<Scan> ReadCoverWithACodedRowPendingAsync()
+    {
+        var scan = await ReadCoverAsync(Harbor, [CodedRead()], beforeRead: null, holdCoded: true);
+        Phone(await RowsAsync(scan.SessionId)).Resolution.ShouldBe(CandidateResolution.Pending);
+        return scan;
+    }
+
+    [Theory]
+    [InlineData("accepted")]
+    [InlineData("rejected")]
+    public async Task A_coded_row_answering_late_does_not_replace_a_card_the_person_took_a_decision_back_on(string decision)
+    {
+        using var scan = await ReadCoverWithACodedRowPendingAsync();
+        var server = Server(await RowsAsync(scan.SessionId));
+        await DecideOkAsync(scan, server.Id, new { decision });
+        await PutBackAsync(scan, server.Id);
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        Cards(await RowsAsync(scan.SessionId)).ShouldHaveSingleItem().Id.ShouldBe(server.Id);
+    }
+
+    [Fact]
+    public async Task A_coded_row_answering_late_does_not_replace_a_row_with_a_barcode_bound_to_it()
+    {
+        var code = ScanData.Upc(9861);
+        await CatalogAsync("Copper Meadow Song", code);
+        using var scan = await ReadCoverWithACodedRowPendingAsync();
+        var server = Server(await RowsAsync(scan.SessionId));
+        var request = new HttpRequestMessage(HttpMethod.Post, $"{SessionUrl(scan.SessionId)}/barcodes")
+        {
+            Content = Json(new { codes = new[] { new { value = code, symbology = "ean-13" } }, candidateId = server.Id }),
+        };
+        request.Headers.Add("Idempotency-Key", Guid.NewGuid().ToString());
+        (await scan.Editor.SendAsync(request)).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        Cards(await RowsAsync(scan.SessionId)).ShouldHaveSingleItem().Id.ShouldBe(server.Id);
+    }
+
+    [Fact]
+    public async Task A_coded_row_answering_late_does_not_replace_an_automatic_add_the_person_took_back()
+    {
+        Catalog.Answer(Lantern, LanternFilm);
+        Catalog.Answer(Harbor, HarborFilm);
+        Catalog.Answer(Coded, CodedGame, held: true);
+        var library = await CreateLibraryAsync();
+        using var editor = As(library, LibraryRole.Editor);
+        var sessionId = await StartSessionAsync(editor, library.Id, new { autoCommitTiers = new[] { "T0", "T1" } });
+        var snap = await IdentifyShelfSnapAsync(editor, sessionId, "single_cover", FilmRead(Lantern), CodedRead());
+        Reader.Cover = _ => new([new ShelfReadItem(Harbor, string.Empty, ShelfItemKind.Film)], ShelfReadStatus.Ok);
+        (await ReadShelfAsync(editor, sessionId, snap)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        var scan = new Scan(library, editor, sessionId, snap);
+        var added = PhoneRowReadAs(await RowsAsync(sessionId), Lantern);
+        added.CreatedItemId.ShouldNotBeNull("added by itself");
+        (await UndoAsync(scan, "auto-commit", new { candidateId = added.Id })).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        Cards(await RowsAsync(sessionId)).ShouldHaveSingleItem().Id.ShouldBe(added.Id);
+    }
+
+    [Fact]
+    public async Task A_coded_row_answering_late_does_not_replace_an_add_the_person_took_back()
+    {
+        Catalog.Answer(Coded, CodedGame, held: true);
+        using var scan = await ReadCoverAsync(Lantern, [FilmRead(Lantern), CodedRead()], holdCoded: true);
+        var lantern = PhoneRowReadAs(await RowsAsync(scan.SessionId), Lantern);
+        lantern.Decision.ShouldBe(CandidateDecision.Accepted, "the server's own default");
+        (await CommitAsync(scan.Editor, scan.SessionId)).StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await UndoAsync(scan, "commit")).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        Catalog.Release();
+        await RunJobsAsync();
+
+        Cards(await RowsAsync(scan.SessionId)).ShouldHaveSingleItem().Id.ShouldBe(lantern.Id);
+    }
+
+    private static ScanCandidate PhoneRowReadAs(List<ScanCandidate> rows, string readAs) =>
+        rows.Single(r => r.Source != CandidateSource.PictureServerModel && r.VisibleText == readAs);
+
+    private async Task WaitForALockWaiterAsync()
+    {
+        await using var context = Db.CreateContext();
+        for (var i = 0; i < 400; i++)
+        {
+            var waiting = await context.Database
+                .SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+                .SingleAsync();
+            if (waiting > 0)
+            {
+                return;
+            }
+
+            await Task.Delay(25);
+        }
+
+        Assert.Fail("nothing waited for the session's lock");
     }
 
     /// <summary>Marks a row as the close call the phone is asked to compare the artwork of.</summary>

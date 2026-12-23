@@ -65,12 +65,16 @@ public static class DecideCandidate
             await using var held = shot is null ? null : await sessionLock.AcquireAsync(session.Id, cancellationToken);
             var candidate = await db.ScanCandidates.FirstOrDefaultAsync(
                 c => c.SessionId == session.Id && c.Id == command.CandidateId, cancellationToken);
+            // The session may have been closed while this request waited for the lock.
+            var status = shot is null
+                ? session.Status
+                : await db.ScanSessions.AsNoTracking().Where(s => s.Id == session.Id).Select(s => s.Status).SingleAsync(cancellationToken);
             if (candidate is null)
             {
                 return ScanningErrors.CandidateNotFound;
             }
 
-            if (session.Status != ScanSessionStatus.Open)
+            if (status != ScanSessionStatus.Open)
             {
                 return ScanningErrors.SessionClosed;
             }

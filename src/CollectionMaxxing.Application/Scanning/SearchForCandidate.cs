@@ -763,6 +763,12 @@ public static class SearchForCandidate
             if (shot is not null)
             {
                 await db.ScanCandidates.Entry(candidate).ReloadAsync(cancellationToken); // what another request did meanwhile
+                var status = await db.ScanSessions.AsNoTracking().Where(s => s.Id == session.Id).Select(s => s.Status).SingleAsync(cancellationToken);
+                if (status != ScanSessionStatus.Open)
+                {
+                    return ScanningErrors.SessionClosed;
+                }
+
                 if (candidate.AutoCommittedItemIds is { Length: > 0 })
                 {
                     return ScanningErrors.AutoCommitted;

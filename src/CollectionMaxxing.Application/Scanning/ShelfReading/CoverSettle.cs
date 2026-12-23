@@ -102,7 +102,7 @@ internal static class CoverSettle
     {
         var rows = await RowsAsync(db, snap, cancellationToken);
         var hidden = rows.Where(IsHidden).ToList();
-        var verdict = Apply(db, snap, rows, await ShelfSnapSettle.PickedAsync(db, rows, cancellationToken));
+        var verdict = Apply(db, snap, rows);
         foreach (var row in verdict.Cards.Where(hidden.Contains))
         {
             LeaveUnticked(row);
@@ -130,9 +130,9 @@ internal static class CoverSettle
     }
 
     /// <summary>Picks the cards among <paramref name="rows"/> (<see cref="RowsAsync"/>) and writes that onto them.</summary>
-    internal static Outcome Apply(IAppDbContext db, ScanSnap snap, List<ScanCandidate> rows, IReadOnlySet<Guid> picked)
+    internal static Outcome Apply(IAppDbContext db, ScanSnap snap, List<ScanCandidate> rows)
     {
-        var read = rows.Select(row => Read(row, snap.Id, picked)).ToList();
+        var read = rows.Select(row => Read(row, snap.Id)).ToList();
         var verdict = CoverCard.Pick(read);
         var cards = new List<ScanCandidate>();
         var skipped = new List<ScanCandidate>();
@@ -162,7 +162,7 @@ internal static class CoverSettle
         return new Outcome(cards, skipped, verdict.MayAdd);
     }
 
-    private static CoverRow Read(ScanCandidate row, Guid snapId, IReadOnlySet<Guid> picked)
+    private static CoverRow Read(ScanCandidate row, Guid snapId)
     {
         var server = row.Source == CandidateSource.PictureServerModel;
         var (facts, profile) = StoredRead.From(row);
@@ -173,25 +173,25 @@ internal static class CoverSettle
             CandidateResolution.Error => CoverLookup.GaveUp,
             _ => best is null ? CoverLookup.Nothing : CoverLookup.Named,
         };
-        var hand = HandOf(row, snapId, picked);
+        var hand = HandOf(row, snapId);
         return new CoverRow(
             server,
             lookup,
             best is null ? null : PcShelfUpgrade.ReleaseKey.Of(best.Title, best.Year),
+            Ambiguous: row.Resolution == CandidateResolution.Ambiguous,
             Coded: !server && facts.ProductCode is not null,
             Hand: hand,
             Aside: hand == CoverHand.Untouched && !IsHidden(row) && ShelfSnapSettle.SkippedByTheReading(row),
             Unconfirmed: StoredRead.IsUnconfirmed(row.InferredJson),
             Unfound: !server && lookup == CoverLookup.Nothing && profile == ScoringProfileKind.ShelfSpine,
-            Titled: !server || facts.SearchText is not null,
-            Ambiguous: row.Resolution == CandidateResolution.Ambiguous);
+            Titled: !server || facts.SearchText is not null);
     }
 
     /// <summary>
     /// What a person did with a row. A rejection with no server default beside it is theirs; so is every mark a person leaves by keeping a row:
     /// accepting it, picking another release, searching, editing, copies, adding it, putting a skipped row back, or moving it to another shot.
     /// </summary>
-    private static CoverHand HandOf(ScanCandidate row, Guid snapId, IReadOnlySet<Guid> picked)
+    private static CoverHand HandOf(ScanCandidate row, Guid snapId)
     {
         var trace = CandidateJson.ReadTrace(row.TraceJson);
         if (row.Decision == CandidateDecision.Rejected && trace.AutoDecision != CandidateDecision.Rejected)
@@ -201,7 +201,7 @@ internal static class CoverSettle
 
         var first = CandidateJson.ReadAlternatives(row.AlternativesJson) is { Count: > 0 } alternatives ? alternatives[0].ReleaseId : (Guid?)null;
         var kept = row.SnapId != snapId
-            || picked.Contains(row.Id)
+            || row.RawCode is not null // a barcode the person bound to it: a picture row has a code no other way
             || row.UserEdited
             || row.Copies != 1
             || row.CreatedItemId is not null

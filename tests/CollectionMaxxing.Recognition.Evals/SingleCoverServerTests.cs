@@ -150,6 +150,16 @@ public sealed class SingleCoverServerTests : IDisposable
         row.Items.ShouldBe([sure]);
     }
 
+    [Fact]
+    public void An_unsure_phone_item_does_not_take_the_card_from_the_servers_sure_match_of_the_same_release()
+    {
+        var unsure = Book("Quill Harbor Tides") with { Verdict = "ambiguous", ResolvedBy = "vision_text" };
+
+        var row = ServerRow(Phone(unsure), Server(Book("Quill Harbor Tides")));
+
+        row.Items.Select(i => (i.Verdict, i.Unconfirmed)).ShouldBe([("matched", true)], "the server's item, as the app keeps it");
+    }
+
     [Theory]
     [InlineData("single_cover")]
     [InlineData("loose_item")]

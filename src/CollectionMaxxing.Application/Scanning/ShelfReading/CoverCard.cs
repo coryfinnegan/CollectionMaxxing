@@ -29,22 +29,22 @@ public enum CoverHand
 
 /// <summary>
 /// One picture row of a cover snap as <see cref="CoverCard.Pick"/> sees it. <paramref name="Release"/> is the release it shows first.
+/// <paramref name="Ambiguous"/>: the lookup named several releases it could not choose between; it has no default, so no caller leaves it out.
 /// <paramref name="Coded"/>: a printed product code or serial said which title it is. <paramref name="Aside"/>: the reading itself set it
 /// aside (a repeat, a lost place, a fragment), so without a server read it would not show. <paramref name="Unfound"/>: a read scored as a
-/// spine that found nothing. <paramref name="Titled"/>: it has a title the person could search from. <paramref name="Ambiguous"/>: the lookup
-/// named several releases it could not choose between.
+/// spine that found nothing. <paramref name="Titled"/>: it has a title the person could search from.
 /// </summary>
 public sealed record CoverRow(
     bool Server,
     CoverLookup Lookup,
     PcShelfUpgrade.ReleaseKey? Release,
+    bool Ambiguous,
     bool Coded = false,
     CoverHand Hand = CoverHand.Untouched,
     bool Aside = false,
     bool Unconfirmed = false,
     bool Unfound = false,
-    bool Titled = true,
-    bool Ambiguous = false);
+    bool Titled = true);
 
 /// <summary>
 /// The one rule for which row or rows of a cover snap show as cards once the server has read it. It looks only at the rows as they are, so it

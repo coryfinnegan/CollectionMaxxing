@@ -277,6 +277,7 @@ public static class EvalCombination
         server,
         item.Best is null ? CoverLookup.Nothing : CoverLookup.Named,
         PcShelfUpgrade.ReleaseKey.Of(item.Best?.Title, item.Best?.Year),
+        Ambiguous: item.Verdict == AmbiguousVerdict,
         Coded: !server && item.FromCode,
         Unconfirmed: item.Unconfirmed,
         Unfound: !server && item.Best is null && item.Read?.Profile == EnumText.ToText(ScoringProfileKind.ShelfSpine),
