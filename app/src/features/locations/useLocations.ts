@@ -2,14 +2,13 @@
 import { useQueryClient } from '@tanstack/react-query';
 import {
   getListLocationsQueryKey,
+  type listLocationsResponse,
   useCreateLocation,
   useDeleteLocation,
   useListLocations,
   useUpdateLocation,
 } from '@/api/generated/locations/locations';
 import type { LocationDto } from '@/api/generated/models';
-
-type Cached = { data: { items: LocationDto[]; nextCursor?: string | null }; status: number; headers: Headers };
 
 // Moved to the onboarding feature (it now reads GET /libraries, not GET /me); re-exported so existing imports keep working.
 export { useActiveLibraryId } from '@/features/onboarding/useLibraries';
@@ -30,16 +29,17 @@ export function useLocationMutations(libraryId: string) {
   // Change the cached list right away; roll back if the server says no; refetch to settle on the truth.
   const optimistic = (change: (items: LocationDto[]) => LocationDto[]) => async () => {
     await queryClient.cancelQueries({ queryKey: key });
-    const previous = queryClient.getQueryData<Cached>(key);
-    if (previous) {
-      queryClient.setQueryData<Cached>(key, {
+    const previous = queryClient.getQueryData(key);
+    // Only a successful list has items to change; the generated response type also covers the refusals.
+    if (previous?.status === 200) {
+      queryClient.setQueryData(key, {
         ...previous,
         data: { ...previous.data, items: change(previous.data.items) },
       });
     }
     return { previous };
   };
-  const rollback = (_error: unknown, _vars: unknown, context: { previous?: Cached } | undefined) => {
+  const rollback = (_error: unknown, _vars: unknown, context: { previous?: listLocationsResponse } | undefined) => {
     if (context?.previous) queryClient.setQueryData(key, context.previous);
   };
   const settle = () => queryClient.invalidateQueries({ queryKey: key });
