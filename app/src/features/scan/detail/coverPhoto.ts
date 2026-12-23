@@ -49,7 +49,7 @@ export async function uploadCover(args: { canEdit: boolean; sessionId: string | 
     if (crop.size > MAX_COVER_BYTES) return { ok: false, reason: 'failed', message: TOO_BIG };
     const response = await uploadCandidatePhoto(sessionId, candidateId, { file: crop });
     if (response.status !== 200) throw new ApiError(response.status, {});
-    useCardsStore.getState().merge([response.data], { announce: false });
+    useCardsStore.getState().merge([response.data], { announce: false, sessionId });
     useCoverStore.getState().mark(candidateId, cropUri);
     return { ok: true };
   } catch (e) {

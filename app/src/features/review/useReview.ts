@@ -33,10 +33,13 @@ import { addCount, addedLine, commitBody, committable, emptyDraft, isChecked, pi
 export const UNDO_MS = 10_000;
 
 /** `sessionId` and `undoKey` are what Undo needs: the session the commit closed, and the key that makes a retried Undo the same request. */
-export type Toast = { message: string; sessionId: string; undoKey: string; canUndo: boolean; warning?: string | null };
+export type Toast = { message: string; sessionId: string; /** The added scan's own tray: Undo can be tapped after a library switch. */ tray: StoreApi<TrayStore>; undoKey: string; canUndo: boolean; warning?: string | null };
 
 /** Undo was refused: it is too late (the commit is a couple of minutes old) or an item was changed since. The items stay as they are. */
 const UNDO_REFUSED = "Couldn't undo. These items were added a while ago or have changed since, so they stay in your library.";
+
+/** Undone, but another scan took the tray before the server answered: the undone one waits its turn. */
+const UNDO_COMES_BACK = "Taken out of your library. This scan comes back after the one you're on.";
 
 /** A new scan has started since the commit, so reopening the old one would lose the new one. The items stay. */
 const UNDO_NEW_SCAN = "Couldn't undo because you've started a new scan. The items stay in your library.";
@@ -50,12 +53,6 @@ const isCoverRow = (c: CandidateDto) => isSingleItemShot(c.shotKind ?? undefined
 const cardIds = () => {
   const { byId, skipped, holding } = useCardsStore.getState();
   return [byId, skipped, holding].flatMap((rows) => Object.keys(rows));
-};
-
-/** Takes away these rows only: another scan's cards are on the phone. */
-const forgetCards = (ids: readonly string[]) => {
-  const without = (rows: Record<string, CandidateDto>) => Object.fromEntries(Object.entries(rows).filter(([id]) => !ids.includes(id)));
-  useCardsStore.setState((s) => ({ byId: without(s.byId), skipped: without(s.skipped), holding: without(s.holding) }));
 };
 
 /** Waits for `work`, but no longer than the person should. */
@@ -162,6 +159,11 @@ export function useReview({
     }
     let alive = true;
     setLoading(true);
+    setLoadError(null);
+    const letGo = (id: string) => {
+      useCardsStore.getState().endSession(id);
+      store.getState().dropSession(id);
+    };
     // Queued keeps and queued discards go first (a kill or a dead zone left them waiting), then the fresh snapshot.
     flushProvisionalOutbox({ libraryId, onStale: () => alive && void loadIntoCards(sessionId).catch(() => {}) })
       .catch(() => {})
@@ -169,18 +171,24 @@ export function useReview({
       .then(() => loadIntoCards(sessionId))
       .then((session) => {
         if (!alive) return;
+        // A scan that came back and is finished on the server is let go of, without a word.
+        if (session.status !== 'open' && store.getState().returned === sessionId) return letGo(sessionId);
         setInStore(session.channel === 'in_store');
         setSkipped(session.skipped);
         if (!pristine.current) return;
         const defaults = resolveReviewDefaults(session, loadSessionMemory(libraryId));
         setDraft((d) => ({ ...d, addTo: defaults.addTo, status: defaults.status }));
       })
-      .catch((e) => alive && setLoadError(`${friendlyError(e)} What you scanned is still saved.`))
+      .catch((e) => {
+        if (!alive) return;
+        if (e instanceof ApiError && e.status === 404 && store.getState().returned === sessionId) return letGo(sessionId);
+        setLoadError(`${friendlyError(e)} What you scanned is still saved.`);
+      })
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
     };
-  }, [sessionId, libraryId]);
+  }, [sessionId, libraryId, store]);
 
   // A decision or a search on a cover's row can make the server choose that cover's card again (#941); it never does for a shelf.
   // The decision answers with one row, and the scanner that follows the events is not under Review on every path, so the rest is
@@ -205,7 +213,10 @@ export function useReview({
             if (!alive || store.getState().sessionId !== scan) return;
             const rows = apply(snapshot.candidates);
             if (!rows) return;
-            mergeSnapshotIntoCards(rows.filter((c) => !own.has(c.id)));
+            mergeSnapshotIntoCards(
+              rows.filter((c) => !own.has(c.id)),
+              sessionId,
+            );
             const skippedNow = useCardsStore.getState().skipped;
             setServerGone((gone) => new Set([...gone, ...shown.filter((id) => !own.has(id) && skippedNow[id])]));
             const fresh = new Set(rows.map((c) => c.id));
@@ -388,6 +399,7 @@ export function useReview({
     inFlight.current = true;
     setCommitting(true);
     setCommitError(null);
+    const rowsOfThisScan = cardIds(); // at the tap: after a wait the tray and the cards can be another scan's
     // Only what was listed at the tap is added: a row can arrive during the awaits below, and nobody has seen it.
     const listed = new Set([...list, ...rescued].map((c) => c.id));
     const counted = [...committable(list, draft), ...picked(list, draft), ...rescued]; // the rows the button's number is
@@ -437,7 +449,6 @@ export function useReview({
     const signature = `${chosen.map((c) => `${c.id}:${c.copies}`).join(',')}|${JSON.stringify(commitBody(settled, chosen.map((c) => c.id)))}`;
     if (attempt.current?.signature !== signature) attempt.current = { signature, key: newIdempotencyKey() };
     try {
-      const rowsOfThisScan = cardIds(); // while the tray still holds this scan, every row here is one of its own
       const result = await commitDraft(sessionId, fresh, settled, attempt.current.key);
       if (result.created === 0) {
         // Nothing went in, so the scan is still open: it stays. A new key, or the server would repeat this answer.
@@ -458,12 +469,12 @@ export function useReview({
       // start the next session.
       const held = store.getState().sessionId;
       if (held === null || held === sessionId) {
-        useCardsStore.getState().endSession();
+        useCardsStore.getState().endSession(sessionId);
         setSkipped([]); // its skipped rows can no longer be put back
         store.getState().closeSession();
         setDraft(emptyDraft());
       } else {
-        forgetCards(rowsOfThisScan); // the tray has moved on to another scan already
+        useCardsStore.getState().closeScan(sessionId, rowsOfThisScan); // the tray has moved on to another scan already
       }
       walkStore.getState().forget(sessionId); // the scan is added: its walk is over
       // Fewer items than the button's rows ask for: a row is missing, or only copies of one. The session says which.
@@ -478,6 +489,7 @@ export function useReview({
       setToast({
         message,
         sessionId,
+        tray: store,
         undoKey: newIdempotencyKey(),
         canUndo: true,
       });
@@ -492,9 +504,11 @@ export function useReview({
 
   const undo = async () => {
     if (!toast?.canUndo || undoing.current) return;
-    // Scans that were waiting on the phone may already have started a new session. Reopening this one would strand them.
-    const current = store.getState().sessionId;
-    if (current && current !== toast.sessionId) {
+    // Scans that were waiting on the phone may already have started a new session. Reopening this one would strand them. A scan
+    // that came back to the tray is not a new one: this one can wait behind it.
+    const tray = toast.tray;
+    const { sessionId: current, returned } = tray.getState();
+    if (current && current !== toast.sessionId && current !== returned) {
       setToast({ ...toast, message: UNDO_NEW_SCAN, canUndo: false });
       return;
     }
@@ -505,19 +519,21 @@ export function useReview({
       // The commit closed the tray's session: Review has the session and its results back now. That happens the moment the
       // server answers, before any wait, and never over a scan started meanwhile (#962).
       await undoCommit(toast.sessionId, toast.undoKey, () => {
-        const held = store.getState().sessionId;
+        const held = tray.getState().sessionId;
         restored = held === null || held === toast.sessionId;
         if (restored) {
-          store.getState().setSessionId(toast.sessionId);
+          useCardsStore.getState().reopen(toast.sessionId);
+          tray.getState().setSessionId(toast.sessionId);
           setDraft(emptyDraft());
+        } else {
+          tray.getState().comeBackLater(toast.sessionId);
         }
         return restored;
       });
       // The taken-back items leave the library list by themselves (#448).
       await invalidateLibraryItems(queryClient, libraryId);
       void syncLibrary(libraryId); // the taken-back items leave the offline "do I own this" copy too
-      // With another scan on the tray the old one is not back in Review, so nothing says it is.
-      setToast(restored ? { ...toast, message: 'Undone. What you scanned is back in Review.', canUndo: false } : null);
+      setToast({ ...toast, message: restored ? 'Undone. What you scanned is back in Review.' : UNDO_COMES_BACK, canUndo: false });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         setToast({ ...toast, message: UNDO_REFUSED, canUndo: false });

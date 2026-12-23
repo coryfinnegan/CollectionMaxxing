@@ -29,14 +29,14 @@ import { ApiError } from '@/lib/http';
 import { commitBody, committable, type Draft } from './plan';
 import { skippedCandidates } from './skipped';
 
-const keep = (candidate: CandidateDto) => useCardsStore.getState().merge([candidate], { announce: false });
+const keep = (sessionId: string, candidate: CandidateDto) => useCardsStore.getState().merge([candidate], { announce: false, sessionId });
 
 export async function patchCandidate(sessionId: string, candidateId: string, body: DecideCandidateRequest): Promise<CandidateDto> {
   const decided = deciding(sessionId);
   const answered = recordDecision(candidateId);
   const response = await decideCandidate(sessionId, candidateId, body).finally(answered);
   if (response.status !== 200) throw new ApiError(response.status, {});
-  keep(response.data);
+  keep(sessionId, response.data);
   await decided([response.data]);
   return response.data;
 }
@@ -51,7 +51,7 @@ export async function searchCandidate(
   const answered = recordDecision(candidateId);
   const response = await searchForCandidate(sessionId, candidateId, { text, contextWorkIds }).finally(answered);
   if (response.status !== 200) throw new ApiError(response.status, {});
-  keep(response.data);
+  keep(sessionId, response.data);
   await decided([response.data]);
   return response.data;
 }
@@ -113,7 +113,7 @@ export async function undoAutoCommit(
   );
   if (response.status !== 200) throw new ApiError(response.status, {});
   const undone = (response.data as unknown as UndoAutoCommitResultDto).candidate;
-  keep(undone);
+  keep(sessionId, undone);
   return undone;
 }
 
@@ -135,12 +135,12 @@ export async function submitBoundBarcode(
   if (response.status !== 200) throw new ApiError(response.status, {});
   const [upgraded] = response.data.candidates;
   if (!upgraded) throw new ApiError(response.status, {});
-  keep(upgraded);
+  keep(sessionId, upgraded);
   return upgraded;
 }
 
 /** What Review starts from: the session's own location, status and channel. */
-export type SessionReviewContext = Pick<ScanSessionDto, 'defaultLocationId' | 'defaultStatus' | 'channel'> & {
+export type SessionReviewContext = Pick<ScanSessionDto, 'status' | 'defaultLocationId' | 'defaultStatus' | 'channel'> & {
   /** The session's skipped rows (#709): not in the cards, but Review lists them so one can be put back. */
   skipped: CandidateDto[];
 };
@@ -148,8 +148,9 @@ export type SessionReviewContext = Pick<ScanSessionDto, 'defaultLocationId' | 'd
 /** Loads the whole session into the cards store (a resumed scan, or Review opened first) and returns its context. */
 export async function loadIntoCards(sessionId: string): Promise<SessionReviewContext> {
   const session = await loadSessionSnapshot(sessionId);
-  mergeSnapshotIntoCards(session.candidates);
+  mergeSnapshotIntoCards(session.candidates, sessionId);
   return {
+    status: session.status,
     defaultLocationId: session.defaultLocationId,
     defaultStatus: session.defaultStatus,
     channel: session.channel,

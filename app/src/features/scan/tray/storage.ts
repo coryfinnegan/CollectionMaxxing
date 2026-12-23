@@ -61,10 +61,10 @@ function adoptLegacy(backend: KeyValueStore, libraryId: string) {
 
 /** Sign-out, unpair and account deletion: forget every library's tray. */
 export function clearTrayData() {
-  override?.getState().clear();
+  override?.getState().wipe();
   const backend = (storage ??= openStorage());
   for (const id of new Set([...readLibraries(backend), ...stores.keys()])) {
-    stores.get(id)?.getState().clear();
+    stores.get(id)?.getState().wipe();
     backend.remove(trayKey(id));
   }
   backend.remove(LIBRARIES_KEY);

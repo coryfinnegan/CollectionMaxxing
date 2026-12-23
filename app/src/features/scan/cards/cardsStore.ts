@@ -47,6 +47,14 @@ type CardsState = {
   held: Record<string, readonly string[]>;
   /** The rows waiting behind `held`, by id. Like a skipped row they have no card: Review, commit and every action read `byId`. */
   holding: Record<string, CandidateDto>;
+  /**
+   * The scans closed on this phone (added), by session, with the rows each had here (#962). An answer asked for before the close can
+   * land after it: every row arrives through `merge` or `skip`, and neither takes one of a closed scan. Undo reopens the scan.
+   */
+  closed: Record<string, readonly string[]>;
+  /** Closes one scan and takes away only these rows: another scan's cards are on the phone. */
+  closeScan(sessionId: string, ids: readonly string[]): void;
+  reopen(sessionId: string): void;
   hold(snapId: string, localIds: readonly string[]): void;
   /** The wait is over: the snap's rows join the cards. Returns the ones that deserve a haptic now, as `merge` does. */
   release(snapId: string): { id: string; event: CardEvent }[];
@@ -56,9 +64,9 @@ type CardsState = {
    * Moves server-skipped rows out of the cards into `skipped`. A row with no card and not already skipped is ignored unless
    * `needCard` is false (an `identify` answer, which is where a snap's rows first arrive). An older copy never overwrites a newer one.
    */
-  skip(rows: readonly CandidateDto[], options?: { needCard?: boolean }): void;
+  skip(rows: readonly CandidateDto[], options?: { needCard?: boolean; sessionId?: string }): void;
   /** Merges candidates. Returns the ones that deserve a haptic now (first time they leave pending). */
-  merge(incoming: Partial<CandidateDto>[], options?: { announce?: boolean }): { id: string; event: CardEvent }[];
+  merge(incoming: Partial<CandidateDto>[], options?: { announce?: boolean; sessionId?: string }): { id: string; event: CardEvent }[];
   setDecision(id: string, candidate: CandidateDto): void;
   showLocal(card: CandidateDto): void;
   /** Takes away the local cards of one snap, or of one item of it. */
@@ -68,9 +76,16 @@ type CardsState = {
    * The session was committed and is closed: its candidates leave, so the next scan starts clean (a leftover row would show up
    * ticked in the next Review and fail its commit). The phone's own cards stay: they belong to pictures not sent yet.
    */
-  endSession(): void;
+  endSession(sessionId?: string): void;
   reset(): void;
 };
+
+/** The rows an answer may still put on the phone: none of a closed scan. */
+function stillOpen<T extends Partial<CandidateDto>>(closed: CardsState['closed'], rows: readonly T[], sessionId: string | undefined): T[] {
+  if (sessionId && closed[sessionId]) return [];
+  const gone = new Set(Object.values(closed).flat());
+  return rows.filter((row) => !gone.has(row.id!));
+}
 
 export const useCardsStore = create<CardsState>((set, get) => ({
   byId: {},
@@ -80,6 +95,17 @@ export const useCardsStore = create<CardsState>((set, get) => ({
   skipped: {},
   held: {},
   holding: {},
+  closed: {},
+  closeScan(sessionId, ids) {
+    const without = (rows: Record<string, CandidateDto>) => Object.fromEntries(Object.entries(rows).filter(([id]) => !ids.includes(id)));
+    const { byId, skipped, holding, closed } = get();
+    set({ byId: without(byId), skipped: without(skipped), holding: without(holding), closed: { ...closed, [sessionId]: ids } });
+  },
+  reopen(sessionId) {
+    if (!get().closed[sessionId]) return;
+    const { [sessionId]: _open, ...closed } = get().closed;
+    set({ closed });
+  },
   hold(snapId, localIds) {
     set({ held: { ...get().held, [snapId]: localIds } });
   },
@@ -97,13 +123,13 @@ export const useCardsStore = create<CardsState>((set, get) => ({
     const holding = Object.fromEntries(Object.entries(get().holding).filter(([, c]) => !ids.includes(c.localId ?? '')));
     set({ held, holding });
   },
-  skip(rows, { needCard = true } = {}) {
+  skip(rows, { needCard = true, sessionId } = {}) {
     const byId = { ...get().byId };
     const skipped = { ...get().skipped };
     const holding = { ...get().holding };
     let changed = false;
     const gone = new Set<string>(); // the phone's own cards of the rows the server skipped go with them
-    for (const row of rows) {
+    for (const row of stillOpen(get().closed, rows, sessionId)) {
       const known = byId[row.id] ?? holding[row.id] ?? skipped[row.id];
       if (!known && needCard) continue; // nothing of it is shown: it never was, or the person removed it
       const incomingOrder = changeOrder(row);
@@ -118,7 +144,7 @@ export const useCardsStore = create<CardsState>((set, get) => ({
     const local = Object.fromEntries(Object.entries(get().local).filter(([, card]) => !gone.has(card.localId ?? '')));
     set({ byId, skipped, holding, local });
   },
-  merge(incoming, { announce = true } = {}) {
+  merge(incoming, { announce = true, sessionId } = {}) {
     const byId = { ...get().byId };
     const skipped = { ...get().skipped };
     const order = { ...get().order };
@@ -126,7 +152,7 @@ export const useCardsStore = create<CardsState>((set, get) => ({
     const holding = { ...get().holding };
     const waits = new Set(Object.values(get().held).flat());
     const fresh: { id: string; event: CardEvent }[] = [];
-    const ascending = [...incoming].sort((a, b) => (changeOrder(a) ?? 0) - (changeOrder(b) ?? 0));
+    const ascending = stillOpen(get().closed, incoming, sessionId).sort((a, b) => (changeOrder(a) ?? 0) - (changeOrder(b) ?? 0));
     for (const part of ascending) {
       if (!part.id) continue;
       const current = byId[part.id];
@@ -177,8 +203,12 @@ export const useCardsStore = create<CardsState>((set, get) => ({
     const { [id]: _waiting, ...holding } = get().holding;
     set({ byId: rest, holding });
   },
-  endSession: () => set({ byId: {}, skipped: {}, held: {}, holding: {} }),
-  reset: () => set({ byId: {}, order: {}, announced: {}, local: {}, skipped: {}, held: {}, holding: {} }),
+  endSession: (sessionId) => {
+    const { byId, skipped, holding, closed } = get();
+    const ids = [byId, skipped, holding].flatMap((rows) => Object.keys(rows));
+    set({ byId: {}, skipped: {}, held: {}, holding: {}, ...(sessionId ? { closed: { ...closed, [sessionId]: ids } } : {}) });
+  },
+  reset: () => set({ byId: {}, order: {}, announced: {}, local: {}, skipped: {}, held: {}, holding: {}, closed: {} }),
 }));
 
 export const LOCAL_PREFIX = 'local:';

@@ -12,7 +12,7 @@ import { createPipelineStore, setPipelineStore } from '@/features/scan/pipeline/
 import { createDiscardOutbox, setDiscardOutbox } from '@/features/scan/session/discards';
 import { createSessionCountersStore, setSessionCountersStore } from '@/features/scan/session/sessionCounters';
 import { setSessionContextStorage } from '@/features/scan/session/sessionContext';
-import { getTrayStore, setTrayStore } from '@/features/scan/tray/storage';
+import { clearTrayData, getTrayStore, setTrayStorage, setTrayStore } from '@/features/scan/tray/storage';
 import { createTrayStore, MemoryKeyValueStore } from '@/features/scan/tray/trayStore';
 import { MOCK_LIBRARY_ID } from '@/mocks/data';
 import { resetItems } from '@/mocks/items';
@@ -51,6 +51,7 @@ const elsewhere = (id: string, change: Partial<CandidateDto>) => Object.assign(o
 const row = (title: string, n: number, extra: Partial<CandidateDto> = {}) => candidate({ release: release(n, title, { format: 'paperback' }), ...extra });
 const kept = (title: string, n: number, extra: Partial<CandidateDto> = {}) => row(title, n, { decision: 'accepted', ...extra });
 
+let trayDisk: MemoryKeyValueStore;
 const tray = () => getTrayStore(MOCK_LIBRARY_ID).getState();
 const send = (code: string) => {
   tray().scan({ value: code, symbology: 'ean-13' });
@@ -129,7 +130,8 @@ beforeEach(() => {
   setSessionContextStorage(new MemoryKeyValueStore());
   setProvisionalOutbox(createProvisionalOutbox({ storage: new MemoryKeyValueStore() }));
   setDiscardOutbox(createDiscardOutbox({ storage: new MemoryKeyValueStore() }));
-  setTrayStore(createTrayStore({ storage: new MemoryKeyValueStore() }));
+  trayDisk = new MemoryKeyValueStore();
+  setTrayStore(createTrayStore({ storage: trayDisk }));
   setPipelineStore(createPipelineStore({ storage: new MemoryKeyValueStore() }));
   setSessionCountersStore(createSessionCountersStore({ storage: new MemoryKeyValueStore() }));
   setWalkStore(createWalkStore({ storage: new MemoryKeyValueStore() }));
@@ -414,7 +416,7 @@ describe('an answer for the added scan that lands late', () => {
 
   it('does not bring back a row from a slow decision on it', async () => {
     width(390);
-    const [a, b] = [1, 2].map((n) => candidate({ resolution: 'ambiguous', release: null, alternatives: [release(n, `T${n}`), release(n + 20, `U${n}`)] }));
+    const [a, b] = [1, 2].map((n) => candidate({ resolution: 'ambiguous', release: null, alternatives: [release(n, `T${n}`), release(n + 20, `U${n}`)] as never }));
     seed([a!, b!]);
     const refresh = holdListRefresh();
     await renderWithProviders(<ReviewRoute />);
@@ -611,5 +613,46 @@ describe.each([
     await refresh.release();
     expect(await screen.findByText('Nothing to review.')).toBeTruthy();
     expect(screen.queryByText('Loading…')).toBeNull();
+  });
+});
+
+describe('a remembered scan and other libraries', () => {
+  const OTHER = 'bbbbbbbb-0000-4000-8000-000000000000';
+  const trayOf = (libraryId: string) => getTrayStore(libraryId).getState();
+  beforeEach(() => {
+    setTrayStore(undefined);
+    setTrayStorage(new MemoryKeyValueStore());
+  });
+  afterEach(() => setTrayStorage(undefined));
+
+  it('stays with its own library, and goes at sign-out', () => {
+    trayOf(MOCK_LIBRARY_ID).setSessionId(NEXT);
+    trayOf(MOCK_LIBRARY_ID).comeBackLater(SESSION);
+
+    trayOf(OTHER).closeSession();
+    expect(trayOf(OTHER).sessionId).toBeNull();
+
+    clearTrayData();
+    trayOf(MOCK_LIBRARY_ID).closeSession();
+    expect(trayOf(MOCK_LIBRARY_ID).sessionId).toBeNull();
+  });
+
+  it('is undone into its own library’s tray when the person has switched library', async () => {
+    seed([row('Alien', 1)]);
+    trayOf(MOCK_LIBRARY_ID).setSessionId(SESSION);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const { result, rerender } = await renderHook(
+      ({ libraryId, sessionId }: { libraryId: string; sessionId: string | null }) => useReview({ libraryId, sessionId }),
+      { wrapper, initialProps: { libraryId: MOCK_LIBRARY_ID, sessionId: SESSION as string | null } },
+    );
+    await waitFor(() => expect(result.current.count).toBe(1));
+    await act(async () => void (await result.current.commit()));
+
+    await rerender({ libraryId: OTHER, sessionId: null });
+    await act(async () => void (await result.current.undo()));
+
+    expect(trayOf(OTHER).sessionId).toBeNull();
+    expect(trayOf(MOCK_LIBRARY_ID).sessionId).toBe(SESSION);
   });
 });
