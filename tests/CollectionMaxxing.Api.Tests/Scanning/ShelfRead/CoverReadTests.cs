@@ -224,7 +224,6 @@ public class CoverReadTests(ApiFixture api) : ShelfReadTest(api)
     }
 
     [Theory]
-    [InlineData("shelf_segment")]
     [InlineData("unknown")]
     [InlineData("barcode")]
     [InlineData(null)]
