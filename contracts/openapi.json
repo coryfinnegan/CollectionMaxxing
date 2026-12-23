@@ -7452,6 +7452,10 @@
                 "$ref": "#/components/schemas/SkipReason"
               }
             ]
+          },
+          "replacesRejected": {
+            "type": "boolean",
+            "default": false
           }
         }
       },

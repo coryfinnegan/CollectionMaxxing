@@ -270,8 +270,13 @@ public sealed class CandidateResolver(
         {
             steps = [.. steps, new TraceStep("cover", "biased", 0)];
         }
-        // What a person decided about a cover row outlasts an answer that comes later.
-        steps = [.. CandidateJson.ReadTrace(candidate.TraceJson).Steps.Where(step => step.Provider == CoverSettle.PersonStep && !steps.Contains(step)), .. steps];
+        // What a person decided about a cover row, and that it came up after a rejection, outlast an answer that comes later.
+        steps =
+        [
+            .. CandidateJson.ReadTrace(candidate.TraceJson).Steps
+                .Where(step => step.Provider is CoverSettle.PersonStep or CoverSettle.ReplacementStep && !steps.Contains(step)),
+            .. steps,
+        ];
         candidate.TraceJson = CandidateJson.Serialize(new StoredTrace(
             steps, ownedAt, NeedsArt(candidate, resolution with { Verdict = verdict }), autoDecision, retryAfter,
             WishlistItemId: wishlistItemId, SoldItemId: soldItemId));

@@ -33,7 +33,7 @@ export function CommitCelebration({ message, onDone }: { message: string; onDone
     <Animated.View entering={FadeInDown.duration(motionMs.base)}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`${message}. Dismiss.`}
+        accessibilityLabel={`${message.replace(/\.$/, '')}. Dismiss.`}
         onPress={onDone}
         testID="commit-celebration"
         style={{

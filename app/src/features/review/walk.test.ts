@@ -1,4 +1,5 @@
 // The walk's rules (#833): which rows need the person, the shelf order, and the walk's own state.
+import type { CandidateDto } from '@/api/generated/models';
 import { emptyDraft } from './plan';
 import type { Place } from './placement';
 import { candidate, release } from './testData';
@@ -288,5 +289,18 @@ describe('where an older photo begins (#874)', () => {
     // The first card of the old photo is the first of it in the walk's order, answered or not.
     expect(captionFor(oldA!.id, order, places, NOW)).not.toBeNull();
     expect(captionFor(oldB!.id, order, places, NOW)).toBeNull();
+  });
+});
+
+describe('a row that replaces a rejected card (#940)', () => {
+  const flagged = (extra: Partial<CandidateDto> = {}) => candidate({ id: 'f', replacesRejected: true, ...extra });
+
+  it('needs the person, also when they own it', () => {
+    expect(needsYou(flagged(), emptyDraft())).toBe(true);
+    expect(needsYou(flagged({ alreadyOwnedCount: 1 }), emptyDraft())).toBe(true);
+  });
+
+  it('no longer needs them once they ticked it themselves', () => {
+    expect(needsYou(flagged(), { ...emptyDraft(), checked: { f: true } })).toBe(false);
   });
 });

@@ -95,9 +95,9 @@ const COVER_REASONS: Record<string, string> = { cover_match: 'Cover match' };
 
 /**
  * The matching engine's preselected edition (#438 stage 2): its release id plus the short reason
- * shown beside the row ("Cover match"). Tolerant by design: absent, blank, or naming no listed
- * alternative means no preselection, and the person taps as usual. An unknown reason still checks
- * the row, just without a caption.
+ * shown beside the row ("Cover match"). It is a suggestion only: the card opens on it and nothing is chosen until the person
+ * answers or taps (see `selectedPick`). Tolerant by design: absent, blank, or naming no listed alternative means no suggestion.
+ * An unknown reason still suggests the edition, just without a caption.
  */
 export type Preselection = { releaseId: string; reason: string | null };
 

@@ -240,7 +240,8 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
           </Text>
         ) : null}
         <LostPhotos libraryId={libraryId} />
-        {review.loading ? null : review.lost ? null : reading ? (
+        {review.committing && !review.loading ? <LoadingState label="Loading…" /> : null}
+        {review.loading || review.committing || review.lost ? null : reading ? (
           // A photo still being read is not nothing.
           <LoadingState label={reading} />
         ) : (

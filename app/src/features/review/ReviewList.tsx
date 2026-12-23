@@ -17,7 +17,7 @@ import { CommitCelebration } from './CommitCelebration';
 import { alternativesOf, isAggregated, preselectedOf, type ReviewGroup } from './grouping';
 import { guidanceOf } from './guidance';
 import { PickOptions, PickOverflow } from './PickRows';
-import { leftOutLine } from './plan';
+import { leftOutLine, unpickedLine } from './plan';
 import { keepable, pairCropUri, thumbForLocalId } from './provisionals';
 import { quotaPausedLine, quotaPending } from './quotaLine';
 import { CandidateSheet, LocationSheet, STATUS_LABEL, subtitleOf, titleOf, type Review } from './RowSheets';
@@ -76,6 +76,7 @@ function ReviewListBody({
   const [open, setOpen] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const total = review.list.length;
+  const unpicked = review.groups.pick.filter((c) => !review.pickOf(c)).length;
   const addTo = breadcrumb(locations, review.draft.addTo);
   const quotaLine = quotaPausedLine(quotaPending(review.list).length);
 
@@ -96,7 +97,8 @@ function ReviewListBody({
         </Text>
       ) : null}
       <LostPhotos libraryId={libraryId} />
-      {!review.loading && total === 0 && !review.lost ? (
+      {review.committing && total === 0 ? <LoadingState label="Loading…" /> : null}
+      {!review.loading && !review.committing && total === 0 && !review.lost ? (
         // A photo still being read is not nothing.
         review.reading ? (
           <LoadingState label={review.reading} />
@@ -165,6 +167,7 @@ function ReviewListBody({
         </Text>
       ) : null}
       {review.canAdd && review.count > 0 && review.groups.pending.length > 0 ? <Text tone="muted">{leftOutLine(review.groups.pending.length)}</Text> : null}
+      {review.canAdd && review.count > 0 && unpicked > 0 ? <Text tone="muted">{unpickedLine(unpicked)}</Text> : null}
       {review.canAdd && total > 0 ? (
         <AddButton review={review} />
       ) : null}

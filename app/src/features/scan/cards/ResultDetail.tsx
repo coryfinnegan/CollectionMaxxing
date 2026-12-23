@@ -43,7 +43,7 @@ export function ResultDetail({ id }: { id: string }) {
   useEffect(() => {
     if (candidate || !sessionId) return;
     void loadSession(sessionId)
-      .then(mergeSnapshotIntoCards)
+      .then((rows) => mergeSnapshotIntoCards(rows, sessionId))
       .catch(() => undefined);
   }, [candidate, sessionId]);
 

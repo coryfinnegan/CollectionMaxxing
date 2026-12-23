@@ -29,14 +29,14 @@ import { ApiError } from '@/lib/http';
 import { commitBody, committable, type Draft } from './plan';
 import { skippedCandidates } from './skipped';
 
-const keep = (candidate: CandidateDto) => useCardsStore.getState().merge([candidate], { announce: false });
+const keep = (sessionId: string, candidate: CandidateDto) => useCardsStore.getState().merge([candidate], { announce: false, sessionId });
 
 export async function patchCandidate(sessionId: string, candidateId: string, body: DecideCandidateRequest): Promise<CandidateDto> {
   const decided = deciding(sessionId);
   const answered = recordDecision(candidateId);
   const response = await decideCandidate(sessionId, candidateId, body).finally(answered);
   if (response.status !== 200) throw new ApiError(response.status, {});
-  keep(response.data);
+  keep(sessionId, response.data);
   await decided([response.data]);
   return response.data;
 }
@@ -51,7 +51,7 @@ export async function searchCandidate(
   const answered = recordDecision(candidateId);
   const response = await searchForCandidate(sessionId, candidateId, { text, contextWorkIds }).finally(answered);
   if (response.status !== 200) throw new ApiError(response.status, {});
-  keep(response.data);
+  keep(sessionId, response.data);
   await decided([response.data]);
   return response.data;
 }
@@ -113,7 +113,7 @@ export async function undoAutoCommit(
   );
   if (response.status !== 200) throw new ApiError(response.status, {});
   const undone = (response.data as unknown as UndoAutoCommitResultDto).candidate;
-  keep(undone);
+  keep(sessionId, undone);
   return undone;
 }
 
@@ -135,12 +135,12 @@ export async function submitBoundBarcode(
   if (response.status !== 200) throw new ApiError(response.status, {});
   const [upgraded] = response.data.candidates;
   if (!upgraded) throw new ApiError(response.status, {});
-  keep(upgraded);
+  keep(sessionId, upgraded);
   return upgraded;
 }
 
 /** What Review starts from: the session's own location, status and channel. */
-export type SessionReviewContext = Pick<ScanSessionDto, 'defaultLocationId' | 'defaultStatus' | 'channel'> & {
+export type SessionReviewContext = Pick<ScanSessionDto, 'status' | 'defaultLocationId' | 'defaultStatus' | 'channel'> & {
   /** The session's skipped rows (#709): not in the cards, but Review lists them so one can be put back. */
   skipped: CandidateDto[];
 };
@@ -148,8 +148,9 @@ export type SessionReviewContext = Pick<ScanSessionDto, 'defaultLocationId' | 'd
 /** Loads the whole session into the cards store (a resumed scan, or Review opened first) and returns its context. */
 export async function loadIntoCards(sessionId: string): Promise<SessionReviewContext> {
   const session = await loadSessionSnapshot(sessionId);
-  mergeSnapshotIntoCards(session.candidates);
+  mergeSnapshotIntoCards(session.candidates, sessionId);
   return {
+    status: session.status,
     defaultLocationId: session.defaultLocationId,
     defaultStatus: session.defaultStatus,
     channel: session.channel,
@@ -186,14 +187,31 @@ export async function commitDraft(
 }
 
 /**
+ * How many of these rows the commit made no item for: the commit's answer counts items, so only the session can say which rows
+ * went in. 0 when it cannot be asked: nothing is said that might not be so.
+ */
+export async function rowsNotAdded(sessionId: string, rows: readonly CandidateDto[]): Promise<number> {
+  try {
+    const { candidates } = await loadSessionSnapshot(sessionId);
+    const added = new Set(candidates.filter((c) => c.createdItemId).map((c) => c.id));
+    if (added.size === 0) return 0; // the commit made items and this shows none of them: it cannot say which are missing
+    return rows.filter((c) => !added.has(c.id)).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * Undo after "Added N items": the server removes the items that commit made for good (not into Recently deleted), reopens the
  * session and sends its results back with every decision, edit and copy count as they were. Then they are loaded into the cards
  * store, so Review shows them again. One Idempotency-Key per toast: a retry after a lost answer gets the first answer back.
  * Throws if it failed (a 409 means it is too late, or an item changed since): the items are left as they are then.
+ * `restore` runs as soon as the server has undone it and answers whether the phone takes the session back; when it does not,
+ * its rows stay out of the cards. A load that fails after that is not a failed undo: Review loads the session again itself.
  */
-export async function undoCommit(sessionId: string, key: string): Promise<UndoResultDto> {
+export async function undoCommit(sessionId: string, key: string, restore: () => boolean): Promise<UndoResultDto> {
   const response = await undoScanCommit(sessionId, { headers: { 'Idempotency-Key': key } });
   if (response.status !== 200) throw new ApiError(response.status, {});
-  await loadIntoCards(sessionId);
+  if (restore()) await loadIntoCards(sessionId).catch(() => {});
   return response.data;
 }
