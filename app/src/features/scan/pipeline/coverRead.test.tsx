@@ -704,3 +704,54 @@ describe('what the phone itself reads with', () => {
     expect(store.coverReader()).toBe(reads);
   });
 });
+
+describe('a shelf photo the phone read nothing on', () => {
+  const shelfShot = (kit: Kit) => kit.snapEvent('shutter', 'shelf_segment');
+
+  it('is sent to identify with no items, then to the reader as a shelf', async () => {
+    const kit = coverKit();
+    shelfMock.rows = [serverRow('Akira'), serverRow('Jaws', 91)];
+    kit.reader.script(nothingRead());
+
+    await kit.pipeline.onSnap(await shelfShot(kit));
+    await waitFor(() => expect(titles()).toEqual(['Akira', 'Jaws']));
+
+    expect(identifyMock.requests[0]!.body).toMatchObject({ items: [], shotKind: 'shelf_segment' });
+    expect(Math.max(kit.files.shrinks[0]!.width, kit.files.shrinks[0]!.height)).toBeGreaterThan(1024); // the shelf size, not the cover's
+    expect(kit.store.getState().snaps[0]!.items).toHaveLength(2);
+    expect(kit.notices.filter(Boolean)).toEqual([]);
+  });
+
+  it('says it could not be read only once the server found nothing either', async () => {
+    const kit = coverKit();
+    kit.reader.script(nothingRead());
+
+    await kit.pipeline.onSnap(await shelfShot(kit));
+
+    await waitFor(() => expect(kit.store.getState().lost).toEqual([unread]));
+    expect(shelfMock.requests).toHaveLength(1);
+  });
+
+  it('is kept through a library switch', async () => {
+    const kit = coverKit();
+    shelfMock.hold = new Promise(() => undefined);
+    kit.reader.script(nothingRead());
+    await kit.pipeline.onSnap(await shelfShot(kit));
+    await sent();
+
+    stopShelfUploads(kit.store);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(kit.store.getState().snaps).toMatchObject([{ shelfUpload: true, items: [] }]);
+  });
+
+  it('is not sent to a server that does not take it, and says so at once', async () => {
+    const kit = coverKit({ coverEnabled: false });
+    kit.reader.script(nothingRead());
+
+    await kit.pipeline.onSnap(await shelfShot(kit));
+
+    expect(identifyMock.requests).toHaveLength(0);
+    expect(kit.notices.at(-1)).toBe("Couldn't read that. Move a little closer.");
+  });
+});

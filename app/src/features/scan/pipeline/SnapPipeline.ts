@@ -170,6 +170,13 @@ export class SnapPipeline {
   }
 
   /** Whether an answer for `sessionId` still belongs on screen: the scanner is still open and the scan was not discarded or replaced. */
+  /** Whether a photo with no readable text can still be named by the server: its picture alone is sent. */
+  private serverCanSee(shotKind: ShotKind | undefined) {
+    const shelf = this.deps.shelf;
+    if (!shelf?.coverEnabled()) return false;
+    return isSingleItemShot(shotKind) || (shotKind === 'shelf_segment' && shelf.enabled());
+  }
+
   private isCurrent(sessionId: string) {
     return !this.stopped && this.deps.tray.getState().sessionId === sessionId;
   }
@@ -238,18 +245,18 @@ export class SnapPipeline {
         { shotKind },
       );
       const items = result.items.map(picItemOf);
-      // Print is not all a cover has: with nothing to read on it, the server's reader may still know it. An imported picture nothing
-      // was read on (`unknown`) goes the same way; the server takes no empty list for a shelf.
+      // Nothing read on the phone, but the server can look at the picture: a cover, or a shelf when its shelf reader is on too.
+      // A photo taken without saying what it is (`unknown`) goes as a cover.
       const bound = !!store.getState().snaps.find((s) => s.snapId === snapId)?.boundCandidateId;
-      const forTheServer =
-        items.length === 0 && !bound && !!this.deps.shelf?.coverEnabled() && (isSingleItemShot(shotKind) || shotKind === 'unknown');
+      const sentAs = shotKind === 'unknown' ? ('single_cover' as const) : shotKind;
+      const forTheServer = items.length === 0 && !bound && this.serverCanSee(sentAs);
       store.getState().finishRead(snapId, {
         items,
         unreadableCount: result.unreadableCount,
         engine: result.engine,
         fellBackFrom: result.fellBackFrom,
         printKind: result.printKind,
-        ...(forTheServer && shotKind === 'unknown' ? { shotKind: 'single_cover' as const } : {}),
+        ...(forTheServer && shotKind === 'unknown' ? { shotKind: sentAs } : {}),
       });
       for (const item of result.items) this.makeCrop(snapId, still, item);
       if (forTheServer) {
@@ -381,8 +388,8 @@ export class SnapPipeline {
         if (this.stopped) return;
         const snap = store.getState().snaps.find((s) => s.snapId === next.snapId);
         if (!snap) continue; // removed while waiting
-        if (snap.items.length === 0 && !this.deps.shelf?.coverEnabled()) {
-          // Read for a server that no longer says it can read covers: there is nothing to send.
+        if (snap.items.length === 0 && !this.serverCanSee(snap.shotKind)) {
+          // Read for a server that no longer says it can read it: there is nothing to send.
           store.getState().noteLost(snap.libraryId, 'unread');
           await this.drop(snap.snapId);
           continue;

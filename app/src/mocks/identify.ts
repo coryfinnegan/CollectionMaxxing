@@ -223,9 +223,9 @@ export const handlers = [
     if (identifyMock.hold) await identifyMock.hold;
     if (identifyMock.failWith) return problem(identifyMock.failWith, 'Server problem');
     if (!body.snapId || !body.trigger || !body.engine) return problem(400, 'Send a snapId, a trigger and an engine.');
-    // Like the real API: only a cover or loose item may have nothing read on it (the picture follows to :read-shelf).
-    const wordlessCover = !body.candidateId && (body.shotKind === 'single_cover' || body.shotKind === 'loose_item');
-    if (!body.items || (body.items.length === 0 && !wordlessCover)) return problem(400, 'Send at least one item.');
+    // Like the real API: a cover, loose item or shelf may have nothing read on it (the picture follows to :read-shelf).
+    const wordless = !body.candidateId && ['single_cover', 'loose_item', 'shelf_segment'].includes(body.shotKind ?? '');
+    if (!body.items || (body.items.length === 0 && !wordless)) return problem(400, 'Send at least one item.');
     if (body.candidateId) {
       // A bound cover (Review's "Snap cover"): the row upgrades in place, keeping its id, copies and decisions.
       const bound = session.candidates.find((c) => c.id === body.candidateId);
