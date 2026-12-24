@@ -31,7 +31,7 @@ import { getWalkStore } from './walkStore';
 import { flushProvisionalOutbox, keepAsUnverified } from './provisionals';
 import { contextWorkIdsFor } from './searchContext';
 import { skippedCandidates, skippedRows } from './skipped';
-import { addCount, addedLine, commitBody, committable, emptyDraft, isChecked, picked, selectedPick, type Draft, type LineOverride, type ReviewStatus } from './plan';
+import { addCount, addedLine, commitBody, committable, emptyDraft, isChecked, picked, selectedPick, withCopies, type Draft, type LineOverride, type ReviewStatus } from './plan';
 
 /** How long the "Added 11 items" toast offers Undo (docs/06 M5). */
 export const UNDO_MS = 10_000;
@@ -123,6 +123,8 @@ export function useReview({
   const pristine = useRef(true); // a choice made before the session answers wins over its defaults
   const inFlight = useRef(false);
   const undoing = useRef(false);
+  /** Rows whose copies were changed on this screen: the commit says their number, whether or not the change was answered. */
+  const recounted = useRef(new Set<string>());
   const attempt = useRef<{ signature: string; body: string; key: string } | null>(null);
   /** The scan of an Add that got no answer (the server may have added it), with the codes the person saw at that Add. */
   const unconfirmed = useRef<{ sessionId: string; saw: ReadonlySet<string> } | null>(null);
@@ -590,7 +592,8 @@ export function useReview({
       }
       setRowBusy((b) => ({ ...b, [c.id]: false }));
     }
-    const settled: Draft = { ...draft, checked: { ...draft.checked, ...Object.fromEntries(flushed.map((id) => [id, true])) } };
+    // `counted` is as it was at the tap: a change still on its way has not been shown yet.
+    const settled: Draft = withCopies({ ...draft, checked: { ...draft.checked, ...Object.fromEntries(flushed.map((id) => [id, true])) } }, counted, recounted.current);
     const fresh = reviewable(Object.values(useCardsStore.getState().byId)).filter((c) => listed.has(c.id));
     const chosen = committable(fresh, settled);
     // The key is tied to the exact request: the same key with different options is refused by the server.
@@ -817,7 +820,10 @@ export function useReview({
         setSkipped((rows) => rows.filter((r) => r.id !== c.id));
       }),
     discard: (c: CandidateDto) => onRow(c.id, () => settle([c], discardCandidates({ libraryId, sessionId: requireSession(), candidates: [c], tray: store }))),
-    setCopies: (c: CandidateDto, copies: number) => onRow(c.id, () => patchCandidate(requireSession(), c.id, { copies: Math.max(1, copies) })),
+    setCopies: (c: CandidateDto, copies: number) => {
+      recounted.current.add(c.id);
+      return onRow(c.id, () => patchCandidate(requireSession(), c.id, { copies: Math.max(1, copies) }));
+    },
     edit: (c: CandidateDto, edits: Pick<DecideCandidateRequest, 'format' | 'platform' | 'edition'>) => onRow(c.id, () => patchCandidate(requireSession(), c.id, edits)),
     search: (c: CandidateDto, text: string) => onRow(c.id, () => searchCandidate(requireSession(), c.id, text, contextWorkIdsFor(c, list))),
     commit,

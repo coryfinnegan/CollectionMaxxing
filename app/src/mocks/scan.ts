@@ -367,16 +367,22 @@ export const handlers = [
     if (session.status !== 'open') return sessionClosed(); // after the replay, like the server
 
     const answer: CandidateDto[] = [];
+    // The server makes one line of a code that is in the batch twice, with its copies added up. A code the scan already has
+    // keeps the copies it has: only a decision or the commit changes them.
+    const batch = new Map<string, { value: string; symbology: string | null; copies: number }>();
     for (const code of codes) {
       const value = code.value?.trim();
       if (!value) continue;
-      const copies = code.copies ?? 1;
+      const before = batch.get(value);
+      batch.set(value, { value, symbology: before ? before.symbology : (code.symbology ?? null), copies: (before?.copies ?? 0) + (code.copies ?? 1) });
+    }
+    for (const { value, symbology, copies } of batch.values()) {
       const existing = session.candidates.find((c) => c.rawCode === value);
       if (existing) {
         answer.push(existing);
         continue;
       }
-      const candidate = newCandidate(session, value, code.symbology ?? null, copies);
+      const candidate = newCandidate(session, value, symbology, copies);
       session.candidates.push(candidate);
       emit(session, 'candidate.added', candidate);
       answer.push(candidate);

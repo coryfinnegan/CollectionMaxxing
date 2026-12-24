@@ -680,7 +680,7 @@ describe('Add when the phone and the server may differ', () => {
     expect(screen.getByTestId('commit-celebration').props.accessibilityLabel).toBe('Added 1 item. 1 title was left out. Dismiss.');
   });
 
-  it('says nothing was left out when another phone lowered the copies', async () => {
+  it('adds the copies on screen, with nothing left out, when another phone lowered them unheard', async () => {
     const alien = { ...kept('Alien', 1), copies: 3 };
     seed([alien]);
     wide();
@@ -689,7 +689,7 @@ describe('Add when the phone and the server may differ', () => {
 
     await press('Add 1 item');
 
-    await said('Added 1 item');
+    await said('Added 3 items');
     expect(screen.queryByText(/left out/)).toBeNull();
   });
 

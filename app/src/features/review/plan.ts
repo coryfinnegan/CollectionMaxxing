@@ -10,6 +10,8 @@ export type LineOverride = {
   locationId?: string | null;
   status?: ReviewStatus;
   condition?: ItemCondition;
+  /** The number of copies on screen at the tap on Add, set only then (`withCopies`). Without it the server's number counts. */
+  copies?: number;
 };
 
 export type Draft = {
@@ -51,6 +53,19 @@ export const picked = (list: readonly CandidateDto[], draft: Draft): CandidateDt
 export const committable = (list: readonly CandidateDto[], draft: Draft): CandidateDto[] =>
   list.filter((c) => canCommit(c, groupOf(c)) && isChecked(draft, c));
 
+/**
+ * The commit says how many copies the person saw (#964): the server's number can differ, when the answer to a change was lost or
+ * another phone changed it. Only for a row whose number was seen as one (more than one copy) or changed here (`recounted`); a
+ * plain row is left out, so a row that arrives before a retry does not make it another request.
+ */
+export function withCopies(draft: Draft, rows: readonly CandidateDto[], recounted: ReadonlySet<string>): Draft {
+  const overrides = { ...draft.overrides };
+  for (const c of rows) {
+    if (c.copies > 1 || recounted.has(c.id)) overrides[c.id] = { ...overrides[c.id], copies: c.copies };
+  }
+  return { ...draft, overrides };
+}
+
 /** The number on the button: checked rows plus staged pick-one selections. */
 export const addCount = (list: readonly CandidateDto[], draft: Draft): number => committable(list, draft).length + picked(list, draft).length;
 
@@ -82,7 +97,7 @@ export function effective(draft: Draft, id: string): { locationId: string | null
 export type CommitBody = {
   addTo?: string;
   status?: ReviewStatus;
-  overrides?: { candidateId: string; locationId?: string; status?: ReviewStatus; condition?: ItemCondition }[];
+  overrides?: { candidateId: string; locationId?: string; status?: ReviewStatus; condition?: ItemCondition; copies?: number }[];
   /** The day on the phone (YYYY-MM-DD); `commitDraft` adds it, so the request's identity does not change at midnight. */
   acquiredOn?: string;
 };
@@ -103,6 +118,7 @@ export function commitBody(draft: Draft, candidateIds: readonly string[]): Commi
     if (o.locationId && o.locationId !== draft.addTo) line.locationId = o.locationId;
     if (o.status !== undefined && o.status !== draft.status) line.status = o.status;
     if (o.condition) line.condition = o.condition;
+    if (o.copies) line.copies = o.copies;
     if (Object.keys(line).length > 1) overrides.push(line);
   }
   if (overrides.length > 0) body.overrides = overrides;

@@ -1017,3 +1017,61 @@ describe('when a late code is due', () => {
     expect(lines()).toEqual([['999', 1, 0]]);
   });
 });
+
+describe('the copies Add adds are the copies on screen', () => {
+  /** The server takes the change of copies, and its answer never reaches the phone. */
+  const loseCopiesAnswer = (copies: number) =>
+    server.use(
+      http.patch(
+        PATCH,
+        () => {
+          session().candidates[0]!.copies = copies;
+          return HttpResponse.error();
+        },
+        { once: true },
+      ),
+    );
+
+  it.each([
+    ['More copies', 1, 2],
+    ['Fewer copies', 2, 1],
+  ])('adds the number shown when the answer to "%s" is lost', async (button, shown, onServer) => {
+    seed([row('Alien', 1, { copies: shown })]);
+    await open();
+    await press('1 item ready. Show it');
+    await press('Details for Alien');
+    loseCopiesAnswer(onServer);
+    await press(button);
+
+    await press('Add 1 item');
+
+    await said(`Added ${shown} ${shown === 1 ? 'item' : 'items'}`);
+    expect(reviewMock.made.get(SESSION)).toHaveLength(shown);
+  });
+
+  it('adds the number shown when the server holds another one this phone has not heard of', async () => {
+    seed([row('Alien', 1, { copies: 2 })]);
+    await open();
+    await screen.findByLabelText('Add 1 item');
+    session().candidates[0] = { ...session().candidates[0]!, copies: 3 };
+
+    await press('Add 1 item');
+
+    await said('Added 2 items');
+    expect(reviewMock.made.get(SESSION)).toHaveLength(2);
+  });
+
+  it('sends the same request again when the answer to an Add of two copies is lost, and adds two', async () => {
+    seed([row('Alien', 1, { copies: 2 })]);
+    reviewMock.loseNextCommitAnswer = true;
+    await open();
+    await press('Add 1 item');
+    await said(ADD_UNCONFIRMED);
+
+    await press('Add 1 item');
+
+    await said('Added 2 items');
+    expect(keys()[1]).toBe(keys()[0]);
+    expect(reviewMock.made.get(SESSION)).toHaveLength(2);
+  });
+});
