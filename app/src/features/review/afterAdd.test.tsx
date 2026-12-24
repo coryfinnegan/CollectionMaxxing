@@ -235,7 +235,7 @@ describe('Add and the offline copy of what the library owns', () => {
       reviewMock.failNextCommit = true;
       await open();
       fireEvent.press(await screen.findByLabelText('Add 1 item'));
-      await screen.findByText(/Nothing was added/);
+      await screen.findByText(/Couldn't confirm the add\./);
       expect(sync).not.toHaveBeenCalled();
     } finally {
       sync.mockRestore();

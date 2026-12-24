@@ -123,6 +123,23 @@ export function closeSession(state: TrayState): TrayState {
   return takeNext({ ...state, lines, sessionId: null });
 }
 
+/**
+ * Sends these codes again, to whatever scan the tray has next. A batch still waiting that holds one gets a new key, so an answer
+ * still on its way from the closed scan no longer counts it as sent.
+ */
+export function sendAgain(state: TrayState, again: readonly TrayLine[], newKey: () => string): TrayState {
+  const codes = new Set(again.map((l) => l.code));
+  const outbox = state.outbox.map((b) => (b.entries.some((e) => codes.has(e.value)) ? { ...b, key: newKey() } : b));
+  const lines = [...state.lines];
+  for (const line of again) {
+    const at = lines.findIndex((l) => l.code === line.code);
+    const next = { ...line, copies: Math.max(line.copies, lines[at]?.copies ?? 0), sentCopies: 0 };
+    if (at < 0) lines.push(next);
+    else lines[at] = next;
+  }
+  return { ...state, lines, outbox };
+}
+
 export type LineStatus = 'sent' | 'sending' | 'queued';
 
 /** `queued` means it is waiting for a connection; `sending` means we are online and it is on its way. */

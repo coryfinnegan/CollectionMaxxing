@@ -13,7 +13,7 @@ import { flushDiscardOutbox, withoutDiscarded } from '@/features/scan/session/di
 import { snapshotGate, watchDecisions } from '@/features/scan/session/rowDecisions';
 import { isSingleItemShot } from '@/features/scan/shotkind/shotKind';
 import { loadSessionSnapshot, mergeSnapshotIntoCards } from '@/features/scan/session/sessionApi';
-import { askScan, cardIds, holdScan, isFinished, isSessionGone, letGoOfScan } from '@/features/scan/session/finished';
+import { addedCount, askScan, cardIds, holdScan, isFinished, isSessionGone, letGoOfScan } from '@/features/scan/session/finished';
 import { watchReopen } from '@/features/scan/session/reopened';
 import { shownLibraryId, useShownLibrary } from '@/features/scan/session/shownLibrary';
 import { loadSessionMemory, resolveReviewDefaults } from '@/features/scan/session/sessionContext';
@@ -24,6 +24,7 @@ import { haptics } from '@/lib/haptics';
 import { ApiError } from '@/lib/http';
 import { friendlyError } from '@/lib/problem';
 import { commitDraft, decideForCommit, discardCandidates, loadIntoCards, patchCandidate, rowsNotAdded, searchCandidate, skipCandidate, undoCommit } from './api';
+import { holdLate, type Late } from './carryOver';
 import { canCommit, groupCandidates, groupOf, reviewable } from './grouping';
 import { emptyWalk, stillReadingLine, undoWalk, type Answer, type WalkState } from './walk';
 import { getWalkStore } from './walkStore';
@@ -47,6 +48,18 @@ const UNDO_COMES_BACK = "Taken out of your library. This scan comes back after t
 /** A new scan has started since the commit, so reopening the old one would lose the new one. The items stay. */
 const UNDO_NEW_SCAN = "Couldn't undo because you've started a new scan. The items stay in your library.";
 
+/** No answer to Add: it may have added them. Sending the same Add again finds out. */
+const ADD_UNCONFIRMED = "Couldn't confirm the add. Tap Add again. Nothing is added twice.";
+
+/** No answer to Undo, or no way to ask what it did. */
+const UNDO_UNCONFIRMED = "Couldn't confirm the undo. Tap Undo again.";
+
+/** No answer, or a server that fell over: the request may have been carried out. A refusal is an answer. */
+const answerLost = (error: unknown) => !(error instanceof ApiError) || error.status >= 500;
+
+/** A 409's title is only "Conflict": the server's own sentence says why. */
+const refusal = (error: unknown) => (error instanceof ApiError && error.status === 409 && error.problem.detail) || friendlyError(error);
+
 /** The longest a card waits for what the server chose after a decision. */
 export const DECISION_WAIT_MS = 3_000;
 
@@ -61,6 +74,21 @@ const withinWait = (work: Promise<unknown>) =>
       resolve();
     });
   });
+
+/** The codes that have a card now. */
+function codesSeen(): string[] {
+  const { byId, skipped, holding } = useCardsStore.getState();
+  return [byId, skipped, holding].flatMap((part) => Object.values(part)).flatMap((c) => c.rawCode ?? []);
+}
+
+/** The codes of listed rows the person could have added with this tap and did not: those in `adding` are not among them. */
+function codesLeft(listed: readonly CandidateDto[], adding: readonly CandidateDto[]): string[] {
+  const ids = new Set(adding.map((c) => c.id));
+  return listed.filter((c) => !ids.has(c.id) && (canCommit(c, groupOf(c)) || groupOf(c) === 'pick')).flatMap((c) => c.rawCode ?? []);
+}
+
+/** The rows of the button's number that the scan, as the server has it, holds no item for. */
+const missing = (rows: readonly CandidateDto[], counted: readonly CandidateDto[]) => counted.filter((c) => !rows.some((r) => r.id === c.id && r.createdItemId)).length;
 
 export function useReview({
   libraryId,
@@ -95,7 +123,12 @@ export function useReview({
   const pristine = useRef(true); // a choice made before the session answers wins over its defaults
   const inFlight = useRef(false);
   const undoing = useRef(false);
-  const attempt = useRef<{ signature: string; key: string } | null>(null);
+  const attempt = useRef<{ signature: string; body: string; key: string } | null>(null);
+  /** The scan of an Add that got no answer (the server may have added it), with the codes the person saw at that Add. */
+  const unconfirmed = useRef<{ sessionId: string; saw: ReadonlySet<string> } | null>(null);
+  /** Codes too late for the last Add: they wait while its Undo is offered. */
+  const late = useRef<Late | null>(null);
+  const left = useRef(false);
   const celebrationKey = useRef(0);
   /** The scan of an Add whose outcome is not known: it stays on the phone, so the same Add can be sent again (#964). */
   const unanswered = useRef<(() => void) | null>(null);
@@ -109,6 +142,20 @@ export function useReview({
     },
     [sessionId],
   );
+
+  /** The Undo of this scan's Add (of any, with no id) is over: its late codes go to the next scan. Not while it is on its way. */
+  const offerOver = useCallback((id?: string) => {
+    if (undoing.current || (id && late.current?.sessionId !== id)) return;
+    late.current?.send();
+    late.current = null;
+  }, []);
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+      offerOver();
+    };
+  }, [offerOver]);
 
   const dismissCelebration = useCallback(() => setCelebration(null), []);
 
@@ -271,9 +318,70 @@ export function useReview({
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), undoMs);
+    if (!toast.canUndo) offerOver(toast.sessionId);
+    const timer = setTimeout(() => {
+      setToast(null);
+      offerOver(toast.sessionId);
+    }, undoMs);
     return () => clearTimeout(timer);
-  }, [toast, undoMs]);
+  }, [toast, undoMs, offerOver]);
+
+  /** Takes the added scan off the phone's screen and tray. Its codes with no card in `saw` are held for the next scan. */
+  const closeAdded = (id: string, saw: ReadonlySet<string>, close: () => void) => {
+    setSkipped([]); // its skipped rows can no longer be put back
+    // A code with no card on screen may have reached the server too late to be added: it moves to the next scan.
+    const unseen = store.getState().lines.filter((l) => !saw.has(l.code));
+    close();
+    offerOver(); // a newer Add: an earlier one's offer is over
+    if (unseen.length > 0) late.current = holdLate(id, unseen, store);
+    setDraft(emptyDraft());
+    if (left.current) offerOver();
+  };
+
+  /**
+   * The server says this scan was added, and no answer of this phone's did: it is said as after a restart, and there is no Undo.
+   * The scan is let go of unless `keep`, when rows are still listed for the same Add to name.
+   */
+  const sayAdded = (id: string, added: number, saw: ReadonlySet<string>, keep = false, leftOut = 0) => {
+    setCommitError(null);
+    if (!keep) {
+      unanswered.current?.();
+      unanswered.current = null;
+      unconfirmed.current = null;
+      attempt.current = null;
+      if (store.getState().sessionId === id) closeAdded(id, saw, () => letGoOfScan(store, id, libraryId));
+      offerOver(); // there is no Undo to wait for
+      walkStore.getState().forget(id);
+    }
+    void invalidateLibraryItems(queryClient, libraryId);
+    void syncLibrary(libraryId);
+    if (added > 0) setToast({ message: addedLine(added, leftOut), sessionId: id, libraryId, tray: store, undoKey: newIdempotencyKey(), canUndo: false });
+  };
+
+  const saying = useRef(sayAdded); // the newest one, for the answer below
+  useEffect(() => {
+    saying.current = sayAdded;
+  });
+
+  // The events can tell what became of an Add that got no answer: a row has an item. The server is asked whether it was the Add.
+  const rowsWithItems = useMemo(() => Object.values(byId).filter((c) => c.createdItemId).length, [byId]);
+  useEffect(() => {
+    if (commitError !== ADD_UNCONFIRMED || !sessionId || rowsWithItems === 0) return;
+    let alive = true;
+    loadSessionSnapshot(sessionId)
+      .then((session) => {
+        const was = unconfirmed.current;
+        if (!alive || inFlight.current || was?.sessionId !== sessionId || session.status !== 'committed') return;
+        // Still listed: a row on screen that the scan just read holds no item for. The events can lag behind it.
+        const withItem = new Set(session.candidates.filter((c) => c.createdItemId).map((c) => c.id));
+        const listedStill = reviewable(Object.values(useCardsStore.getState().byId)).some((c) => !withItem.has(c.id));
+        saying.current(sessionId, addedCount(session.candidates), was.saw, listedStill);
+      })
+      .catch(() => undefined); // the message stays, and Add asks again
+    return () => {
+      alive = false;
+    };
+  }, [commitError, rowsWithItems, sessionId]);
 
   const update = (patch: Partial<Draft>) => {
     pristine.current = false;
@@ -431,9 +539,22 @@ export function useReview({
     const release = holdScan(sessionId);
     const view = shownScan.current;
     const rowsOfThisScan = cardIds(); // at the tap: after a wait the tray and the cards can be another scan's
+    const before = unconfirmed.current?.sessionId === sessionId ? unconfirmed.current : null;
+    const retrying = !!before;
+    /** An Add that stops before the commit is sent. After a lost answer, it can no longer be said that nothing was added. */
+    const stopped = (error: unknown, words: string) => {
+      if (retrying && answerLost(error)) unanswered.current = holdScan(sessionId);
+      setCommitError(!retrying ? words : answerLost(error) ? ADD_UNCONFIRMED : refusal(error));
+      inFlight.current = false;
+      setCommitting(false);
+      release();
+    };
     // Only what was listed at the tap is added: a row can arrive during the awaits below, and nobody has seen it.
     const listed = new Set([...list, ...rescued].map((c) => c.id));
     const counted = [...committable(list, draft), ...picked(list, draft), ...rescued]; // the rows the button's number is
+    // The codes the person has decided on: those with a card at the first Add, and on a retry also those left unticked since.
+    const saw = new Set(before ? [...before.saw, ...codesLeft(list, counted)] : codesSeen());
+    let sent = false;
     // What the phone still owes the server goes first. A keep or a discard queued offline would be refused once the commit
     // closes the session, and a discarded row that was accepted on a scanner card would still be added.
     await flushProvisionalOutbox({ libraryId, onStale: () => void loadIntoCards(sessionId).catch(() => {}) }).catch(() => 0);
@@ -448,10 +569,7 @@ export function useReview({
         await decideForCommit(sessionId, c.id, pick ? { releaseId: pick } : { decision: 'accepted' });
         flushed.push(c.id);
       } catch (error) {
-        setCommitError(`${friendlyError(error)} Nothing was added, and your picks are still checked.`);
-        inFlight.current = false;
-        setCommitting(false);
-        release();
+        stopped(error, `${friendlyError(error)} Nothing was added, and your picks are still checked.`);
         return;
       }
     }
@@ -466,11 +584,8 @@ export function useReview({
         setChecked(c.id, true); // the tap chose this edition: it stays in the commit even when owned
       } catch (error) {
         setRowErrors((e) => ({ ...e, [c.id]: friendlyError(error) }));
-        setCommitError('A pick could not be saved. Nothing was added, and your picks are still checked.');
         setRowBusy((b) => ({ ...b, [c.id]: false }));
-        inFlight.current = false;
-        setCommitting(false);
-        release();
+        stopped(error, 'A pick could not be saved. Nothing was added, and your picks are still checked.');
         return;
       }
       setRowBusy((b) => ({ ...b, [c.id]: false }));
@@ -479,10 +594,23 @@ export function useReview({
     const fresh = reviewable(Object.values(useCardsStore.getState().byId)).filter((c) => listed.has(c.id));
     const chosen = committable(fresh, settled);
     // The key is tied to the exact request: the same key with different options is refused by the server.
-    const signature = `${chosen.map((c) => `${c.id}:${c.copies}`).join(',')}|${JSON.stringify(commitBody(settled, chosen.map((c) => c.id)))}`;
-    if (attempt.current?.signature !== signature) attempt.current = { signature, key: newIdempotencyKey() };
+    const body = JSON.stringify(commitBody(settled, chosen.map((c) => c.id)));
+    const signature = `${chosen.map((c) => `${c.id}:${c.copies}`).join(',')}|${body}`;
+    // After a lost answer a row can have arrived. The server ties the key to the options alone, and only the same key gets the
+    // first answer back.
+    const same = attempt.current?.signature === signature || (retrying && attempt.current?.body === body);
+    if (!attempt.current || !same) attempt.current = { signature, body, key: newIdempotencyKey() };
     try {
-      const result = await commitDraft(sessionId, fresh, settled, attempt.current.key);
+      const result = await commitDraft(sessionId, fresh, settled, attempt.current.key, () => (sent = true));
+      // A retry can get the first Add's answer, whose number can be for other rows: only the scan says which went in. It is
+      // read before anything is let go of, and until it is, the Add stays unconfirmed, with its key and rows.
+      const after =
+        retrying && result.created > 0
+          ? await loadSessionSnapshot(sessionId).catch(() => {
+              throw new Error('the added scan could not be read'); // whatever the reason: it counts as no answer
+            })
+          : null;
+      unconfirmed.current = null;
       if (result.created === 0) {
         // Nothing went in, so the scan is still open: it stays. A new key, or the server would repeat this answer.
         attempt.current = null;
@@ -506,16 +634,15 @@ export function useReview({
         const shown = shownLibraryId();
         if (shown && shown !== libraryId) useCardsStore.getState().closeScan(sessionId, rowsOfThisScan);
         else useCardsStore.getState().endSession(sessionId, rowsOfThisScan);
-        setSkipped([]); // its skipped rows can no longer be put back
-        store.getState().closeSession();
-        setDraft(emptyDraft());
+        closeAdded(sessionId, saw, () => store.getState().closeSession());
       } else {
         useCardsStore.getState().closeScan(sessionId, rowsOfThisScan); // the tray has moved on to another scan already
       }
       walkStore.getState().forget(sessionId); // the scan is added: its walk is over
       // Fewer items than the button's rows ask for: a row is missing, or only copies of one. The session says which.
       let leftOut = 0;
-      if (result.created < counted.reduce((n, c) => n + c.copies, 0)) await withinWait(rowsNotAdded(sessionId, counted).then((n) => (leftOut = n)));
+      if (after) leftOut = missing(after.candidates, counted);
+      else if (result.created < counted.reduce((n, c) => n + c.copies, 0)) await withinWait(rowsNotAdded(sessionId, counted).then((n) => (leftOut = n)));
       // The library list shows the new items by itself (#448): no pull-to-refresh.
       await invalidateLibraryItems(queryClient, libraryId);
       void syncLibrary(libraryId); // the offline "do I own this" copy learns the new items now, not at the next sync
@@ -534,8 +661,17 @@ export function useReview({
     } catch (error) {
       // No answer, or a server that fell over: it may have added them. Sending the same Add again finds out.
       // Kept only while the same Add can still be tapped here. Left meanwhile, nothing would ever let it go again.
-      if (shownScan.current === view && (!(error instanceof ApiError) || error.status >= 500)) unanswered.current = holdScan(sessionId);
-      setCommitError(`${friendlyError(error)} Nothing was added, and your picks are still checked.`);
+      let lost = answerLost(error);
+      if (error instanceof ApiError && error.problem.code === 'scan.already_committed') {
+        const session = await loadSessionSnapshot(sessionId).catch(() => undefined);
+        if (session?.status === 'committed') return sayAdded(sessionId, addedCount(session.candidates), saw, false, missing(session.candidates, counted));
+        lost = true; // it cannot be read now: Add asks again
+      }
+      if (lost && sent) unconfirmed.current = { sessionId, saw };
+      if (shownScan.current === view && lost) unanswered.current = holdScan(sessionId);
+      // Once a commit has gone out with no answer, it can no longer be said that nothing was added.
+      if (retrying) setCommitError(lost ? ADD_UNCONFIRMED : refusal(error));
+      else setCommitError(lost && sent ? ADD_UNCONFIRMED : `${friendlyError(error)} Nothing was added, and your picks are still checked.`);
     } finally {
       release();
       inFlight.current = false;
@@ -566,7 +702,11 @@ export function useReview({
         const shown = shownLibraryId();
         return !signedOut() && (!shown || shown === toast.libraryId);
       };
+      const dropLate = () => {
+        if (late.current?.sessionId === toast.sessionId) late.current.drop();
+      };
       const restore = () => {
+        dropLate(); // the reopened scan has them
         if (signedOut()) return false; // nothing of this account is written any more
         const held = tray.getState().sessionId;
         restored = held === null || held === toast.sessionId;
@@ -603,9 +743,12 @@ export function useReview({
           } else {
             // No answer, or a server that fell over: it may be undone. The scan is remembered, so it cannot be lost: it comes back
             // after the current one, and is let go of without a word if the server still calls it added.
-            const unsure = scan === 'unknown' || !(error instanceof ApiError) || error.status >= 500;
+            const unsure = scan === 'unknown' || answerLost(error);
+            if (unsure) dropLate(); // that scan comes back, with them
             if (unsure && !signedOut()) tray.getState().comeBackLater(toast.sessionId);
-            setToast({ ...toast, message: `${friendlyError(error)} The items are still in your library.`, canUndo: true, unsure: toast.unsure || unsure });
+            // Once an Undo may have reached the server, the phone cannot say where the items are.
+            const message = unsure || toast.unsure ? UNDO_UNCONFIRMED : `${friendlyError(error)} The items are still in your library.`;
+            setToast({ ...toast, message, canUndo: true, unsure: toast.unsure || unsure });
           }
           return;
         }
@@ -613,6 +756,7 @@ export function useReview({
       await sayUndone();
     } finally {
       undoing.current = false;
+      if (left.current) offerOver();
     }
   };
 
@@ -678,6 +822,9 @@ export function useReview({
     search: (c: CandidateDto, text: string) => onRow(c.id, () => searchCandidate(requireSession(), c.id, text, contextWorkIdsFor(c, list))),
     commit,
     undo,
-    dismissToast: () => setToast(null),
+    dismissToast: () => {
+      setToast(null);
+      offerOver();
+    },
   };
 }

@@ -260,17 +260,17 @@ describe('Review screen', () => {
   });
 
   it('retries Add with the same Idempotency-Key after the answer was lost, and says it was added', async () => {
-    // The server committed, but the phone never heard: it cannot know, so it says nothing was added and keeps the picks.
+    // The server committed, but the phone never heard: it cannot know, so it says it could not confirm and keeps the picks.
     seed([candidate({ decision: 'accepted', release: release(2, 'Super Mario 64', { format: 'game_cartridge' }) })]);
     reviewMock.loseNextCommitAnswer = true;
     await open();
     await press('Add 1 item');
-    await screen.findByText(/Nothing was added/);
+    await screen.findByText(/Couldn't confirm the add\./);
 
     await press('Add 1 item'); // the same tap again
 
     await screen.findByText('Added 1 item');
-    expect(screen.queryByText(/Nothing was added/)).toBeNull();
+    expect(screen.queryByText(/Couldn't confirm the add\./)).toBeNull();
     expect(reviewMock.commits).toHaveLength(2);
     expect(reviewMock.commits[0]!.key).toBeTruthy();
     expect(reviewMock.commits[1]!.key).toBe(reviewMock.commits[0]!.key); // a fresh key would be refused: the session is already finished
@@ -342,7 +342,7 @@ describe('Review screen', () => {
     await open();
     fireEvent.press(await screen.findByLabelText('Add 1 item'));
 
-    await screen.findByText(/Nothing was added/);
+    await screen.findByText(/Couldn't confirm the add\./);
     expect(screen.queryByTestId('commit-celebration')).toBeNull();
   });
 
@@ -356,7 +356,7 @@ describe('Review screen', () => {
     reviewMock.failNextCommit = true;
     await open();
     fireEvent.press(await screen.findByLabelText('Add 1 item'));
-    await screen.findByText(/Nothing was added/);
+    await screen.findByText(/Couldn't confirm the add\./);
     expect(screen.getByLabelText('Add 1 item')).toBeTruthy();
     await press('1 item ready. Show it');
     expect(screen.getByLabelText('Add Super Mario 64').props.accessibilityState.checked).toBe(true);
@@ -582,7 +582,7 @@ describe('Review screen', () => {
       await screen.findByText('Added 1 item');
       reviewMock.failNextUndo = 500;
       fireEvent.press(screen.getByLabelText('Undo'));
-      await screen.findByText(/still in your library/);
+      await screen.findByText(/Couldn't confirm the undo\./);
       expect(screen.getByLabelText('Undo')).toBeTruthy();
       expect(screen.queryByText(/Undone/)).toBeNull();
       expect(itemsState.entries.some((e) => e.item.id === scanMock.sessions.get(SESSION)!.candidates[0]!.createdItemId)).toBe(true);

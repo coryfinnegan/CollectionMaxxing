@@ -219,7 +219,7 @@ describe('Add whose answer was lost', () => {
     lose();
     await open();
     await press('Add 1 item');
-    await screen.findByText(/Nothing was added/);
+    await screen.findByText(/Couldn't confirm the add\./);
     tray().scan({ value: '999', symbology: 'ean-13' });
     await flush();
     expect(tray().sessionId).toBe(SESSION);
@@ -246,7 +246,7 @@ describe('Add whose answer was lost', () => {
     await waitFor(() => expect(result.current.count).toBe(1));
     await act(async () => result.current.select(pick, (pick.alternatives as unknown as ReturnType<typeof release>[])[1]!));
     await act(async () => void (await result.current.commit()));
-    expect(result.current.commitError).toContain('Nothing was added');
+    expect(result.current.commitError).toContain("Couldn't confirm the add.");
 
     await act(async () => void (await result.current.commit()));
 
@@ -840,6 +840,7 @@ describe('a scan the server no longer has', () => {
     await act(async () => hook.result.current.choose('discard'));
     await pause();
 
+    expect(onLeave).toHaveBeenCalledTimes(1);
     expect(tray().sessionId).toBeNull();
   });
 
@@ -1158,7 +1159,7 @@ describe('what guards a scan that is not to be let go of', () => {
     );
     await open();
     await press('Add 1 item');
-    await screen.findByText(/Nothing was added|still/);
+    await screen.findByText(/Couldn't confirm the add\./);
     tray().scan({ value: '999', symbology: 'ean-13' });
 
     await flush();
@@ -1192,7 +1193,7 @@ describe('what else keeps a scan, or frees it', () => {
     reviewMock.loseNextCommitAnswer = true;
     const view = await open();
     await press('Add 1 item');
-    await screen.findByText(/Nothing was added/);
+    await screen.findByText(/Couldn't confirm the add\./);
     tray().scan({ value: '999', symbology: 'ean-13' });
     await flush();
     expect(tray().sessionId).toBe(SESSION);

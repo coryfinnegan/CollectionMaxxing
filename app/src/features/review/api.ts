@@ -188,6 +188,8 @@ export async function commitDraft(
   list: readonly CandidateDto[],
   draft: Draft,
   key: string,
+  /** Called as the commit itself goes out: a failure before that added nothing. */
+  sending?: () => void,
 ): Promise<CommitResultDto> {
   const chosen = committable(list, draft);
   const chosenIds = new Set(chosen.map((c) => c.id));
@@ -201,6 +203,7 @@ export async function commitDraft(
 
   // The day on the phone dates the new items. It stays out of commitBody: a retry after midnight is the same commit.
   const body = { ...commitBody(draft, [...chosenIds]), acquiredOn: localDateString() };
+  sending?.();
   const response = await commitScanSession(sessionId, body, { headers: { 'Idempotency-Key': key } });
   if (response.status !== 200) throw new ApiError(response.status, {});
   return response.data;
