@@ -717,6 +717,7 @@ describe('what an Add says', () => {
     await press('Add 2 items');
 
     await said("You don't have permission to change this library.");
+    expect(screen.queryByText(/Nothing was added/)).toBeNull();
   });
 
   it('keeps the scan when a retry cannot get as far as the commit', async () => {
@@ -780,5 +781,239 @@ describe('what an Add says', () => {
     await act(async () => void (await hook.current.commit()));
 
     expect(hook.current.commitError).toContain('Nothing was added');
+  });
+});
+
+describe('an Add that cannot say yet which rows went in', () => {
+  /** Alien went in although its answer was lost; then a pick is chosen, and the same Add is tapped again. */
+  const retryWithAPick = async () => {
+    const alien = row('Alien', 1);
+    await loseAdd([alien, pickRow()]);
+    await told(alien);
+    await said('Added 1 item');
+    await act(async () => void fireEvent.press(await screen.findByLabelText(/^Select Dune A/)));
+  };
+
+  it('stays unconfirmed, with the same key and its rows, when the scan cannot be read on a retry', async () => {
+    await retryWithAPick();
+    server.use(http.get(SNAPSHOT, () => HttpResponse.error()));
+
+    await press('Add 1 item');
+    await wait();
+
+    await said(ADD_UNCONFIRMED);
+    expect(tray().sessionId).toBe(SESSION);
+    server.resetHandlers();
+
+    await press('Add 1 item');
+
+    await said(LEFT_OUT);
+    expect(new Set(keys()).size).toBe(1);
+  });
+
+  it('is unconfirmed for any failure of that read', async () => {
+    await retryWithAPick();
+    server.use(http.get(SNAPSHOT, () => HttpResponse.json({ status: 429, title: 'x' }, { status: 429 })));
+
+    await press('Add 1 item');
+    await wait();
+
+    await said(ADD_UNCONFIRMED);
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('waits for a slow read rather than say less', async () => {
+    await retryWithAPick();
+    const read = holdNext('get', SNAPSHOT);
+
+    await press('Add 1 item');
+    await wait(3300);
+    expect(screen.queryByText('Added 1 item. 1 title was left out.')).toBeNull();
+    expect(tray().sessionId).toBe(SESSION);
+    await read.release();
+
+    await said(LEFT_OUT);
+  }, 15000);
+
+  it('names the picked row when the server says the scan was added already, after the options changed', async () => {
+    seed([row('Alien', 1), pickRow()]);
+    reviewMock.loseNextCommitAnswer = true;
+    const { result } = await renderReview(SESSION);
+    await waitFor(() => expect(result.current.count).toBe(1));
+    await act(async () => void (await result.current.commit()));
+    const pick = result.current.list.find((c) => c.resolution === 'ambiguous')!;
+    await act(async () => result.current.select(pick, release(2, 'Dune A')));
+    await act(async () => result.current.setStatus('wishlist'));
+
+    await act(async () => void (await result.current.commit()));
+    await wait();
+
+    expect(result.current.toast?.message).toBe(LEFT_OUT);
+  });
+
+  it('names a counted row without an item when the scan was added already', async () => {
+    seed([row('Alien', 1), row('Heat', 2)]);
+    server.use(
+      http.post(COMMIT, () => {
+        session().status = 'committed';
+        session().candidates[0]!.createdItemId = 'item-1';
+        return conflict('scan.already_committed', 'x');
+      }),
+    );
+    await open();
+
+    await press('Add 2 items');
+
+    await said(LEFT_OUT);
+  });
+
+  it('keeps the scan when a scan said to be added already reads as open', async () => {
+    seed([row('Alien', 1)]);
+    server.use(http.post(COMMIT, () => conflict('scan.already_committed', 'x')));
+    await open();
+
+    await press('Add 1 item');
+
+    await said(ADD_UNCONFIRMED);
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('judges what is still listed by the scan it has just read', async () => {
+    const alien = row('Alien', 1);
+    seed([alien, row('Heat', 2)]);
+    reviewMock.loseNextCommitAnswer = true;
+    await open();
+    await press('Add 2 items');
+    await said(ADD_UNCONFIRMED);
+
+    await told(alien); // only one of the two events has arrived
+
+    await said('Added 2 items');
+    await wait();
+    expect(tray().sessionId).toBeNull();
+  });
+});
+
+describe('when a late code is due', () => {
+  const lateOn = (code: string) => async () => {
+    scan(code);
+    await flush(() => false);
+  };
+  /** One Add through the hook, with `code` taken by the server while it is on its way. */
+  const addThrough = async (result: { current: ReturnType<typeof useReview> }, code: string) => {
+    const commit = holdNext('post', COMMIT);
+    let adding: Promise<void>;
+    await act(async () => {
+      adding = result.current.commit();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    await lateOn(code)();
+    await commit.release();
+    await act(async () => void (await adding!));
+    await wait();
+  };
+  const withAlien = () => {
+    seed([row('Alien', 1, { rawCode: '111' })]);
+    sent('111');
+  };
+
+  it('is at the next Add, for the one before', async () => {
+    withAlien();
+    const view = await renderReview(SESSION);
+    await waitFor(() => expect(view.result.current.count).toBe(1));
+    await addThrough(view.result, '999');
+    expect(lines()).toEqual([]);
+    scan('555');
+    await flush();
+    const next = tray().sessionId!;
+    await act(async () => void (await view.rerender(next)));
+    const five = scanMock.sessions.get(next)!.candidates[0]!;
+    Object.assign(five, { resolution: 'matched', decision: 'accepted', release: release(5, 'Five') });
+    await act(async () => void useCardsStore.getState().merge([{ ...five, changeSeq: 950 }]));
+    await waitFor(() => expect(view.result.current.count).toBe(1));
+
+    await addThrough(view.result, '888');
+
+    expect(lines().map((l) => l[0])).toEqual(['999']);
+  });
+
+  it('is at once when Review was left before Add was answered', async () => {
+    withAlien();
+    const commit = holdNext('post', COMMIT);
+    const view = await open();
+    await press('Add 1 item');
+    await lateOn('999')();
+    await act(async () => void (await view.unmount()));
+
+    await commit.release();
+    await wait(300);
+
+    expect(lines()).toEqual([['999', 1, 0]]);
+  });
+
+  it('is at once when the server says the scan was added already', async () => {
+    withAlien();
+    server.use(
+      http.post(
+        COMMIT,
+        () => {
+          session().status = 'committed';
+          session().candidates[0]!.createdItemId = 'item-1';
+          return conflict('scan.already_committed', 'x');
+        },
+        { once: true },
+      ),
+    );
+    const commit = holdNext('post', COMMIT);
+    await open();
+    await press('Add 1 item');
+    await lateOn('999')();
+
+    await commit.release();
+    await said('Added 1 item');
+    await wait();
+
+    expect(lines()).toEqual([['999', 1, 0]]);
+  });
+
+  it.each([409, 403])('is not after a lost Undo, although the next one is refused with %s', async (status) => {
+    withAlien();
+    const commit = holdNext('post', COMMIT);
+    const view = await open();
+    await press('Add 1 item');
+    await lateOn('999')();
+    await commit.release();
+    await said('Added 1 item');
+    server.use(http.post(UNDO, () => HttpResponse.error(), { once: true }));
+    await press('Undo');
+    await said(UNDO_UNCONFIRMED);
+    reviewMock.failNextUndo = status;
+
+    await press('Undo');
+    await wait();
+    await act(async () => void (await view.unmount()));
+    await wait();
+
+    expect(lines()).toEqual([]);
+  });
+
+  it('is when Review was left with an Undo on its way, which is then refused', async () => {
+    withAlien();
+    const commit = holdNext('post', COMMIT);
+    const view = await open();
+    await press('Add 1 item');
+    await lateOn('999')();
+    await commit.release();
+    await said('Added 1 item');
+    reviewMock.failNextUndo = 409;
+    const undo = holdNext('post', UNDO);
+    await press('Undo');
+    await act(async () => void (await view.unmount()));
+    expect(lines()).toEqual([]);
+
+    await undo.release();
+    await wait(300);
+
+    expect(lines()).toEqual([['999', 1, 0]]);
   });
 });
