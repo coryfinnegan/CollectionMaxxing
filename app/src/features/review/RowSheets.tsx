@@ -13,7 +13,7 @@ import { conditionLabels, conditions, formatLabels, formats } from '@/features/l
 import { flattenTree } from '@/features/locations/tree';
 import { Button, Chip, ListRow, Sheet, Text, TextField } from '@/ui';
 import { UNKNOWN_ITEM, unresolvedTitleOf } from './grouping';
-import { effective, type ReviewStatus } from './plan';
+import { effective, type ReviewStatus, MAX_COPIES } from './plan';
 import type { useReview } from './useReview';
 
 export type Review = ReturnType<typeof useReview>;
@@ -72,7 +72,7 @@ export function CandidateFields({ c, review, locations, pickingFor, setPickingFo
             <Text variant="label">Copies</Text>
             <Button label="Fewer copies" variant="secondary" disabled={c.copies <= 1} onPress={() => void review.setCopies(c, c.copies - 1)} />
             <Text>{String(c.copies)}</Text>
-            <Button label="More copies" variant="secondary" onPress={() => void review.setCopies(c, c.copies + 1)} />
+            <Button label="More copies" variant="secondary" disabled={c.copies >= MAX_COPIES} onPress={() => void review.setCopies(c, c.copies + 1)} />
           </View>
           <Text variant="label">Condition</Text>
           <View style={styles.chips}>

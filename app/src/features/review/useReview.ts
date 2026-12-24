@@ -31,7 +31,7 @@ import { getWalkStore } from './walkStore';
 import { flushProvisionalOutbox, keepAsUnverified } from './provisionals';
 import { contextWorkIdsFor } from './searchContext';
 import { skippedCandidates, skippedRows } from './skipped';
-import { addCount, addedLine, commitBody, committable, emptyDraft, isChecked, picked, selectedPick, type Draft, type LineOverride, type ReviewStatus } from './plan';
+import { addCount, addedLine, commitBody, committable, emptyDraft, isChecked, MAX_COPIES, picked, selectedPick, withCopies, type Draft, type LineOverride, type ReviewStatus } from './plan';
 
 /** How long the "Added 11 items" toast offers Undo (docs/06 M5). */
 export const UNDO_MS = 10_000;
@@ -123,6 +123,16 @@ export function useReview({
   const pristine = useRef(true); // a choice made before the session answers wins over its defaults
   const inFlight = useRef(false);
   const undoing = useRef(false);
+  /** Rows whose copies were changed on this screen: the commit says their number, whether or not the change was answered. */
+  const recounted = useRef(new Set<string>());
+  /** The number a tap on More or Fewer copies asked for, shown in place of the server's until that change is answered. */
+  const [asked, setAsked] = useState<Readonly<Record<string, number>>>({});
+  /** Per row: the newest tap, and the change on its way. One at a time, so an older one cannot land on top of a newer one. */
+  const taps = useRef(new Map<string, number>());
+  const changing = useRef(new Map<string, Promise<unknown>>());
+  /** Rows an Add was tapped with: their number stays as it was at that tap, even when the change then fails. */
+  const tappedToAdd = useRef(new Set<string>());
+  const unask = useCallback((id: string) => setAsked(({ [id]: _was, ...rest }) => rest), []);
   const attempt = useRef<{ signature: string; body: string; key: string } | null>(null);
   /** The scan of an Add that got no answer (the server may have added it), with the codes the person saw at that Add. */
   const unconfirmed = useRef<{ sessionId: string; saw: ReadonlySet<string> } | null>(null);
@@ -159,7 +169,7 @@ export function useReview({
 
   const dismissCelebration = useCallback(() => setCelebration(null), []);
 
-  const list = useMemo(() => reviewable(Object.values(byId)), [byId]);
+  const list = useMemo(() => reviewable(Object.values(byId)).map((c) => (asked[c.id] === undefined ? c : { ...c, copies: asked[c.id]! })), [byId, asked]);
   // The walk (#833): one card at a time, saved per session so it survives a kill and a trip to the camera.
   const walkStore = getWalkStore();
   const savedWalk = useStore(walkStore, (s) => (sessionId ? s.walks[sessionId] : undefined));
@@ -329,6 +339,9 @@ export function useReview({
   /** Takes the added scan off the phone's screen and tray. Its codes with no card in `saw` are held for the next scan. */
   const closeAdded = (id: string, saw: ReadonlySet<string>, close: () => void) => {
     setSkipped([]); // its skipped rows can no longer be put back
+    // The commit said the numbers: a change still waiting its turn is not sent, and none of them is shown over the server's.
+    for (const [row, tap] of taps.current) taps.current.set(row, tap + 1);
+    setAsked({});
     // A code with no card on screen may have reached the server too late to be added: it moves to the next scan.
     const unseen = store.getState().lines.filter((l) => !saw.has(l.code));
     close();
@@ -554,6 +567,7 @@ export function useReview({
     const counted = [...committable(list, draft), ...picked(list, draft), ...rescued]; // the rows the button's number is
     // The codes the person has decided on: those with a card at the first Add, and on a retry also those left unticked since.
     const saw = new Set(before ? [...before.saw, ...codesLeft(list, counted)] : codesSeen());
+    for (const c of counted) tappedToAdd.current.add(c.id);
     let sent = false;
     // What the phone still owes the server goes first. A keep or a discard queued offline would be refused once the commit
     // closes the session, and a discarded row that was accepted on a scanner card would still be added.
@@ -590,7 +604,8 @@ export function useReview({
       }
       setRowBusy((b) => ({ ...b, [c.id]: false }));
     }
-    const settled: Draft = { ...draft, checked: { ...draft.checked, ...Object.fromEntries(flushed.map((id) => [id, true])) } };
+    // `counted` is as it was at the tap: a change still on its way has not been shown yet.
+    const settled: Draft = withCopies({ ...draft, checked: { ...draft.checked, ...Object.fromEntries(flushed.map((id) => [id, true])) } }, counted, recounted.current);
     const fresh = reviewable(Object.values(useCardsStore.getState().byId)).filter((c) => listed.has(c.id));
     const chosen = committable(fresh, settled);
     // The key is tied to the exact request: the same key with different options is refused by the server.
@@ -817,7 +832,29 @@ export function useReview({
         setSkipped((rows) => rows.filter((r) => r.id !== c.id));
       }),
     discard: (c: CandidateDto) => onRow(c.id, () => settle([c], discardCandidates({ libraryId, sessionId: requireSession(), candidates: [c], tray: store }))),
-    setCopies: (c: CandidateDto, copies: number) => onRow(c.id, () => patchCandidate(requireSession(), c.id, { copies: Math.max(1, copies) })),
+    setCopies: (c: CandidateDto, copies: number) => {
+      const next = Math.min(MAX_COPIES, Math.max(1, copies));
+      const tap = (taps.current.get(c.id) ?? 0) + 1;
+      const newest = () => taps.current.get(c.id) === tap;
+      taps.current.set(c.id, tap);
+      recounted.current.add(c.id);
+      tappedToAdd.current.delete(c.id);
+      setAsked((now) => ({ ...now, [c.id]: next }));
+      return onRow(c.id, async () => {
+        const send = (changing.current.get(c.id) ?? Promise.resolve()).then(async () => {
+          if (newest()) await patchCandidate(requireSession(), c.id, { copies: next });
+        });
+        changing.current.set(c.id, send.catch(() => undefined));
+        try {
+          await send;
+          if (newest()) unask(c.id);
+        } catch (error) {
+          if (!newest()) return; // a newer tap has taken over
+          if (!tappedToAdd.current.has(c.id)) unask(c.id); // back to the last number the server gave
+          throw error;
+        }
+      });
+    },
     edit: (c: CandidateDto, edits: Pick<DecideCandidateRequest, 'format' | 'platform' | 'edition'>) => onRow(c.id, () => patchCandidate(requireSession(), c.id, edits)),
     search: (c: CandidateDto, text: string) => onRow(c.id, () => searchCandidate(requireSession(), c.id, text, contextWorkIdsFor(c, list))),
     commit,

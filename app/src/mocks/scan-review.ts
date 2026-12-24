@@ -220,9 +220,10 @@ export const handlers = [
         skipped += 1;
         continue;
       }
+      const over = body?.overrides?.find((o) => o.candidateId === c.id);
+      c.copies = over?.copies ?? c.copies; // like the server: the commit's number is the row's from now on
       for (let copy = 0; copy < Math.max(1, c.copies); copy += 1) {
         const entry = makeItem(c.release);
-        const over = body?.overrides?.find((o) => o.candidateId === c.id);
         entry.item.locationId = over?.locationId ?? body?.addTo ?? null;
         entry.item.status = over?.status ?? body?.status ?? 'owned';
         entry.item.condition = over?.condition ?? null;

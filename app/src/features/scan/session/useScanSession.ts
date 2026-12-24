@@ -233,10 +233,6 @@ export function useScanSession({
     showNiceScan: niceScanAt !== null,
     items,
     processing,
-    plusOne: (code: string) => {
-      store.getState().plusOne(code);
-      void flushTray(store, deps);
-    },
     /** Drop a line: gone from the tray and the cards, and queued for reject so Review will not add it — even after a restart. */
     remove: (code: string) => {
       store.getState().remove(code);
