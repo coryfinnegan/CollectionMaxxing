@@ -1,7 +1,9 @@
 // Add and Undo say only what they know (#940, #964): an answer that never came is not a "no". The same request is sent again with
 // the same key, and nothing is added twice.
-import { act, fireEvent, screen } from '@testing-library/react-native';
+import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react-native';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { HttpResponse, http } from 'msw';
+import { createElement, type ReactNode } from 'react';
 import * as scanning from '@/api/generated/scanning/scanning';
 import type { CandidateDto } from '@/api/generated/models';
 import { useCardsStore } from '@/features/scan/cards/cardsStore';
@@ -9,7 +11,7 @@ import { createPipelineStore, setPipelineStore } from '@/features/scan/pipeline/
 import { createDiscardOutbox, setDiscardOutbox } from '@/features/scan/session/discards';
 import { createSessionCountersStore, setSessionCountersStore } from '@/features/scan/session/sessionCounters';
 import { setSessionContextStorage } from '@/features/scan/session/sessionContext';
-import { getTrayStore, setTrayStore } from '@/features/scan/tray/storage';
+import { clearTrayData, getTrayStore, setTrayStore } from '@/features/scan/tray/storage';
 import { createTrayStore, flushTray, MemoryKeyValueStore } from '@/features/scan/tray/trayStore';
 import { MOCK_LIBRARY_ID } from '@/mocks/data';
 import { resetItems } from '@/mocks/items';
@@ -21,6 +23,7 @@ import { flushDeps } from '@/features/scan/session/sessionApi';
 import { createProvisionalOutbox, setProvisionalOutbox } from './provisionals';
 import { ReviewList } from './ReviewList';
 import { candidate, release } from './testData';
+import { useReview } from './useReview';
 import { createWalkStore, setWalkStore } from './walkStore';
 
 const SESSION = 'a0000000-0000-4000-8000-000000000001';
@@ -77,13 +80,18 @@ const holdNext = (method: 'get' | 'post', path: string | RegExp) => {
   return g;
 };
 
-const open = () => renderWithProviders(<ReviewList libraryId={MOCK_LIBRARY_ID} sessionId={SESSION} onOpenResult={jest.fn()} />);
+const open = (undoMs?: number) => renderWithProviders(<ReviewList libraryId={MOCK_LIBRARY_ID} sessionId={SESSION} onOpenResult={jest.fn()} undoMs={undoMs} />);
 const press = async (label: string) => {
   const target = await screen.findByLabelText(label);
   await act(async () => void fireEvent.press(target));
 };
 const said = async (line: string) => expect((await screen.findAllByText(line)).length).toBeGreaterThan(0);
 const keys = () => reviewMock.commits.map((c) => c.key);
+const renderReview = (sessionId: string) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+  return renderHook((id: string) => useReview({ libraryId: MOCK_LIBRARY_ID, sessionId: id }), { wrapper, initialProps: sessionId });
+};
 
 beforeEach(() => {
   scanMock.reset();
@@ -195,16 +203,6 @@ describe('an Add whose answer is lost', () => {
 
     await said("That didn't work. Try again. Nothing was added, and your picks are still checked.");
   });
-
-  it('does not say nothing was added when the server says the scan was added already', async () => {
-    seed([row('Alien', 1)]);
-    server.use(http.post(COMMIT, () => conflict('scan.already_committed', 'This scan session was already added to the library.')));
-    await open();
-    await press('Add 1 item');
-
-    await said('This scan session was already added to the library.');
-    expect(screen.queryByText(/Nothing was added/)).toBeNull();
-  });
 });
 
 describe('an Undo whose answer is lost', () => {
@@ -287,16 +285,22 @@ describe('the rows of an added scan', () => {
 
 describe('a code the server takes just before Add', () => {
   /** Alien is on the tray and in the scan; a second code reaches the server while Add is on its way. */
-  const addWithLateCode = async ({ shown = true } = {}) => {
+  const addWithLateCode = async ({ shown = true, undoMs }: { shown?: boolean; undoMs?: number } = {}) => {
     seed([row('Alien', 1, { rawCode: '111' })]);
     sent('111');
     const commit = holdNext('post', COMMIT);
-    await open();
+    const view = await open(undoMs);
     await press('Add 1 item');
     scan('999');
     await flush(shown ? undefined : () => false);
     await commit.release();
     await said('Added 1 item');
+    await wait();
+    return view;
+  };
+  /** Leaving Review ends the Undo offer. */
+  const leave = async (view: { unmount(): unknown }) => {
+    await act(async () => void (await view.unmount()));
     await wait();
   };
 
@@ -304,7 +308,10 @@ describe('a code the server takes just before Add', () => {
     ['its card had arrived', true],
     ['its card never arrived', false],
   ])('goes to the next scan, once, when %s', async (_how, shown) => {
-    await addWithLateCode({ shown });
+    const view = await addWithLateCode({ shown });
+    expect(lines()).toEqual([]); // not while Undo can still bring its scan back
+
+    await leave(view);
     expect(lines()).toEqual([['999', 1, 0]]);
 
     await flush();
@@ -334,7 +341,7 @@ describe('a code the server takes just before Add', () => {
         { once: true },
       ),
     );
-    await open();
+    const view = await open();
     await press('Add 1 item');
     scan('999');
     let flushing: Promise<void>;
@@ -348,6 +355,7 @@ describe('a code the server takes just before Add', () => {
 
     await answer.release();
     await act(async () => void (await flushing!));
+    await leave(view);
     await flush();
 
     const next = tray().sessionId!;
@@ -357,10 +365,12 @@ describe('a code the server takes just before Add', () => {
   });
 
   it('is not doubled when Undo brings the scan back first', async () => {
-    await addWithLateCode();
+    const view = await addWithLateCode();
 
     await press('Undo');
     await screen.findByText(/Undone/);
+    await leave(view);
+    expect(lines()).toEqual([]); // dropped: the reopened scan has it
     await flush();
 
     expect(tray().sessionId).toBe(SESSION);
@@ -373,7 +383,7 @@ describe('a code the server takes just before Add', () => {
     sent('111');
     const commit = holdNext('post', COMMIT);
     reviewMock.loseNextCommitAnswer = true;
-    await open();
+    const view = await open();
     await press('Add 1 item');
     scan('999');
     await flush();
@@ -382,12 +392,125 @@ describe('a code the server takes just before Add', () => {
 
     await press('Add 1 item'); // the late card is listed by now
     await said('Added 1 item');
-    await wait();
+    await leave(view);
     await flush();
 
     expect(codesOn(tray().sessionId!)).toEqual(['999']);
     expect(lines()).toEqual([['999', 1, 1]]);
     expect(reviewMock.made.get(SESSION)).toHaveLength(1);
+  });
+
+  const HEAT = 'Heat';
+  it('goes once the Undo offer times out', async () => {
+    await addWithLateCode({ undoMs: 200 });
+    await wait(400);
+
+    expect(lines()).toEqual([['999', 1, 0]]);
+  });
+
+  it('lets Undo work, and makes no second scan, while the Undo is on its way past the offer', async () => {
+    await addWithLateCode({ undoMs: 600 });
+    const undo = holdNext('post', UNDO);
+    await press('Undo');
+    await wait(900);
+    await flush();
+    await undo.release();
+
+    await screen.findByText(/Undone/);
+    await flush();
+    expect(tray().sessionId).toBe(SESSION);
+    expect([...scanMock.sessions.keys()]).toEqual([SESSION]);
+  });
+
+  it('is not sent when Undo got no answer: that scan comes back', async () => {
+    const view = await addWithLateCode();
+    server.use(http.post(UNDO, () => HttpResponse.error(), { once: true }));
+
+    await press('Undo');
+    await said(UNDO_UNCONFIRMED);
+    await leave(view);
+    await flush();
+
+    expect(lines()).toEqual([]);
+    expect([...scanMock.sessions.keys()]).toEqual([SESSION]);
+  });
+
+  it.each([
+    ['refused for good', 409],
+    ['refused for now', 403],
+  ])('is still sent when Undo is %s', async (_how, status) => {
+    const view = await addWithLateCode();
+    reviewMock.failNextUndo = status;
+
+    await press('Undo');
+    await leave(view);
+
+    expect(lines()).toEqual([['999', 1, 0]]);
+  });
+
+  it('goes to the scan the person has started when Undo is tapped', async () => {
+    await addWithLateCode();
+    await act(async () => {
+      scan('555');
+      await flushTray(getTrayStore(MOCK_LIBRARY_ID), flushDeps(MOCK_LIBRARY_ID));
+    });
+    const next = tray().sessionId!;
+
+    await press('Undo');
+    await wait();
+    await flush();
+
+    expect(tray().sessionId).toBe(next);
+    expect(codesOn(next)).toEqual(['555', '999']);
+  });
+
+  it.each(['undecided', 'accepted'] as const)('goes although its lookup had finished, %s', async (decision) => {
+    seed([row('Alien', 1, { rawCode: '111' })]);
+    sent('111');
+    const commit = holdNext('post', COMMIT);
+    const view = await open();
+    await press('Add 1 item');
+    scan('999');
+    await flush(() => false);
+    await commit.release();
+    await said('Added 1 item');
+    Object.assign(session().candidates.find((c) => c.rawCode === '999')!, { decision, resolution: 'matched', release: release(9, HEAT) });
+
+    await leave(view);
+
+    expect(lines()).toEqual([['999', 1, 0]]);
+  });
+
+  it.each([
+    ['during the offer', false],
+    ['while the finished scan is read', true],
+  ])('is forgotten at a sign-out %s', async (_when, reading) => {
+    const view = await addWithLateCode();
+    const read = holdNext('get', SNAPSHOT);
+    if (reading) await leave(view);
+    await act(async () => void clearTrayData());
+    if (!reading) await act(async () => void (await view.unmount()));
+    await read.release();
+
+    expect(lines()).toEqual([]);
+  });
+
+  it('is not sent again when the person saw its row and left it', async () => {
+    seed([row('Alien', 1)]);
+    server.use(http.post(COMMIT, () => HttpResponse.error(), { once: true }));
+    const view = await open();
+    await press('Add 1 item');
+    await said(ADD_UNCONFIRMED);
+    sent('999');
+    const late = row(HEAT, 2, { rawCode: '999', alreadyOwnedCount: 1 });
+    session().candidates.push(late);
+    await act(async () => void useCardsStore.getState().merge([late]));
+
+    await press('Add 1 item');
+    await said('Added 1 item');
+    await leave(view);
+
+    expect(lines()).toEqual([]);
   });
 
   it('leaves behind what the person saw, skipped or not', async () => {
@@ -399,11 +522,263 @@ describe('a code the server takes just before Add', () => {
     sent('111');
     sent('222');
     sent('333');
-    await open();
+    const view = await open();
     await press('Add 1 item');
     await said('Added 1 item');
-    await wait();
+    await leave(view);
 
     expect(lines()).toEqual([]);
+  });
+});
+
+const pickRow = () =>
+  candidate({
+    resolution: 'ambiguous',
+    release: null,
+    alternatives: [release(2, 'Dune A', { format: 'paperback' }), release(3, 'Dune B', { format: 'hardcover' })] as never,
+  });
+/** An Add whose answer is lost although the server added what it had. */
+const loseAdd = async (rows: CandidateDto[]) => {
+  seed(rows);
+  reviewMock.loseNextCommitAnswer = true;
+  const view = await open();
+  await press('Add 1 item');
+  await said(ADD_UNCONFIRMED);
+  return view;
+};
+/** The events say what the server did with a row. */
+const told = (row_: CandidateDto) => act(async () => void useCardsStore.getState().merge([{ ...session().candidates.find((c) => c.id === row_.id)!, changeSeq: 900 }]));
+const arrive = async (late: CandidateDto) => {
+  session().candidates.push(late);
+  await act(async () => void useCardsStore.getState().merge([late]));
+};
+const LEFT_OUT = 'Added 1 item. 1 title was left out.';
+
+describe('a retry that only gets the first answer back', () => {
+  it('names a row that arrived in between, although the count matches', async () => {
+    const alien = row('Alien', 1);
+    await loseAdd([alien]);
+    const late = row('Heat', 2, { changeSeq: 201 });
+    session().candidates.push(late);
+    await act(async () => void useCardsStore.getState().merge([{ ...session().candidates[0]!, changeSeq: 900 }, late]));
+
+    await press('Add 1 item');
+
+    await said(LEFT_OUT);
+  });
+
+  it('names a row picked in between', async () => {
+    const alien = row('Alien', 1);
+    const pick = pickRow();
+    await loseAdd([alien, pick]);
+    await arrive(row('Heat', 4));
+    await told(alien);
+    await act(async () => void fireEvent.press(await screen.findByLabelText(/^Select Dune A/)));
+
+    await press('Add 2 items');
+
+    await said('Added 1 item. 2 titles were left out.');
+  });
+
+  it('names the row ticked instead of the added one', async () => {
+    await loseAdd([row('Alien', 1)]);
+    await arrive(row('Heat', 2));
+    await press('2 items ready. Show them');
+    await press('Add Alien');
+
+    await press('Add 1 item');
+
+    await said(LEFT_OUT);
+  });
+});
+
+describe('when the events tell what became of an Add', () => {
+  it('says what was added and lets go of the scan when nothing is left to add', async () => {
+    const alien = row('Alien', 1);
+    await loseAdd([alien]);
+
+    await told(alien);
+
+    await said('Added 1 item');
+    expect(screen.queryByText(ADD_UNCONFIRMED)).toBeNull();
+    expect(tray().sessionId).toBeNull();
+  });
+
+  it('says what was added and keeps a row that is still listed', async () => {
+    const alien = row('Alien', 1);
+    await loseAdd([alien, candidate({ resolution: 'not_found', release: null, rawCode: '333' })]);
+
+    await told(alien);
+
+    await said('Added 1 item');
+    expect(screen.queryByText(ADD_UNCONFIRMED)).toBeNull();
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('carries a late code then, as after any Add', async () => {
+    const alien = row('Alien', 1, { rawCode: '111' });
+    seed([alien]);
+    sent('111');
+    const commit = holdNext('post', COMMIT);
+    reviewMock.loseNextCommitAnswer = true;
+    await open();
+    await press('Add 1 item');
+    scan('999');
+    await flush(() => false);
+    await commit.release();
+    await said(ADD_UNCONFIRMED);
+
+    await told(alien);
+    await wait();
+
+    expect(lines()).toEqual([['999', 1, 0]]);
+  });
+
+  it('keeps the message while the scan is open', async () => {
+    const alien = row('Alien', 1);
+    seed([alien]);
+    server.use(http.post(COMMIT, () => HttpResponse.error(), { once: true }));
+    await open();
+    await press('Add 1 item');
+    await said(ADD_UNCONFIRMED);
+
+    await act(async () => void useCardsStore.getState().merge([{ ...alien, createdItemId: 'auto', changeSeq: 900 }]));
+    await wait();
+
+    await said(ADD_UNCONFIRMED);
+    expect(tray().sessionId).toBe(SESSION);
+  });
+});
+
+describe('what an Add says', () => {
+  it('keeps the cause when the commit never went out', async () => {
+    seed([row('Alien', 1)]);
+    server.use(http.patch(PATCH, () => HttpResponse.error()));
+    await open();
+
+    await press('Add 1 item');
+
+    await said("Couldn't reach your server. Check your connection and try again. Nothing was added, and your picks are still checked.");
+  });
+
+  it('says what was added when the server says the scan was added already', async () => {
+    const alien = row('Alien', 1);
+    seed([alien]);
+    server.use(
+      http.post(COMMIT, () => {
+        session().status = 'committed';
+        session().candidates[0]!.createdItemId = 'item-1';
+        return conflict('scan.already_committed', 'This scan session was already added to the library.');
+      }),
+    );
+    await open();
+
+    await press('Add 1 item');
+
+    await said('Added 1 item');
+    expect(screen.queryByText(/already added|Nothing was added/)).toBeNull();
+    expect(screen.queryByLabelText('Undo')).toBeNull();
+    expect(tray().sessionId).toBeNull();
+  });
+
+  it('asks again when it cannot read a scan that was added already', async () => {
+    seed([row('Alien', 1)]);
+    await open();
+    await screen.findByLabelText('Add 1 item');
+    server.use(
+      http.post(COMMIT, () => conflict('scan.already_committed', 'x')),
+      http.get(SNAPSHOT, () => HttpResponse.error()),
+    );
+
+    await press('Add 1 item');
+
+    await said(ADD_UNCONFIRMED);
+  });
+
+  it.each([
+    ['a 409 in the server’s words', 409, 'One of the accepted items cannot be added any more.'],
+    ['another refusal in the app’s words', 403, "You don't have permission to change this library."],
+  ])('gives %s after a lost answer', async (_how, status, line) => {
+    await loseAdd([row('Alien', 1)]);
+    server.use(http.post(COMMIT, () => HttpResponse.json({ status, title: 'Conflict', detail: 'One of the accepted items cannot be added any more.' }, { status })));
+
+    await press('Add 1 item');
+
+    await said(line);
+  });
+
+  it('claims nothing when a retry is refused before the commit', async () => {
+    const alien = row('Alien', 1);
+    await loseAdd([alien]);
+    await act(async () => void useCardsStore.getState().merge([pickRow()]));
+    await act(async () => void fireEvent.press(await screen.findByLabelText(/^Select Dune A/)));
+    server.use(http.patch(PATCH, () => HttpResponse.json({ status: 403, title: 'Forbidden' }, { status: 403 })));
+
+    await press('Add 2 items');
+
+    await said("You don't have permission to change this library.");
+  });
+
+  it('keeps the scan when a retry cannot get as far as the commit', async () => {
+    await loseAdd([row('Alien', 1)]);
+    await act(async () => void useCardsStore.getState().merge([pickRow()]));
+    await act(async () => void fireEvent.press(await screen.findByLabelText(/^Select Dune A/)));
+    server.use(http.patch(PATCH, () => HttpResponse.error()));
+    await press('Add 2 items');
+
+    scan('999');
+    await flush();
+
+    expect(tray().sessionId).toBe(SESSION);
+  });
+
+  it('uses a new key when the options change between the taps', async () => {
+    seed([row('Alien', 1)]);
+    server.use(http.post(COMMIT, () => HttpResponse.error(), { once: true }));
+    const { result } = await renderReview(SESSION);
+    await waitFor(() => expect(result.current.count).toBe(1));
+    const sentKeys: (string | null)[] = [];
+    server.events.on('request:start', ({ request }) => void (request.url.endsWith('/commit') && sentKeys.push(request.headers.get('Idempotency-Key'))));
+    await act(async () => void (await result.current.commit()));
+    await act(async () => result.current.setStatus('wishlist'));
+
+    await act(async () => void (await result.current.commit()));
+
+    server.events.removeAllListeners();
+    expect(sentKeys).toHaveLength(2);
+    expect(sentKeys[1]).not.toBe(sentKeys[0]);
+    expect(result.current.toast?.message).toBe('Added 1 item');
+  });
+
+  it.each([
+    ['another scan', false],
+    ['the same scan after Undo', true],
+  ])('forgets the lost answer for %s', async (_which, undone) => {
+    const OTHER = 'a0000000-0000-4000-8000-000000000020';
+    seed([row('Alien', 1)]);
+    if (undone) reviewMock.loseNextCommitAnswer = true;
+    else server.use(http.post(COMMIT, () => HttpResponse.error(), { once: true }));
+    const view = await renderReview(SESSION);
+    const hook = view.result;
+    await waitFor(() => expect(hook.current.count).toBe(1));
+    await act(async () => void (await hook.current.commit()));
+    if (undone) {
+      await act(async () => void (await hook.current.commit()));
+      await act(async () => void (await hook.current.undo()));
+    } else {
+      scanMock.sessions.set(OTHER, { id: OTHER, libraryId: MOCK_LIBRARY_ID, seq: 100, candidates: [row('Heat', 2)], answers: new Map(), status: 'open', provisionals: [] });
+      await act(async () => {
+        useCardsStore.getState().reset();
+        tray().setSessionId(OTHER);
+      });
+      await act(async () => void (await view.rerender(OTHER)));
+    }
+    await waitFor(() => expect(hook.current.list.map((c) => c.decision)).toHaveLength(1));
+    server.use(http.post(COMMIT, () => HttpResponse.json({ status: 422, title: 'x' }, { status: 422 })));
+    await act(async () => hook.current.tick(hook.current.list[0]!, true));
+
+    await act(async () => void (await hook.current.commit()));
+
+    expect(hook.current.commitError).toContain('Nothing was added');
   });
 });

@@ -7,18 +7,39 @@ import { watchSignOut } from '@/features/scan/tray/storage';
 import type { TrayLine } from '@/features/scan/tray/tray';
 import type { TrayStore } from '@/features/scan/tray/trayStore';
 
+/** The codes an Add left behind, until it is known that they go to the next scan. */
+export type Late = { sessionId: string; send(): void; drop(): void };
+
 /**
- * `lines` are the added scan's tray lines that had no card on screen. Only a row the server still holds undecided and unadded is
- * carried: what was added, skipped, kept or discarded is settled. When the server cannot be
- * asked, nothing is carried.
+ * `lines` are the added scan's tray lines that had no card on screen. Nothing is sent while Undo can still bring that scan back,
+ * which has these codes: `send` once it cannot, `drop` when it has or may have. A sign-out forgets them.
  */
-export async function carryOver(sessionId: string, lines: readonly TrayLine[], tray: StoreApi<TrayStore>): Promise<void> {
+export function holdLate(sessionId: string, lines: readonly TrayLine[], tray: StoreApi<TrayStore>): Late {
   const signedOut = watchSignOut();
+  let over = false;
+  return {
+    sessionId,
+    drop: () => {
+      over = true;
+    },
+    send: () => {
+      if (over) return;
+      over = true;
+      void carryOver(sessionId, lines, tray, signedOut);
+    },
+  };
+}
+
+/**
+ * Only a row the server holds unadded and not rejected is carried, whether or not its lookup has finished: what was added,
+ * skipped, kept or discarded is settled. When the server cannot be asked, nothing is carried.
+ */
+async function carryOver(sessionId: string, lines: readonly TrayLine[], tray: StoreApi<TrayStore>, signedOut: () => boolean): Promise<void> {
   const snapshot = await loadSessionSnapshot(sessionId).catch(() => undefined);
   if (!snapshot || signedOut()) return;
   const late = new Set(
     withoutDiscarded(snapshot.candidates)
-      .filter((c) => !c.createdItemId && c.decision === 'undecided')
+      .filter((c) => !c.createdItemId && c.decision !== 'rejected')
       .map((c) => c.rawCode),
   );
   const again = lines.filter((l) => late.has(l.code));
