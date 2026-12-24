@@ -1075,3 +1075,138 @@ describe('the copies Add adds are the copies on screen', () => {
     expect(reviewMock.made.get(SESSION)).toHaveLength(2);
   });
 });
+
+describe('a tap on More or Fewer copies counts at once', () => {
+  const COPIES = 'Details for Alien';
+  /** Holds the answer to the next change of copies: released, the server takes it and answers, or the connection fails. */
+  const holdCopies = (outcome: 'answers' | 'fails' = 'answers') => {
+    const g = gate();
+    server.use(
+      http.patch(
+        PATCH,
+        async () => {
+          await g.held;
+          return outcome === 'fails' ? HttpResponse.error() : undefined;
+        },
+        { once: true },
+      ),
+    );
+    return g;
+  };
+  const openRow = async (copies: number) => {
+    seed([row('Alien', 1, { copies })]);
+    await open();
+    await press('1 item ready. Show it');
+    await press(COPIES);
+  };
+  /** The row's own line and the sheet both say the number. */
+  const shows = (copies: number) => {
+    expect(screen.getByText(String(copies))).toBeTruthy();
+    if (copies > 1) expect(screen.getByText(new RegExp(`${copies} copies`))).toBeTruthy();
+    else expect(screen.queryByText(/\d copies/)).toBeNull();
+  };
+
+  describe.each([
+    ['More copies', 1, 2],
+    ['Fewer copies', 2, 1],
+  ])('%s', (button, from, to) => {
+    const added = `Added ${to} ${to === 1 ? 'item' : 'items'}`;
+
+    it.each(['answers', 'fails'] as const)('adds the new number when the change %s while the Add is on its way', async (outcome) => {
+      await openRow(from);
+      const change = holdCopies(outcome);
+      await press(button);
+      shows(to);
+      const commit = holdNext('post', COMMIT);
+
+      await press('Add 1 item');
+      await change.release();
+      shows(to);
+      await commit.release();
+
+      await said(added);
+      expect(reviewMock.made.get(SESSION)).toHaveLength(to);
+    });
+
+    it('adds the new number when the change is answered only after the Add', async () => {
+      await openRow(from);
+      const change = holdCopies();
+      await press(button);
+
+      await press('Add 1 item');
+      await said(added);
+      await change.release();
+
+      expect(reviewMock.made.get(SESSION)).toHaveLength(to);
+      await press('Undo');
+      await said('Undone. What you scanned is back in Review.');
+      expect(session().candidates[0]!.copies).toBe(to);
+    });
+
+    it('goes back to the last known number when the change fails before Add is tapped', async () => {
+      await openRow(from);
+      const change = holdCopies('fails');
+      await press(button);
+      shows(to);
+
+      await change.release();
+
+      shows(from);
+      expect(screen.getByRole('alert')).toBeTruthy();
+    });
+  });
+
+  it('counts quick taps up from the number shown, and an older answer does not take it back', async () => {
+    await openRow(1);
+    const first = holdCopies();
+    await press('More copies');
+    await press('More copies');
+    shows(3);
+
+    await first.release();
+
+    shows(3);
+    expect(session().candidates[0]!.copies).toBe(3);
+    await press('Add 1 item');
+    await said('Added 3 items');
+    expect(reviewMock.made.get(SESSION)).toHaveLength(3);
+  });
+
+  it('keeps the newest number when an older change fails', async () => {
+    await openRow(1);
+    const first = holdCopies('fails');
+    await press('More copies');
+    await press('More copies');
+
+    await first.release();
+
+    shows(3);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the own status and condition of a row with two copies', async () => {
+    await openRow(2);
+    await press('Status for Alien: Wishlist');
+    await press('Condition Mint');
+
+    await press('Add 1 item');
+
+    await said('Added 2 items');
+    expect(reviewMock.commits[0]!.body!.overrides).toEqual([{ candidateId: session().candidates[0]!.id, status: 'wishlist', condition: 'mint', copies: 2 }]);
+  });
+
+  it('still offers Undo when a landed Add is learned of after a change of copies', async () => {
+    await openRow(1);
+    reviewMock.loseNextCommitAnswer = true;
+    await press('Add 1 item');
+    await said(ADD_UNCONFIRMED);
+    await press('More copies');
+    await wait();
+
+    await press('Add 1 item');
+
+    await said('Added 1 item');
+    expect(screen.getByLabelText('Undo')).toBeTruthy();
+    expect(reviewMock.made.get(SESSION)).toHaveLength(1);
+  });
+});

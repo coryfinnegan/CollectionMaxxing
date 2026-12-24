@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import type { StoreApi } from 'zustand/vanilla';
-import type { CandidateDto, DecideCandidateRequest, ReleaseDto } from '@/api/generated/models';
+import type { CandidateDto, CommitResultDto, DecideCandidateRequest, ReleaseDto } from '@/api/generated/models';
 import { newIdempotencyKey } from '@/features/item/etag';
 import { invalidateLibraryItems } from '@/features/item/useItem';
 import { useCardsStore } from '@/features/scan/cards/cardsStore';
@@ -125,9 +125,20 @@ export function useReview({
   const undoing = useRef(false);
   /** Rows whose copies were changed on this screen: the commit says their number, whether or not the change was answered. */
   const recounted = useRef(new Set<string>());
+  /** The number a tap on More or Fewer copies asked for, shown in place of the server's until that change is answered. */
+  const [asked, setAsked] = useState<Readonly<Record<string, number>>>({});
+  /** Per row: the newest tap, and the change on its way. One at a time, so an older one cannot land on top of a newer one. */
+  const taps = useRef(new Map<string, number>());
+  const changing = useRef(new Map<string, Promise<unknown>>());
+  /** Rows an Add was tapped with: their number stays as it was at that tap, even when the change then fails. */
+  const tappedToAdd = useRef(new Set<string>());
+  const unask = useCallback((id: string) => setAsked(({ [id]: _was, ...rest }) => rest), []);
   const attempt = useRef<{ signature: string; body: string; key: string } | null>(null);
-  /** The scan of an Add that got no answer (the server may have added it), with the codes the person saw at that Add. */
-  const unconfirmed = useRef<{ sessionId: string; saw: ReadonlySet<string> } | null>(null);
+  /**
+   * The scan of an Add that got no answer (the server may have added it), with the codes the person saw at that Add, and each
+   * request that went out for it: sent again as it was, the one that landed gets its own answer, and with it the Undo.
+   */
+  const unconfirmed = useRef<{ sessionId: string; saw: ReadonlySet<string>; sends: readonly (() => Promise<CommitResultDto>)[] } | null>(null);
   /** Codes too late for the last Add: they wait while its Undo is offered. */
   const late = useRef<Late | null>(null);
   const left = useRef(false);
@@ -161,7 +172,7 @@ export function useReview({
 
   const dismissCelebration = useCallback(() => setCelebration(null), []);
 
-  const list = useMemo(() => reviewable(Object.values(byId)), [byId]);
+  const list = useMemo(() => reviewable(Object.values(byId)).map((c) => (asked[c.id] === undefined ? c : { ...c, copies: asked[c.id]! })), [byId, asked]);
   // The walk (#833): one card at a time, saved per session so it survives a kill and a trip to the camera.
   const walkStore = getWalkStore();
   const savedWalk = useStore(walkStore, (s) => (sessionId ? s.walks[sessionId] : undefined));
@@ -331,6 +342,10 @@ export function useReview({
   /** Takes the added scan off the phone's screen and tray. Its codes with no card in `saw` are held for the next scan. */
   const closeAdded = (id: string, saw: ReadonlySet<string>, close: () => void) => {
     setSkipped([]); // its skipped rows can no longer be put back
+    // The commit said the numbers: a change still waiting its turn is not sent, and none of them is shown over the server's.
+    for (const [row, tap] of taps.current) taps.current.set(row, tap + 1);
+    tappedToAdd.current.clear();
+    setAsked({});
     // A code with no card on screen may have reached the server too late to be added: it moves to the next scan.
     const unseen = store.getState().lines.filter((l) => !saw.has(l.code));
     close();
@@ -556,6 +571,7 @@ export function useReview({
     const counted = [...committable(list, draft), ...picked(list, draft), ...rescued]; // the rows the button's number is
     // The codes the person has decided on: those with a card at the first Add, and on a retry also those left unticked since.
     const saw = new Set(before ? [...before.saw, ...codesLeft(list, counted)] : codesSeen());
+    for (const c of counted) tappedToAdd.current.add(c.id);
     let sent = false;
     // What the phone still owes the server goes first. A keep or a discard queued offline would be refused once the commit
     // closes the session, and a discarded row that was accepted on a scanner card would still be added.
@@ -603,8 +619,19 @@ export function useReview({
     // first answer back.
     const same = attempt.current?.signature === signature || (retrying && attempt.current?.body === body);
     if (!attempt.current || !same) attempt.current = { signature, body, key: newIdempotencyKey() };
+    const { key } = attempt.current;
+    const again = () => commitDraft(sessionId, fresh, settled, key);
     try {
-      const result = await commitDraft(sessionId, fresh, settled, attempt.current.key, () => (sent = true));
+      // Added already, after a lost answer: the earlier request can be the one that landed, with other numbers than this one.
+      const result = await commitDraft(sessionId, fresh, settled, key, () => (sent = true)).catch(async (error: unknown) => {
+        if (error instanceof ApiError && error.problem.code === 'scan.already_committed') {
+          for (const earlier of before?.sends ?? []) {
+            const first = await earlier().catch(() => undefined);
+            if (first) return first;
+          }
+        }
+        throw error;
+      });
       // A retry can get the first Add's answer, whose number can be for other rows: only the scan says which went in. It is
       // read before anything is let go of, and until it is, the Add stays unconfirmed, with its key and rows.
       const after =
@@ -670,7 +697,7 @@ export function useReview({
         if (session?.status === 'committed') return sayAdded(sessionId, addedCount(session.candidates), saw, false, missing(session.candidates, counted));
         lost = true; // it cannot be read now: Add asks again
       }
-      if (lost && sent) unconfirmed.current = { sessionId, saw };
+      if (lost && sent) unconfirmed.current = { sessionId, saw, sends: [...(before?.sends ?? []), again] };
       if (shownScan.current === view && lost) unanswered.current = holdScan(sessionId);
       // Once a commit has gone out with no answer, it can no longer be said that nothing was added.
       if (retrying) setCommitError(lost ? ADD_UNCONFIRMED : refusal(error));
@@ -821,8 +848,27 @@ export function useReview({
       }),
     discard: (c: CandidateDto) => onRow(c.id, () => settle([c], discardCandidates({ libraryId, sessionId: requireSession(), candidates: [c], tray: store }))),
     setCopies: (c: CandidateDto, copies: number) => {
+      const next = Math.max(1, copies);
+      const tap = (taps.current.get(c.id) ?? 0) + 1;
+      const newest = () => taps.current.get(c.id) === tap;
+      taps.current.set(c.id, tap);
       recounted.current.add(c.id);
-      return onRow(c.id, () => patchCandidate(requireSession(), c.id, { copies: Math.max(1, copies) }));
+      tappedToAdd.current.delete(c.id);
+      setAsked((now) => ({ ...now, [c.id]: next }));
+      return onRow(c.id, async () => {
+        const send = (changing.current.get(c.id) ?? Promise.resolve()).then(async () => {
+          if (newest()) await patchCandidate(requireSession(), c.id, { copies: next });
+        });
+        changing.current.set(c.id, send.catch(() => undefined));
+        try {
+          await send;
+          if (newest()) unask(c.id);
+        } catch (error) {
+          if (!newest()) return; // a newer tap has taken over
+          if (!tappedToAdd.current.has(c.id)) unask(c.id); // back to the last number the server gave
+          throw error;
+        }
+      });
     },
     edit: (c: CandidateDto, edits: Pick<DecideCandidateRequest, 'format' | 'platform' | 'edition'>) => onRow(c.id, () => patchCandidate(requireSession(), c.id, edits)),
     search: (c: CandidateDto, text: string) => onRow(c.id, () => searchCandidate(requireSession(), c.id, text, contextWorkIdsFor(c, list))),
