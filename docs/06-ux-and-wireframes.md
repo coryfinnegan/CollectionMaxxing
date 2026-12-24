@@ -6,7 +6,7 @@ This doc holds the same screens as ASCII wireframes plus the interaction rules b
 ## UX principles
 
 1. **One scanner, no modes.** Scan is the centre tab. You point the camera at barcodes, a single cart or sleeve, or a whole shelf, and it works out which it's looking at. There's nothing to pick. Later it can also be an iOS Control Center button and an Action Button shortcut.
-2. **Never block on the network.** Codes appear on the receipt the instant they're decoded. Titles fill in as they resolve.
+2. **Never block on the network.** Codes are counted the instant they're decoded. Titles fill in as they resolve.
 3. **Review before commit, but make the happy path one tap.** If everything matched, the button just says **Add 12 items**.
 4. **Duplicates are surfaced, never silently added.**
 5. **One-handed and basement-proof.** Controls are bottom-anchored, the torch is one tap, and haptics and sound confirm every scan.
@@ -15,7 +15,7 @@ This doc holds the same screens as ASCII wireframes plus the interaction rules b
 
 ## Visual direction (used by the mockups)
 
-**Concept: the shelf and the receipt.** The library is drawn as shelves: covers keep their real proportions and sit on a common baseline, so a VHS clamshell stands taller than a paperback and an N64 cartridge is wider than tall. Scanning borrows the checkout counter: every barcode prints a line onto a **receipt tray** that grows at the bottom of the scanner. That receipt is the one bold element. Everything else stays quiet so the cover art can be loud.
+**Concept: the shelf.** The library is drawn as shelves: covers keep their real proportions and sit on a common baseline, so a VHS clamshell stands taller than a paperback and an N64 cartridge is wider than tall. Scanning counts every find on the bar at the bottom of the scanner. Everything else stays quiet so the cover art can be loud.
 
 | Token | Value | Use |
 |---|---|---|
@@ -132,7 +132,7 @@ flowchart TD
 │ └──────────┘ └──────────┘ └────────  │
 │   Photos       ( ◯ )        Torch    │  ← import from Photos · shutter
 │ ──────────────────────────────────── │
-│ 17 items · 2 processing    Review ›  │  ← pull up for the full receipt
+│ 17 items · 2 processing    Review ›  │  ← opens Review
 └──────────────────────────────────────┘
 ```
 
@@ -141,7 +141,7 @@ This follows the Flippr scanner from the reel you shared: aim, get an instant **
 - **Barcodes** are read the instant they're in view, as many as fit in the frame. No tap.
 - **No barcode in view?** When the camera is steady on something with a title (a cart, a sleeve, a box, a disc, a shelf), it takes a picture by itself. The big shutter does the same on demand. It never snaps the same view twice, and a barcode in view always wins.
 - **Result cards**, newest first. Each card has the artwork, the title, the format or platform, and either **"You own 1"** (with two short haptic taps) or **+ Add** / **Wishlist**. **+ Add** adds that one item right away; otherwise everything waits for Review. Tap a card for its detail (M4).
-- **Status bar:** "17 items · 2 processing". **Review ›** batch-adds the lot. Pull the bar up for the full receipt list: swipe to remove, +1 for a second copy, QUEUED while offline.
+- **Status bar:** "17 items · 2 processing". **Review ›** batch-adds the lot. There is no list to pull up (#451): scanning the same code again says "Already in this scan. Add copies in Review."
 - **Photos:** import shelf pictures you've already taken, several at once.
 - **After a shutter snap of a shelf, your photo stays on screen** in the camera's place, each spine found so far outlined in amber. One line under it says where the read is: "Reading the shelf…", then "About 12 found" while it is still coming in, then "12 found". Two buttons work from the first moment: **Keep scanning** puts the camera back, and **Review** (with the scan's count) opens Review. Auto-snap and barcode reads pause while the photo is held. A phone row with no box is counted but not outlined.
 - Closing the scanner with unreviewed items asks **Review**, **Keep for later** or **Discard**. At a thrift store: scan, read the cards, close, Discard.
@@ -206,6 +206,10 @@ This follows the Flippr scanner from the reel you shared: aim, get an instant **
 - **Add to** and **Status** apply to all lines. Any line can override them.
 - Tapping a row opens the candidate sheet: alternatives, edit format/platform/edition, copies, condition.
 - The button count always equals the checked rows. After commit: toast "Added 11 items", with an **Undo** that lasts 10 seconds.
+- **Copies:** "More copies" and "Fewer copies" change the number on the row at once, from 1 to 99, and Add creates the number shown. A change that fails before Add is tapped goes back to the last saved number, with a message. After the tap the number stays, and Add creates it.
+- **A suggestion is never an answer.** An edition the server suggests is not added until you answer the card or tap the edition, and a card that comes up because you rejected another starts unticked.
+- **When the answer to Add or Undo is lost**, the app says only what it knows: "Couldn't confirm the add. Tap Add again. Nothing is added twice." and "Couldn't confirm the undo. Tap Undo again." When a title the button counted did not go in, the toast says how many: "Added 1 item. 1 title was left out."
+- **A code read just before Add** that the Add did not include goes to the next scan once Undo is no longer offered. After an Undo it comes back with the reopened scan.
 
 **On a phone, Review is a walk, one card at a time (#833).** The list above is what a wide screen shows, and what **See all** opens on a phone.
 
@@ -399,11 +403,11 @@ Pair with the QR code from the web app → Face ID app lock (optional) → empty
 
 ### Batch a box of games
 
-Open Scan → lay 8 cases face-down → hold the phone 30–40 cm above → 8 lines print onto the receipt → swap in the next 8 → … → **Review 40 items** → set **Add to: Garage › Bin 4** → **Add 39 items** (1 already owned, skipped).
+Open Scan → lay 8 cases face-down → hold the phone 30–40 cm above → the count goes up by 8 → swap in the next 8 → … → **Review 40 items** → set **Add to: Garage › Bin 4** → **Add 39 items** (1 already owned, skipped).
 
 ### A box of loose cartridges
 
-Scan → hold up the first cart → it snaps by itself → hold up the next cart → … Each picture prints onto the receipt and resolves within a few seconds → after 12 carts, **Review 12 items** → two land in **Pick one** (*Super Mario 64* vs *Super Mario 64 DS*-style near-misses), shown with artwork beside your photo → **Add 12 items** with completeness already set to *Cart only*.
+Scan → hold up the first cart → it snaps by itself → hold up the next cart → … Each picture is counted and resolves within a few seconds → after 12 carts, **Review 12 items** → two land in **Pick one** (*Super Mario 64* vs *Super Mario 64 DS*-style near-misses), shown with artwork beside your photo → **Add 12 items** with completeness already set to *Cart only*.
 
 ### A VHS bin with no barcodes
 
