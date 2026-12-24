@@ -53,6 +53,9 @@ export const picked = (list: readonly CandidateDto[], draft: Draft): CandidateDt
 export const committable = (list: readonly CandidateDto[], draft: Draft): CandidateDto[] =>
   list.filter((c) => canCommit(c, groupOf(c)) && isChecked(draft, c));
 
+/** The most copies one row can have (the server's `ScanningOptions.MaxCopies`). */
+export const MAX_COPIES = 99;
+
 /**
  * The commit says how many copies the person saw (#964): the server's number can differ, when the answer to a change was lost or
  * another phone changed it. Only for a row whose number was seen as one (more than one copy) or changed here (`recounted`); a

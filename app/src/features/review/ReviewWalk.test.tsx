@@ -918,3 +918,55 @@ describe('motion and access', () => {
     expect(screen.queryByTestId('match-reel')).toBeNull();
   });
 });
+
+describe("the walk card's copies follow the list's rule", () => {
+  const tap = async (label: string | RegExp) => {
+    const target = await screen.findByLabelText(label);
+    await act(async () => void fireEvent.press(target));
+  };
+  const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 100))));
+  /** A card with its details open, and every change of copies held until the test lets it through. */
+  const openDetails = async () => {
+    // Numbered below the mock session's own sequence, so each answer of the mock is newer than the row.
+    const row = serverRead('Emma', 2, { seq: 1, changeSeq: 1 });
+    seed([row]);
+    await open();
+    await tap(/^Fix Emma/);
+    await tap(/^More ways to fix/);
+    let release: (fails: boolean) => void = () => undefined;
+    const held = new Promise<boolean>((resolve) => (release = resolve));
+    server.use(
+      http.patch('*/api/v1/scan-sessions/:id/candidates/:cid', async ({ request }) => {
+        const { copies } = (await request.clone().json()) as { copies?: number };
+        if (copies === undefined) return undefined;
+        return (await held) ? HttpResponse.error() : undefined;
+      }),
+    );
+    return async (fails = false) => {
+      release(fails);
+      await settle();
+    };
+  };
+
+  it('counts quick taps at once, before any answer', async () => {
+    const answer = await openDetails();
+
+    await tap('More copies');
+    await tap('More copies');
+
+    expect(screen.getByText('3')).toBeTruthy();
+    await answer();
+    expect(screen.getByText('3')).toBeTruthy();
+  });
+
+  it('goes back to the last known number when the change fails', async () => {
+    const answer = await openDetails();
+    await tap('More copies');
+    expect(screen.getByText('2')).toBeTruthy();
+
+    await answer(true);
+
+    expect(screen.queryByText('2')).toBeNull();
+    expect(screen.getByText('1')).toBeTruthy();
+  });
+});

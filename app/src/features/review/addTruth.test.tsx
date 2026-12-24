@@ -1195,7 +1195,7 @@ describe('a tap on More or Fewer copies counts at once', () => {
     expect(reviewMock.commits[0]!.body!.overrides).toEqual([{ candidateId: session().candidates[0]!.id, status: 'wishlist', condition: 'mint', copies: 2 }]);
   });
 
-  it('still offers Undo when a landed Add is learned of after a change of copies', async () => {
+  it('offers no Undo, and sends no earlier request again, when a landed Add is learned of after a change of copies', async () => {
     await openRow(1);
     reviewMock.loseNextCommitAnswer = true;
     await press('Add 1 item');
@@ -1206,7 +1206,102 @@ describe('a tap on More or Fewer copies counts at once', () => {
     await press('Add 1 item');
 
     await said('Added 1 item');
-    expect(screen.getByLabelText('Undo')).toBeTruthy();
+    expect(screen.queryByLabelText('Undo')).toBeNull();
+    expect(keys()).toHaveLength(2);
     expect(reviewMock.made.get(SESSION)).toHaveLength(1);
+  });
+
+  /** Holds every change of copies until the test answers it, in the order they were sent. */
+  const holdEveryCopies = () => {
+    const sentCopies: number[] = [];
+    const waiting: { open(fails: boolean): void }[] = [];
+    server.use(
+      http.patch(PATCH, async ({ request }) => {
+        const { copies } = (await request.clone().json()) as { copies?: number };
+        if (copies === undefined) return undefined;
+        sentCopies.push(copies);
+        const fails = await new Promise<boolean>((resolve) => waiting.push({ open: resolve }));
+        return fails ? HttpResponse.error() : undefined;
+      }),
+    );
+    const answer = async (n: number, fails = false) => {
+      waiting[n]!.open(fails);
+      await wait();
+    };
+    return { sentCopies, answer };
+  };
+  /** Another phone's change, as the events bring it. */
+  const heard = (copies: number) =>
+    act(async () => {
+      const now = Object.values(useCardsStore.getState().byId)[0]!;
+      useCardsStore.getState().merge([{ ...now, copies, seq: now.seq + 100, changeSeq: now.changeSeq + 100 }]);
+    });
+
+  it('stops at 99 copies', async () => {
+    await openRow(98);
+    const change = holdEveryCopies();
+
+    await press('More copies');
+    await press('More copies');
+
+    shows(99);
+    await press('Add 1 item');
+    await said('Added 99 items');
+    expect(change.sentCopies).toEqual([99]);
+  });
+
+  it('shows a later change from another phone once the tap is answered', async () => {
+    await openRow(1);
+    await press('More copies');
+    await wait();
+
+    await heard(5);
+
+    shows(5);
+  });
+
+  it('keeps the asked number until the newest change is answered, and never sends the ones in between', async () => {
+    await openRow(1);
+    const change = holdEveryCopies();
+    await press('More copies');
+    await press('More copies');
+    await press('More copies');
+
+    await change.answer(0);
+
+    shows(4);
+    await change.answer(1);
+    shows(4);
+    expect(change.sentCopies).toEqual([2, 4]);
+  });
+
+  it('goes back again after a tap made later than an Add that was refused', async () => {
+    await openRow(1);
+    server.use(http.post(COMMIT, () => HttpResponse.json({ status: 403, title: 'Forbidden' }, { status: 403 }), { once: true }));
+    await press('Add 1 item');
+    await screen.findByText(/Nothing was added/);
+    const change = holdEveryCopies();
+    await press('More copies');
+
+    await change.answer(0, true);
+
+    shows(1);
+  });
+
+  it('after the Add, sends no change still waiting and shows the server number again', async () => {
+    await openRow(1);
+    const change = holdEveryCopies();
+    await press('More copies');
+    await press('More copies');
+    await press('Add 1 item');
+    await said('Added 3 items');
+    await press('Undo');
+    await said('Undone. What you scanned is back in Review.');
+
+    await change.answer(0, true);
+    await heard(5);
+
+    expect(change.sentCopies).toEqual([2]);
+    expect(screen.getAllByText(/5 copies/).length).toBeGreaterThan(0);
   });
 });

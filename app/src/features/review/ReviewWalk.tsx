@@ -66,7 +66,8 @@ export function ReviewWalk({ review, libraryId, onOpenResult, onScanBarcode, onS
     for (const c of [...review.list, ...Object.values(cardsSkipped), ...review.skipped.map((r) => r.candidate)]) out[c.id] = placeOf(c, { snaps, stored });
     return out;
   }, [review.list, review.skipped, cardsSkipped, snaps, stored]);
-  const find = (id: string): CandidateDto | undefined => byId[id] ?? cardsSkipped[id] ?? review.skipped.find((r) => r.candidate.id === id)?.candidate;
+  // The list first: it shows the number of copies asked for, which the raw row does not have yet.
+  const find = (id: string): CandidateDto | undefined => review.list.find((c) => c.id === id) ?? byId[id] ?? cardsSkipped[id] ?? review.skipped.find((r) => r.candidate.id === id)?.candidate;
   const exists = (id: string) => !!byId[id] || (!!cardsSkipped[id] && !review.serverGone.has(id));
 
   // The rows that need the person join the saved walk at its end; the order already walked never changes.
