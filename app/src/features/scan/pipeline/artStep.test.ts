@@ -35,3 +35,22 @@ describe('compareArtwork with a release listed twice', () => {
     expect(art.downloads).toHaveLength(3); // the same picture is fetched once
   });
 });
+
+describe('compareArtwork with the closest picture first', () => {
+  it('keeps that distance', async () => {
+    const art = new FakeArt();
+    art.distances.set('near', 0.2).set('far', 0.7);
+
+    await expect(compare(art, candidate(['r1', 'near'], ['r1', 'far']))).resolves.toEqual([{ releaseId: 'r1', distance: 0.2 }]);
+  });
+
+  it('counts a release listed again after three others', async () => {
+    const art = new FakeArt();
+    art.distances.set('near', 0.2);
+
+    const distances = await compare(art, candidate(['r1', 'a'], ['r2', 'b'], ['r3', 'c'], ['r1', 'near']));
+
+    expect(distances![0]).toEqual({ releaseId: 'r1', distance: 0.2 });
+    expect(distances).toHaveLength(3);
+  });
+});
